@@ -1,0 +1,21 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>browser-smoke-ready</title>
+<style>body { background: #bad9cd; } input { display: block; width: 90%; margin: 20vh auto; font-size: 32px; }</style>
+<input aria-label="Smoke test input">
+<script>
+const input = document.querySelector('input');
+const key = 'smoke-' + location.search.slice(1);
+const saved = localStorage.getItem(key);
+if (saved && document.cookie.split('; ').includes(key + '=' + saved)) {
+  document.title = saved;
+}
+document.addEventListener('click', () => input.focus());
+input.addEventListener('keydown', event => {
+  if (event.key === 'Enter' && /^[a-z0-9]{8,32}$/.test(input.value)) {
+    document.title = 'browser-smoke-' + input.value;
+    localStorage.setItem(key, document.title);
+    document.cookie = key + '=' + document.title + '; Max-Age=600; SameSite=Strict';
+  }
+});
+</script>

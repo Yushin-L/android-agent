@@ -1,0 +1,4 @@
+# Build context is the project root. The base is the existing deployed web image.
+FROM android-agent/shared:0.40.1-chat-qa3
+COPY server/shared/browser_access.py server/shared/browser_tool.py server/shared/ubuntu.py server/shared/server.py /opt/shared/
+COPY server/shared/web/browser.css server/shared/web/browser.js server/shared/web/files.js server/shared/web/index.html server/shared/web/shared.js /opt/shared/web/

@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>Android Agent · 대화</title><link rel="stylesheet" href="shared.css"><script src="fflate.js" defer></script><script src="folders.js" defer></script><script src="markdown-it.min.js" defer></script><script src="shared.js" defer></script><script src="files.js" defer></script><link rel="stylesheet" href="browser.css"><script src="browser.js" defer></script><script src="credentials.js" defer></script></head>
+<body>
+
+<main>
+<section id="login" hidden><div class="brand"><span class="mark" aria-hidden="true">›_</span><strong>Android Agent</strong></div><h1>공유 대화 로그인</h1><a class="primary" href="auth/github/start">GitHub로 로그인</a><p id="loginMessage" role="status"></p></section>
+<section id="app" hidden>
+<nav id="navigation" aria-label="대화 탐색">
+  <div class="brand"><span class="mark" aria-hidden="true">›_</span><strong>Android Agent</strong><button id="navClose" class="icon" aria-label="목록 닫기" title="목록 닫기"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+  <button id="addChat" disabled><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-6M10 14l.6-3.2L18 3.4a1.8 1.8 0 0 1 2.6 2.6l-7.4 7.4L10 14Z"/></svg>새 대화</button>
+  <section class="workspaceNav" aria-labelledby="spaceHeading">
+    <header class="navhead"><h2 id="spaceHeading">작업 공간</h2><button id="addSpace" class="icon" aria-label="새 작업 공간" title="새 작업 공간 만들기"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button></header>
+    <ul id="spaceList"></ul>
+    <template id="spaceRow"><li><button type="button" class="spaceRow" aria-expanded="false"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg><span></span><svg class="chevron" aria-hidden="true" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg></button></li></template>
+  </section>
+</nav>
+<button hidden id="navShade" tabindex="-1" aria-label="대화 목록 닫기"></button>
+<section class="thread" aria-labelledby="title"><header class="threadhead"><button id="toggleNav" aria-expanded="false" aria-controls="navigation" class="icon" aria-label="대화 목록 열기" title="대화 목록 열기"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 6h16M4 12h12M4 18h16"/></svg></button><div><p id="workspaceName"></p><h1 id="title">대화</h1></div><button id="settings" class="icon" aria-label="설정" title="설정" hidden><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 7h7m4 0h5M4 17h2m4 0h10"/><path d="M15 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0M10 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0"/></svg></button></header>
+<div class="history"><div id="messages" tabindex="0" aria-label="대화 기록"></div><button id="jumpLatest" aria-controls="messages" hidden>↓ 새 메시지</button><div id="empty"><h2 id="emptyTitle">새 대화</h2><p id="emptyHint"></p><button id="emptyAction" hidden></button></div></div>
+<footer><div class="controls"><p id="progress" role="status"></p><button id="acknowledge" hidden>결과 미상 확인 후 대화 계속</button><button id="cancelTurn" hidden>대기 요청 취소</button><a id="intentReview" hidden>요청 내용 확인 및 앱 실행</a><div id="approval" hidden><button id="approve">폰에서 실행 허용</button><button id="decline">거절</button></div>
+</div>
+<div id="commandHints" class="filebar" aria-label="명령 제안" hidden></div>
+<form id="composer"><div id="attachmentDraft" class="filebar" aria-label="첨부 파일"></div>
+<textarea aria-label="메시지" id="prompt" placeholder="메시지를 입력하세요" maxlength="8000" rows="1"></textarea>
+<div class="composerTools"><button type="button" id="addAttachment" aria-label="사진·파일 첨부" title="사진·파일 첨부"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m8 13 7-7a3 3 0 0 1 4.2 4.2L10.5 19A5 5 0 0 1 3.4 12l9-9M6.4 15.1a1.5 1.5 0 0 0 2.2 0l7.5-7.5"/></svg></button><button type="button" id="addFolder" aria-label="폴더 첨부" title="폴더 첨부"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z M12 10v6m-3-3h6"/></svg></button><input type="file" webkitdirectory multiple hidden id="folderPicker"><input id="attachmentPicker" type="file" multiple hidden>
+<p id="uploadStatus" role="status"></p><button id="send" type="submit" class="primary" aria-label="메시지 보내기" title="메시지 보내기"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 19V5m-7 7 7-7 7 7"/></svg></button></div></form></footer><div id="dropHint" hidden>놓아서 대화에 첨부</div></section>
+<div id="fileDivider" title="드래그하거나 방향키로 파일 패널 너비 조절" role="separator" aria-orientation="vertical" aria-controls="filePanel" aria-label="파일 패널 너비" tabindex="0" hidden></div>
+<button id="toggleBrowser" class="icon" type="button" aria-label="브라우저 열기" title="브라우저 열기" aria-controls="browserPanel" aria-expanded="false" hidden><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg></button>
+<aside id="browserPanel" aria-label="브라우저" hidden>
+<header><h2>브라우저</h2></header>
+<div class="browserBar"><select id="browserTabs" aria-label="브라우저 탭"></select><button id="browserNew" aria-label="새 탭" title="새 탭">＋</button><button id="browserRemove" aria-label="현재 탭 닫기" title="현재 탭 닫기">−</button></div>
+<form id="browserNav" class="browserBar"><input id="browserURL" type="text" inputmode="url" aria-label="웹 주소" placeholder="https://" autocomplete="off" spellcheck="false"><button>이동</button></form>
+<div class="browserBar"><select id="browserMode" aria-label="브라우저 조작권"><option value="view">보기만</option><option value="human">직접 조작</option><option value="agent">Codex에 넘기기</option></select><button id="browserRegion" aria-pressed="false">영역 선택</button></div>
+<div id="browserScreen" tabindex="0" aria-label="브라우저 화면"><img id="browserFrame" draggable="false" alt="현재 탭 화면" hidden><span id="browserPointer" hidden></span><span id="browserSelection" hidden></span></div>
+<form id="browserTyping" class="browserBar"><input id="browserText" aria-label="브라우저에 입력할 글" placeholder="한글·텍스트 입력" autocomplete="off"><button>입력</button></form>
+<button type="button" id="browserDownload" hidden>작업 공간에 다운로드 저장</button>
+<p id="browserStatus" role="status"></p></aside>
+<button id="toggleFiles" class="icon" aria-controls="filePanel" aria-expanded="false" aria-label="파일 열기" title="파일 열기">
+  <svg aria-hidden="true" viewBox="0 0 24 24"><path class="folderIcon" d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/><path class="closeIcon" d="m6 6 12 12M18 6 6 18"/></svg>
+</button>
+<aside id="filePanel" hidden aria-label="파일">
+<div class="panelToolbar"><div id="treeTools" class="filebar"><button id="reloadFiles" aria-label="새로고침" title="새로고침"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M20 7v5h-5 M20 12a8 8 0 1 0-2 5.3"/></svg></button><button id="folderCreate" aria-label="새 폴더" title="새 폴더"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 6h6l2 2h10v12H3z M12 11v6 M9 14h6"/></svg></button><button id="chooseUpload" aria-label="파일 올리기" title="파일 올리기"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 16V3 M7 8l5-5 5 5 M4 16v5h16v-5"/></svg></button><input id="uploadFolder" type="file" webkitdirectory multiple hidden><input id="uploadFile" type="file" multiple hidden></div>
+<div id="detailTools" class="filebar" hidden><button id="backFiles" title="파일 목록" aria-label="파일 목록">← 목록</button><select id="fileVersions" aria-label="파일 버전"></select></div>
+</div><div class="panelBody">
+<template id="documentIcon"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6z M14 3v5h4"/></svg></template>
+<section id="fileList"><input id="fileSearch" spellcheck="false" maxlength="255" type="search" placeholder="파일 검색" aria-label="파일 이름 검색"><div id="fileEntries" role="tree" aria-multiselectable="true" aria-label="작업 공간 파일"></div></section>
+<section id="fileDetail" hidden><h3 id="fileName"></h3><div class="filebar viewerActions"><button id="attachFile">대화에 파일 첨부</button><a id="downloadFile" download>다운로드</a><button id="toggleSource" hidden>원문</button><button id="removeFile" class="danger">파일 삭제</button></div>
+<div id="previewNav" class="filebar" hidden><button id="prevPage">이전</button><span id="pageLabel"></span><button id="nextPage">다음</button><button id="zoomPage" hidden>확대</button><select id="sheet" hidden aria-label="시트 선택"></select></div>
+<form id="previewSearch" class="filebar" hidden><input id="findPreview" type="search" aria-label="본문 검색" placeholder="본문 검색"><button>다음 찾기</button></form><div id="filePreview" tabindex="0"></div></section><p id="fileStatus" role="status"></p></div></aside></section>
+<div id="fileMenu" role="menu" aria-label="파일 작업" hidden></div><dialog id="preferences"><header><h2>설정</h2><button class="close" aria-label="설정 닫기" title="설정 닫기"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg></button></header><label class="chatSize" for="chatSize">채팅 글자 크기 <output id="chatPercent" for="chatSize">100%</output><input id="chatSize" type="range" min="50" max="200" step="5" value="100"></label><button id="resetChatSize" type="button">100%로 재설정</button><button id="chooseModel" hidden>모델·추론 강도</button><details id="modelSetup" hidden><summary>Ubuntu Codex 로그인</summary><button id="startModelLogin" type="button">전용 계정 연결</button><p id="modelState" role="status"></p><a id="deviceLink" href="https://auth.openai.com/codex/device" target="_blank" rel="noreferrer" hidden>OpenAI에서 코드 입력</a></details>
+<details id="phoneSetup" hidden><summary>휴대폰 연결</summary><p>앱의 설정 → 서버 연결 → 휴대폰 연결에서 5분 안에 숫자 6자리를 입력하세요. 새 폰이 연결되면 이전 폰의 연결이 해제됩니다.</p><p id="pairState" role="status"></p><button id="disconnectPhone" hidden type="button">연결 해제</button><button id="issuePhone" type="button">6자리 코드 발급</button><label id="phoneResult" hidden>연결 코드 <input id="phoneKey" readonly></label></details>
+<details id="credentialSetup" hidden><summary>인증정보 · 웹과 폰</summary>
+<div id="credentialRows"></div><button id="credentialAdd" type="button">공유 인증정보 등록</button>
+<form id="credentialForm" autocomplete="off" hidden>
+<label>참조 이름<input id="credentialName" required maxlength="64" pattern="[a-z][a-z0-9._\-]{0,63}" placeholder="notion"></label>
+<label>허용할 HTTPS 서버<input id="credentialOrigin" type="url" required placeholder="https://api.notion.com"></label>
+<label>인증 방식<select id="credentialScheme"><option value="bearer">Bearer 토큰</option><option value="header">헤더에 직접 전송</option></select></label>
+<label>인증 헤더<input id="credentialHeader" required value="Authorization" maxlength="64" disabled></label>
+<label>새 토큰<input id="credentialToken" type="password" autocomplete="new-password" minlength="8" maxlength="8192" required></label>
+<div class="buttons"><button type="button" id="credentialCancel">취소</button><button class="primary" type="submit">저장</button></div></form>
+<p id="credentialStatus" role="status"></p></details>
+<details id="nativeTools" hidden><summary>Android 앱 기능</summary><div class="filebar"><a data-native-page="permissions">이 작업 공간의 승인 방식</a><a data-native-page="apps">휴대폰 앱 열기</a><a data-native-page="settings">Android 앱 설정</a></div></details><div id="phoneActions" hidden><a href="workspaces">앱 작업 공간 목록</a><a href="disconnect-device">휴대폰 연결 해제</a></div><details><summary>대화 관리</summary><div class="dangerActions"><button id="remove">현재 대화 삭제</button><button id="removeSpace">작업 공간 삭제</button></div><p id="deleteStatus" role="status"></p></details><div class="accountActions"><button id="logout" hidden type="button">웹 로그아웃</button></div></dialog>
+<dialog id="modelDialog" aria-labelledby="modelHeading"><header><button id="modelBack" hidden type="button" aria-label="설정으로 돌아가기" title="설정으로 돌아가기">←</button><h2 id="modelHeading">모델·추론 강도</h2><button class="close" aria-label="모델 설정 닫기" title="모델 설정 닫기"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg></button></header>
+<p id="modelWorkspace"></p><p id="catalogStatus" role="status"></p><form id="modelForm"><label for="modelId">모델</label><select id="modelId"></select><label for="modelEffort">추론 강도</label><select id="modelEffort"></select><button class="primary" id="saveModel">저장</button></form><a id="phoneModelLink" href="workspaces" hidden>앱 작업 공간 목록 열기</a></dialog>
+<dialog id="createSpace"><form id="spaceForm"><h2>새 작업 공간</h2><label for="spaceName">작업 공간 이름</label><input required id="spaceName" maxlength="120"><div class="buttons"><button type="button" class="close">취소</button><button class="primary">만들기</button></div></form></dialog>
+<div id="undoToast" hidden><span role="status">대화를 삭제했습니다.</span><button id="undoDelete">실행 취소</button></div><p id="status" role="status"></p></main></body></html>

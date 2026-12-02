@@ -1,0 +1,731 @@
+'use strict';
+const el=id=>document.getElementById(id);
+const query=new URLSearchParams(location.search);
+const nativeSettings=query.get('client')==='android33';
+const nativeUrl=(page,id)=>'native-settings?'+new URLSearchParams({page,space:id});
+if(query.has('login')){
+ el('loginMessage').textContent=query.get('login')==='unavailable'?'GitHub에 연결할 수 없습니다. 잠시 후 다시 시도해 주세요.':'이 서비스의 소유자 계정으로 다시 로그인해 주세요.';
+ query.delete('login');
+}
+if(location.hash||location.search.includes('login='))history.replaceState(null,'',location.pathname+(query.size?'?'+query:''));
+const labels={queued:'접수됨',phone_request:'휴대폰 응답 대기 중',notified:'휴대폰에서 확인해 주세요',approval:'휴대폰에서 승인 또는 답변 필요',running:'작업 중',unknown:'실행 결과 확인 필요',failed:'실패',cancelled:'취소됨',expired:'요청 만료',completed:'완료',record:'가져온 기록',unresolved:'결과 미상 · 사용자 확인'};
+let noticeId=new URLSearchParams(location.search).get('request');
+const active=new Set(['queued','phone_request','notified','approval','running','unknown']);
+let role='',space=new URLSearchParams(location.search).get('space')||'',chat='',pending=null,rows=new Map(),busy=false;
+let focusChat=new URLSearchParams(location.search).get('chat');
+const uploading=new Map(),uploadMessages=new Map();
+const keyFor=(id,kind)=>'shared.'+role+'.'+id+'.'+kind;
+const connectionMessage='서버에 연결할 수 없어요. 잠시 후 다시 시도해 주세요.';
+let signedOut=false,refreshTimer,failures=0,refreshQueued=false;
+function showLogin(){
+ window.browserPanelSync?.('', '');
+ signedOut=true;role='';clearTimeout(refreshTimer);
+ for(const dialog of document.querySelectorAll('dialog[open]'))dialog.close();
+ el('app').hidden=true;el('settings').hidden=true;el('login').hidden=false;el('status').textContent='';
+}
+async function request(url,options){
+ let response;
+ try{response=await fetch(url,options);}catch{throw Error(connectionMessage);}
+ if(response.ok)return response;
+ if(response.status===401)showLogin();
+ if(response.status>=500)throw Error(connectionMessage);
+ const data=await response.json().catch(()=>null);
+ throw Error(data?.error||(response.status===413?'파일 크기 제한을 초과했습니다.':'요청을 처리할 수 없어요. 다시 시도해 주세요.'));
+}
+async function readJson(response){
+ try{return await response.json();}catch{throw Error(connectionMessage);}
+}
+async function api(action,fields={}){
+ return readJson(await request(action.startsWith('credential_')?'credentials':'api',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,...fields})}));
+}
+const expandedSpaces=new Set();
+let activeSpace='',creatingChat=false,catalog=null;
+const mobile=matchMedia('(max-width:700px)');
+function navigation(open){
+ el('app').classList.toggle('navOpen',open&&mobile.matches);
+ el('toggleNav').setAttribute('aria-expanded',String(open&&mobile.matches));
+ document.querySelector('.thread').inert=open&&mobile.matches;
+ el('navShade').hidden=!(open&&mobile.matches);
+ if(open&&mobile.matches)el('navClose').focus();
+}
+el('navShade').onclick=()=>el('navClose').click();
+el('toggleNav').onclick=()=>navigation(true);
+el('navClose').onclick=()=>{navigation(false);el('toggleNav').focus();};
+mobile.addEventListener('change',()=>navigation(false));
+document.addEventListener('keydown',event=>{if(event.key==='Escape'&&el('app').classList.contains('navOpen'))el('navClose').click();});
+const actionMenu=el('fileMenu');
+let menuReturn=null;
+function dismissMenu(restore=true){
+ actionMenu.hidden=true;
+ if(restore&&menuReturn?.isConnected)menuReturn.focus({preventScroll:true});
+ menuReturn=null;
+}
+function openMenu(anchor,label,x,y,actions){
+ actionMenu.replaceChildren();actionMenu.setAttribute('aria-label',label);menuReturn=anchor;
+ for(const [name,run,group] of actions){
+  const option=document.createElement('button');option.setAttribute('role','menuitem');option.textContent=name;
+  if(group)option.classList.add(group);
+  option.onclick=async()=>{dismissMenu();try{await run();}catch(error){el('status').textContent=error.message;}};
+  actionMenu.append(option);
+ }
+ actionMenu.hidden=false;
+ actionMenu.style.left=Math.max(8,Math.min(x,innerWidth-actionMenu.offsetWidth-8))+'px';
+ actionMenu.style.top=Math.max(8,Math.min(y,innerHeight-actionMenu.offsetHeight-8))+'px';
+ actionMenu.firstElementChild.focus();
+}
+actionMenu.onkeydown=e=>{
+ const buttons=Array.from(actionMenu.children),i=buttons.indexOf(document.activeElement);
+ if(e.key==='Escape'||e.key==='Tab'){
+  if(e.key==='Escape'){e.preventDefault();e.stopPropagation();}dismissMenu();return;
+ }
+ const index={ArrowDown:(i+1)%buttons.length,ArrowUp:(i+buttons.length-1)%buttons.length,Home:0,End:buttons.length-1}[e.key];
+ if(index!==undefined){e.preventDefault();buttons[index].focus();}
+};
+document.addEventListener('pointerdown',e=>{if(!actionMenu.hidden&&!actionMenu.contains(e.target))dismissMenu(false);});
+window.addEventListener('resize',()=>dismissMenu(false));
+function navigationMenu(e){
+ const button=e.target.closest('button[data-space],button[data-id]');
+ if(!button||e.type==='keydown'&&e.key!=='ContextMenu'&&!(e.shiftKey&&e.key==='F10'))return;
+ e.preventDefault();
+ const box=button.getBoundingClientRect(),isSpace=Boolean(button.dataset.space);
+ if(isSpace&&role!=='web')return;
+ const actions=isSpace?[['작업 공간 삭제',()=>deleteSpace(button.dataset.space,button.title)]]
+                    :[['대화 삭제',()=>deleteChat(button.dataset.id,button.title,el('status'))]];
+ openMenu(button,button.title+' 작업',e.clientX||box.left,e.clientY||box.bottom,actions);
+}
+el('spaceList').oncontextmenu=navigationMenu;
+el('spaceList').onkeydown=navigationMenu;
+function renderNavigation(spaces,chats){
+ const list=el('spaceList');
+ const signature=JSON.stringify([spaces.map(s=>[s.id,s.title]),chats.map(c=>[c.id,c.space,c.title,c.state]),space,chat,[...expandedSpaces]]);
+ if(list.dataset.items===signature)return;
+ const focused=list.contains(document.activeElement)?document.activeElement:null;
+ const fragment=document.createDocumentFragment();
+ for(const item of spaces){
+  const entry=el('spaceRow').content.firstElementChild.cloneNode(true);
+  const button=entry.querySelector('button'),current=item.id===space;
+  button.dataset.space=item.id;if(role==='web')button.setAttribute('aria-haspopup','menu');
+  button.title=item.title;
+  button.querySelector('span').textContent=item.title;
+  button.setAttribute('aria-current',String(current));
+  const opened=expandedSpaces.has(item.id);
+  button.setAttribute('aria-expanded',String(opened));
+  button.onclick=()=>{
+   if(opened)expandedSpaces.delete(item.id);else expandedSpaces.add(item.id);
+   renderNavigation(spaces,chats);
+  };
+  {
+   const conversations=document.createElement('ul');
+   conversations.className='chatList';conversations.id=current?'chatList':'chats-'+item.id;
+   conversations.hidden=!opened;
+   conversations.setAttribute('aria-label',item.title+' 대화 목록');
+   button.setAttribute('aria-controls',conversations.id);
+   const children=chats.filter(c=>c.space===item.id);
+   for(const c of children){
+    const row=document.createElement('li'),link=document.createElement('button'),title=document.createElement('span');
+    link.dataset.id=c.id;link.title=c.title;link.setAttribute('aria-current',String(chat===c.id));
+    title.textContent=c.title;link.append(title);
+    if(active.has(c.state)){
+     const status=document.createElement('small');status.textContent=labels[c.state];link.append(status);
+    }
+    link.onclick=()=>{noticeId=null;space=item.id;choose(c.id);showCatalog(catalog);draw(false);navigation(false);refresh();if(mobile.matches)el('toggleNav').focus();};
+    link.setAttribute('aria-haspopup','menu');row.append(link);conversations.append(row);
+   }
+   if(!children.length){
+    const empty=document.createElement('li');empty.className='noChats';const create=document.createElement('button');create.textContent='첫 대화 만들기';
+    create.onclick=async()=>{try{await newChat(item.id);navigation(false);await refresh();}catch(error){el('status').textContent=error.message;}};
+    empty.append(create);conversations.append(empty);
+   }
+   entry.append(conversations);
+  }
+  fragment.append(entry);
+ }
+ list.replaceChildren(fragment);list.dataset.items=signature;
+ if(focused){
+  const buttons=Array.from(list.querySelectorAll('button'));
+  const replacement=buttons.find(b=>focused.dataset.space?b.dataset.space===focused.dataset.space:b.dataset.id===focused.dataset.id);
+  (replacement||list.querySelector('.spaceRow[aria-current=true]')||el('addSpace')).focus({preventScroll:true});
+ }
+}
+el('settings').onclick=()=>{el('deleteStatus').textContent='';el('preferences').showModal();};
+for(const btn of document.querySelectorAll('dialog .close'))btn.onclick=()=>btn.closest('dialog').close();
+const transcript=el('messages'),jumpLatest=el('jumpLatest');
+let following=true,unread=false;
+function updateJump(){
+ jumpLatest.hidden=following||!rows.size;
+ jumpLatest.textContent=unread?'↓ 새 메시지':'↓ 맨 아래';
+}
+function followLatest(){
+ following=true;unread=false;transcript.scrollTop=transcript.scrollHeight;updateJump();
+}
+function trackScroll(){
+ following=transcript.scrollHeight-transcript.clientHeight-transcript.scrollTop<=96;
+ if(following)unread=false;
+ updateJump();
+}
+transcript.addEventListener('scroll',trackScroll,{passive:true});
+jumpLatest.onclick=()=>{followLatest();transcript.focus({preventScroll:true});};
+if(window.ResizeObserver)new ResizeObserver(()=>{
+ if(following&&rows.size)followLatest();
+}).observe(transcript);
+function choose(id){
+ if(chat===id)return;
+ if(chat)sessionStorage.setItem(keyFor(chat,'scroll'),String(el('messages').scrollTop));
+ chat=id;window.browserPanelSync?.(role,chat);sessionStorage.setItem(keyFor('selected','chat'),id);
+ rows=new Map();pending=null;following=true;unread=false;updateJump();transcript.replaceChildren();
+ el('prompt').value=sessionStorage.getItem(keyFor(id,'draft'))||'';commandHints();drawAttachments();updateUploadStatus();
+}
+const markdown=window.markdownit({html:false,breaks:true}).disable('image');
+function answerFilePath(url,owner){
+ if(!owner||/[?#]/.test(url)||/^[a-z][a-z0-9+.-]*:/i.test(url))return null;
+ const prefix='/state/data/workspaces/'+owner+'/';
+ let path=url.startsWith(prefix)?url.slice(prefix.length):url;
+ if(path.startsWith('./'))path=path.slice(2);
+ if(path.endsWith('/'))path=path.slice(0,-1);
+ try{
+  const parts=path.split('/').map(decodeURIComponent);
+  if(parts.some(part=>!part||part.startsWith('.')||/[\/\\\x00-\x1f\x7f]/.test(part)))return null;
+  return parts.join('/');
+ }catch{return null;}
+}
+markdown.validateLink=url=>/^(https?:\/\/|mailto:)/i.test(url)||answerFilePath(url,space)!==null;
+function copyButton(label,text){
+ const button=document.createElement('button');
+ button.type='button';button.className='copyButton';button.textContent=label;
+ button.onclick=async()=>{
+  try{await navigator.clipboard.writeText(text);button.textContent='복사됨';}
+  catch{el('status').textContent='복사할 수 없어요. 브라우저의 클립보드 권한을 확인해 주세요.';}
+  setTimeout(()=>{button.textContent=label;},1500);
+ };
+ return button;
+}
+function renderAnswer(node,text){
+ node.innerHTML=markdown.render(text);
+ const owner=space;
+ for(const link of node.querySelectorAll('a[href]')){
+  const path=answerFilePath(link.getAttribute('href'),owner);
+  if(path===null){link.target='_blank';link.rel='noopener noreferrer';continue;}
+  link.className='answerFile';link.title=path;
+  const target=new URL(location.href);
+  target.searchParams.set('space',owner);target.searchParams.set('chat',chat);target.searchParams.set('entry',path);
+  link.href=target.href;
+  link.onclick=event=>{if(!event.ctrlKey&&!event.metaKey&&!event.shiftKey&&!event.altKey){event.preventDefault();window.showWorkspaceEntry(owner,path);}};
+ }
+ for(const pre of node.querySelectorAll('pre')){
+  const wrapper=document.createElement('div');wrapper.className='codeBlock';
+  pre.replaceWith(wrapper);wrapper.append(copyButton('코드 복사',pre.textContent),pre);
+ }
+}
+function showSteps(block,key,opened){
+ const details=document.createElement('details');details.className='steps';details.dataset.key=key;details.open=opened.has(key);
+ const summary=document.createElement('summary');summary.textContent=block.summary;details.append(summary);
+ const list=document.createElement('ol');details.append(list);
+ for(const step of block.steps){
+  const item=document.createElement('li');
+  const state=({completed:'완료',succeeded:'완료',failed:'실패',inProgress:'실행 중',started:'시작',returned:'반환',declined:'거절'})[step.state]||step.state;
+  item.append([step.label,state].filter(Boolean).join(' · '));
+  if(step.result){const output=document.createElement('pre');output.textContent=step.result;item.append(output);}
+  list.append(item);
+ }
+ if(block.shared){
+  const item=document.createElement('li');item.textContent='작업 공간에 파일 '+block.shared+'개 저장';
+  if(block.paths?.length){
+   const paths=document.createElement('pre');
+   paths.textContent=block.paths.join('\n')+(block.shared>block.paths.length?'\n…':'');
+   item.append(paths);
+  }
+  list.append(item);
+ }
+ return details;
+}
+function setChatSize(value){
+ const percent=Math.max(50,Math.min(200,Number(value)||100));
+ el('resetChatSize').disabled=percent===100;el('chatSize').value=percent;el('chatPercent').value=percent+'%';
+ el('messages').style.setProperty('--chat-scale',percent/100);
+}
+setChatSize(localStorage.getItem('chatFontPercent'));
+function saveChatSize(value){setChatSize(value);localStorage.setItem('chatFontPercent',String(value));}
+el('chatSize').oninput=e=>saveChatSize(e.target.value);
+el('resetChatSize').onclick=()=>saveChatSize(100);
+function draw(changed){
+ el('composer').closest('.thread').classList.toggle('newConversation',Boolean(chat)&&!rows.size);
+ const box=transcript,oldTop=box.scrollTop,first=changed&&!box.childElementCount;
+ if(changed){
+  const opened=new Set(Array.from(box.querySelectorAll('details[open]'),d=>d.dataset.key));
+  const focused=document.activeElement?.closest('.steps')?.dataset.key;
+  const fragment=document.createDocumentFragment();
+  for(const row of rows.values()){
+   const request=document.createElement('div');request.className='request';
+   if(row.files?.length){
+    const attachments=document.createElement('div');attachments.className='sentAttachments';
+    attachments.setAttribute('role','group');attachments.setAttribute('aria-label','보낸 첨부 파일');
+    for(const file of row.files){
+     const button=document.createElement('button');button.textContent=file.path.split('/').pop();
+     button.title=file.path+' · v'+file.version;button.onclick=()=>window.showFileVersion?.(file);
+     attachments.append(button);
+    }
+    request.append(attachments);
+   }
+   if(row.prompt){
+    const prompt=document.createElement('div');prompt.className='message user';
+    prompt.setAttribute('role','group');prompt.setAttribute('aria-label','내 메시지');prompt.textContent=row.prompt;
+    request.append(prompt);
+   }
+   if(request.childElementCount)fragment.append(request);
+   const blocks=row.blocks?.length?row.blocks:(row.answer?[{text:row.answer}]:[]);
+   for(const [index,block] of blocks.entries()){
+    if(block.steps){fragment.append(showSteps(block,row.id+'-'+index,opened));continue;}
+    const answer=document.createElement('div');answer.className='message agent';
+    answer.setAttribute('role','group');answer.setAttribute('aria-label','답변');renderAnswer(answer,block.text);
+    fragment.append(answer);
+   }
+   if(row.state==='cancelled'||row.answer){
+    const actions=document.createElement('div');actions.className='answerActions';
+    if(row.state==='cancelled'){
+     const note=document.createElement('span');note.textContent=row.answer?'중단됨':'요청 취소됨';actions.append(note);
+    }
+    if(row.answer)actions.append(copyButton('답변 복사',row.answer));
+    fragment.append(actions);
+   }
+  }
+  box.replaceChildren(fragment);
+  if(focused)box.querySelector('.steps[data-key="'+CSS.escape(focused)+'"] summary')?.focus({preventScroll:true});
+
+ }
+ const last=Array.from(rows.values()).pop();
+ pending=last&&active.has(last.state)?last:null;
+ const stale=pending&&['running','approval'].includes(last.state)&&Date.now()/1000-last.stamp>45;
+ const showState=last&&!['completed','record'].includes(last.state);
+ el('progress').textContent=showState?labels[last.state]+(stale?' · 마지막 확인 '+new Date(last.stamp*1000).toLocaleTimeString():''):'';
+ if(noticeId&&rows.size&&!rows.has(noticeId)){
+  el('status').textContent='이 알림의 요청을 찾을 수 없습니다.';
+ }
+ const staleNotice=noticeId&&noticeId!==pending?.id;
+ if(staleNotice&&rows.has(noticeId))el('status').textContent='이 알림의 요청은 이미 처리되었습니다.';
+ const review=el('intentReview');
+ const intentWaiting=pending&&!pending.stop&&['requested','notified'].includes(pending.intentState);
+ review.hidden=!(intentWaiting&&role==='phone'&&!staleNotice);
+ if(intentWaiting){
+  el('progress').textContent='휴대폰에서 앱 실행 승인 대기';
+  review.href='intent-review?'+new URLSearchParams({chat,id:pending.id,request:pending.intentRequest});
+ }else review.removeAttribute('href');
+ if(pending?.intentState==='approved')el('progress').textContent='앱 실행 결과 대기';
+ el('approval').hidden=!(!staleNotice&&role==='phone'&&pending&&['phone_request','notified'].includes(pending.state));
+ el('acknowledge').hidden=pending?.state!=='unknown';
+ el('cancelTurn').hidden=!pending||pending.state==='unknown';
+ el('cancelTurn').textContent=last?.stop?'중단 요청 전달 중':pending&&['running','approval'].includes(pending.state)?'응답 중단':'대기 요청 취소';
+ el('cancelTurn').disabled=Boolean(last?.stop);
+ el('empty').hidden=rows.size>0;
+ el('emptyTitle').textContent=chat?'무엇을 도와드릴까요?':space?'대화가 없습니다':'작업 공간이 없습니다';
+ el('emptyHint').textContent=chat?'':space?'이 작업 공간에서 첫 대화를 시작하세요.':'새 작업 공간을 만들어 대화를 시작하세요.';
+ el('emptyAction').hidden=Boolean(chat);
+ el('emptyAction').textContent=space?'새 대화':'새 작업 공간';
+ el('prompt').disabled=!chat;
+ updateSend();
+ el('addAttachment').disabled=!chat;el('addFolder').disabled=!chat;
+ const saved=first?sessionStorage.getItem(keyFor(chat,'scroll')):null;
+ if(saved!==null){
+  box.scrollTop=Number(saved);trackScroll();
+ }else if(changed&&following)followLatest();
+ else if(changed){
+  box.scrollTop=oldTop;unread=true;updateJump();
+ }
+}
+function showCatalog(list){
+ const wanted=focusChat||sessionStorage.getItem(keyFor('selected','chat'));
+ const initial=list.chats.find(x=>x.id===wanted);
+ if(initial&&(focusChat||!space))space=initial.space;
+ if(!space)space=sessionStorage.getItem(keyFor('selected','space'))||'';
+ if(!list.spaces.some(s=>s.id===space))space=list.spaces[0]?.id||'';
+ const drafts=new Map();
+ for(const c of list.chats){
+  if(c.title==='새 대화'&&!c.firstPrompt){
+   if(!drafts.has(c.space))drafts.set(c.space,[]);
+   drafts.get(c.space).unshift(c.id);
+  }
+ }
+ const allChats=list.chats.map(c=>{
+  const automatic=c.title==='새 대화'||/^대화 \d/.test(c.title);
+  if(automatic&&c.firstPrompt)return {...c,title:c.firstPrompt.replace(/\s+/g,' ').trim()};
+  if(c.title==='새 대화'){
+   const ids=drafts.get(c.space);
+   return {...c,title:ids.length>1?'작성 전 대화 '+(ids.indexOf(c.id)+1):'작성 전 대화'};
+  }
+  return c;
+ });
+ const chats=allChats.filter(c=>c.space===space);
+ if(activeSpace!==space){expandedSpaces.add(space);activeSpace=space;}
+ sessionStorage.setItem(keyFor('selected','space'),space);
+ if(!chats.some(c=>c.id===chat))choose(chats.find(c=>c.id===wanted)?.id||chats[0]?.id||'');
+ renderNavigation(list.spaces,allChats);
+ const currentSpace=list.spaces.find(s=>s.id===space);
+ el('workspaceName').textContent=currentSpace?.title||'';
+ el('removeSpace').hidden=role!=='web'||!space;
+ el('chooseModel').hidden=!space;
+ el('chooseModel').textContent=role==='web'?'모델·추론 강도 · '+(currentSpace?.model||'Codex 기본값')+(currentSpace?.effort?' · '+currentSpace.effort:''):'휴대폰 모델 설정';
+ el('title').textContent=chats.find(c=>c.id===chat)?.title||'대화';
+ el('settings').hidden=false;
+ el('phoneActions').hidden=role!=='phone'||(!nativeSettings&&query.get('client')!=='android31');
+ el('nativeTools').hidden=!space||role!=='phone'||!nativeSettings;
+ for(const link of el('nativeTools').querySelectorAll('a'))link.href=nativeUrl(link.dataset.nativePage,space);
+ el('addChat').disabled=!space||creatingChat;
+ el('remove').disabled=!chat;
+ focusChat=null;
+ window.filePanelSync?.(space,chat);window.browserPanelSync?.(role,chat);
+ if(query.has('entry')&&window.showWorkspaceEntry){
+  const path=query.get('entry'),owner=query.get('space');query.delete('entry');
+  history.replaceState(null,'',location.pathname+(query.size?'?'+query:''));
+  if(owner===space)window.showWorkspaceEntry(owner,path);
+ }
+}
+async function refresh(){
+ if(busy){refreshQueued=true;return;}busy=true;refreshQueued=false;
+ try{
+  const list=await api(role?'list':'bootstrap');if(!list.role){showLogin();return;}signedOut=false;role=list.role;el('credentialSetup').hidden=role!=='web';el('modelSetup').hidden=role!=='web';el('phoneSetup').hidden=role!=='web';el('login').hidden=true;el('app').hidden=false;
+  el('logout').hidden=role!=='web';
+  el('pairState').classList.toggle('connected',list.phoneConnected);
+  el('pairState').textContent=list.phoneConnected?'휴대폰이 연결되어 있습니다.':'연결된 휴대폰이 없습니다.';
+  el('disconnectPhone').hidden=!list.phoneConnected;
+  catalog=list;showCatalog(list);
+  const current=chat;
+  if(current){
+   const boundary=Array.from(rows.values()).pop();
+   const head=list.chats.find(c=>c.id===current);
+   let changed=false;
+   if(head?.lastSeq!==(boundary?.seq??null)||head?.lastRev!==(boundary?.rev??null)){
+    const page=await api('read',{chat:current,after:boundary?.seq||0,afterRev:boundary?.rev??-1,view:'conversation'});
+    if(chat!==current)return;
+    for(const row of page.turns){if(rows.get(row.id)?.rev!==row.rev){rows.set(row.id,row);changed=true;}}
+   }
+   draw(changed);
+  }else draw(false);
+  failures=0;
+  if(el('status').dataset.network){el('status').textContent='';delete el('status').dataset.network;}
+ }catch(e){failures++;if(!signedOut){el('status').textContent=e.message;el('status').dataset.network='1';}}
+ finally{
+  busy=false;clearTimeout(refreshTimer);
+  if(!signedOut&&!document.hidden)refreshTimer=setTimeout(refresh,refreshQueued?0:failures?Math.min(30000,2000*2**Math.min(failures-1,4)):pending?.state==='running'?1200:pending&&pending.state!=='unknown'?2500:6000);
+ }
+}
+function on(id,event,fn){el(id).addEventListener(event,async e=>{e.preventDefault();try{await fn();await refresh();}catch(error){el('status').textContent=error.message;}});}
+let modelChoices=[],modelSpace='',modelRequest=0;
+function effortOptions(value=''){
+ const model=modelChoices.find(m=>m.id===el('modelId').value);
+ el('modelEffort').replaceChildren(new Option('모델 기본값'+(model?.defaultEffort?' · '+model.defaultEffort:''),''),
+  ...(model?.efforts||[]).map(e=>new Option(e,e)));
+ el('modelEffort').value=value;el('modelEffort').disabled=!model;
+}
+async function chooseModel(){
+ if(!space)return;
+ const fromSettings=el('preferences').open;
+ el('modelBack').hidden=!fromSettings;
+ if(fromSettings)el('preferences').close();
+ const dialog=el('modelDialog'),ticket=++modelRequest;
+ modelSpace=space;modelChoices=[];el('modelForm').hidden=true;
+ el('phoneModelLink').hidden=true;
+ el('modelWorkspace').textContent='적용할 작업 공간 · '+el('workspaceName').textContent;
+ dialog.showModal();
+ if(role==='phone'){
+  el('catalogStatus').textContent=nativeSettings?'휴대폰 계정의 모델과 추론 강도를 선택합니다.':'Android 앱에서 해당 작업 공간을 열고 대화 메뉴의 모델 설정을 선택하세요.';
+  el('phoneModelLink').href=nativeSettings?nativeUrl('model',modelSpace):'workspaces';
+  el('phoneModelLink').textContent=nativeSettings?'이 작업 공간의 모델 선택':'앱 작업 공간 목록 열기';
+  el('phoneModelLink').hidden=el('phoneActions').hidden;
+  return;
+ }
+ el('catalogStatus').textContent='Ubuntu에서 모델 목록을 읽는 중…';
+ try{
+  const result=await api('web_models',{space:modelSpace});
+  if(ticket!==modelRequest||!dialog.open)return;
+  modelChoices=result.models;
+  el('modelId').replaceChildren(new Option('Codex 기본 모델',''),...modelChoices.map(m=>new Option(m.name+(m.default?' · 기본':''),m.id)));
+  const available=!result.selection.model||modelChoices.some(m=>m.id===result.selection.model);
+  el('modelId').value=available?result.selection.model:'';
+  effortOptions(result.selection.effort);
+  el('catalogStatus').textContent=available?'이 작업 공간의 다음 웹 메시지부터 적용됩니다.':'이전 모델을 사용할 수 없습니다. 다시 선택해 주세요.';
+  el('modelForm').hidden=false;el('saveModel').disabled=false;el('modelId').focus();
+ }catch(e){if(ticket===modelRequest)el('catalogStatus').textContent=e.message;}
+}
+el('chooseModel').onclick=chooseModel;
+el('modelBack').onclick=()=>{el('modelDialog').close();el('preferences').showModal();el('chooseModel').focus();};
+el('modelDialog').addEventListener('close',()=>modelRequest++);
+el('modelId').onchange=()=>effortOptions();
+el('modelForm').onsubmit=async e=>{
+ e.preventDefault();const ticket=modelRequest;
+ el('saveModel').disabled=true;
+ try{
+  await api('save_web_model',{space:modelSpace,model:el('modelId').value,effort:el('modelEffort').value});
+  if(ticket===modelRequest){el('modelDialog').close();await refresh();}
+ }catch(error){if(ticket===modelRequest){el('catalogStatus').textContent=error.message;el('saveModel').disabled=false;}}
+};
+let loginTimer;
+async function modelLogin(action){
+ clearTimeout(loginTimer);
+ const result=await api(action);
+ const open=el('modelSetup').open;
+ el('startModelLogin').hidden=['waiting','connected'].includes(result.state);
+ el('deviceLink').hidden=!result.code;
+ el('modelState').textContent=result.code?'전용 계정으로 로그인하고 코드 '+result.code+' 를 입력하세요.':({idle:'전용 계정 로그인이 필요합니다.',waiting:'인증 코드 발급 중…',connected:'전용 계정이 연결되었습니다.',ended:'인증이 끝났습니다. 다시 연결할 수 있습니다.'})[result.state];
+ if(open&&result.state==='waiting')loginTimer=setTimeout(()=>modelLogin('model_login_status').catch(e=>{el('modelState').textContent=e.message;}),2000);
+}
+on('startModelLogin','click',()=>modelLogin('model_login'));
+el('modelSetup').addEventListener('toggle',()=>{if(el('modelSetup').open)modelLogin('model_login_status').catch(e=>{el('modelState').textContent=e.message;});else clearTimeout(loginTimer);});
+on('issuePhone','click',async()=>{
+ const reply=await api('phone_key');el('phoneKey').value=reply.code;el('phoneResult').hidden=false;el('phoneKey').select();
+});
+el('phoneSetup').addEventListener('toggle',()=>{if(!el('phoneSetup').open){el('phoneKey').value='';el('phoneResult').hidden=true;}});
+on('logout','click',async()=>{
+ await api('logout');
+ for(const key of Object.keys(sessionStorage))if(key.startsWith('shared.web.'))sessionStorage.removeItem(key);
+ location.replace('/shared/');
+});
+on('disconnectPhone','click',async()=>{
+ if(!confirm('연결된 휴대폰의 접근을 해제할까요? 다시 연결하려면 새 코드가 필요합니다.'))return;
+ await api('disconnect_phone');
+ el('phoneKey').value='';el('phoneResult').hidden=true;
+});
+el('emptyAction').onclick=()=>space?el('addChat').click():el('addSpace').click();
+async function newChat(owner=space){
+ const previous=space;
+ if(!owner||creatingChat)return;
+ const id=crypto.randomUUID();creatingChat=true;el('addChat').disabled=true;
+ try{
+  await api('chat',{space:owner,id,title:'새 대화'});
+  if(previous===space){space=owner;expandedSpaces.add(owner);choose(id);}
+ }finally{creatingChat=false;el('addChat').disabled=!space;}
+}
+el('addSpace').onclick=()=>{el('spaceName').value='';Object.assign(el('spaceName').dataset,{id:crypto.randomUUID(),chat:crypto.randomUUID()});el('createSpace').showModal();el('spaceName').focus();};
+on('spaceForm','submit',async()=>{
+ const title=el('spaceName').value.trim();if(!title)return;
+ const id=el('spaceName').dataset.id,first=el('spaceName').dataset.chat;await api('create_workspace',{id,title,chat:first});space=id;choose(first);
+ el('createSpace').close();navigation(false);
+});
+on('addChat','click',async()=>{await newChat();navigation(false);if(chat)el('prompt').focus();});
+const fileLimit=50*1024*1024;
+async function uploadName(file){
+ const extensions={'image/jpeg':'jpg','image/png':'png','image/webp':'webp','image/gif':'gif','image/avif':'avif','image/heic':'heic','image/heif':'heif'};
+ const ext=extensions[file.type];
+ const original=file.name.normalize('NFC')||'첨부';
+ let name=original.replace(/[\\/\u0000-\u001f\u007f]/g,'_').replace(/^\.+/,'_');
+ if(ext&&!name.includes('.'))name+='.'+ext;
+ const bytes=new TextEncoder();
+ if(name===original&&bytes.encode(name).length<=255)return name;
+ if(name===original+'.'+ext&&bytes.encode(name).length<=255)return name;
+ const hash=await crypto.subtle.digest('SHA-256',bytes.encode(original));
+ const tag=Array.from(new Uint8Array(hash).slice(0,6),b=>b.toString(16).padStart(2,'0')).join('');
+ const suffix=name.match(/\.[a-z0-9]{1,12}$/i)?.[0]||'';
+ const stemLimit=255-tag.length-1-suffix.length;
+ let stem='',length=0;
+ for(const ch of name.slice(0,name.length-suffix.length)){
+  length+=bytes.encode(ch).length;if(length>stemLimit)break;stem+=ch;
+ }
+ return stem+'-'+tag+suffix;
+}
+async function uploadVersion(space,directory,file,originalName){
+ if(file.size>fileLimit)throw Error('파일당 최대 50 MiB까지 첨부할 수 있습니다.');
+ const name=originalName??await uploadName(file),path=directory?directory+'/'+name:name;
+ if(directory==='첨부'){
+  const parent={space,path:directory},row=await api('file_info',parent);
+  if(row.kind==='gone'){
+   try{await api('sync_mkdir',{...parent,base:row.token});}
+   catch(error){if((await api('file_info',parent)).kind!=='dir')throw error;}
+  }
+ }
+ const prior=await api('file_info',{space,path});
+ const response=await request('upload?'+new URLSearchParams({space,path,base:prior.token}),{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:file});
+ const result=await readJson(response);
+ if(!result?.id)throw Error('파일을 저장하지 못했습니다.');
+ return {...result,name};
+}
+function attachments(id){
+ return JSON.parse(sessionStorage.getItem(keyFor(id,'attachments'))||'[]');
+}
+function attachVersion(owner,file){
+ const list=attachments(owner);
+ if(!list.some(f=>f.id===file.id))list.push({id:file.id,name:file.name||file.path.split('/').pop(),version:file.version});
+ sessionStorage.setItem(keyFor(owner,'attachments'),JSON.stringify(list));
+ if(owner===chat){drawAttachments();updateSend();}
+}
+function drawAttachments(){
+ el('attachmentDraft').replaceChildren(...attachments(chat).map(file=>{
+  const b=document.createElement('button');
+  b.type='button';b.textContent=file.name+' ×';b.setAttribute('aria-label',file.name+' 첨부 제거');
+  b.onclick=()=>{
+   sessionStorage.setItem(keyFor(chat,'attachments'),JSON.stringify(attachments(chat).filter(f=>f.id!==file.id)));drawAttachments();updateSend();
+  };return b;
+ }));
+}
+function updateSend(){
+ el('send').disabled=!chat||(Boolean(pending)&&el('prompt').value.trim()!=='/status')||uploading.has(chat)||(!el('prompt').value.trim()&&!attachments(chat).length);
+}
+function updateUploadStatus(){
+ const info=uploadMessages.get(chat);
+ el('uploadStatus').textContent=info?.text||'';
+ el('uploadStatus').classList.toggle('failed',Boolean(info?.failed));
+ updateSend();
+}
+function attachFiles(files,owner=chat,workspace=space){
+ if(!owner||!files.length)return;
+ const previous=uploading.get(owner);
+ const jobs=(previous||Promise.resolve()).then(async()=>{
+  const errors=[];
+  for(const file of files){
+   uploadMessages.set(owner,{text:file.name+' 업로드 중…'});if(chat===owner)updateUploadStatus();
+   try{
+    const result=await uploadVersion(workspace,'첨부',file.prepare?await file.prepare():file);
+    attachVersion(owner,result);
+   }catch(error){errors.push(file.name+' · '+error.message);}
+  }
+  uploadMessages.set(owner,{text:errors.join('\n'),failed:errors.length>0});
+ }).finally(()=>{
+  if(uploading.get(owner)===jobs)uploading.delete(owner);
+  if(chat===owner)updateUploadStatus();
+ });
+ uploading.set(owner,jobs);updateSend();
+}
+el('addFolder').onclick=async()=>{
+ const owner=chat,workspace=space;
+ if(!window.showDirectoryPicker){el('folderPicker').click();return;}
+ try{
+  const handle=await window.showDirectoryPicker();
+  attachFiles([folderAttachment(handle.name,pickedFolder(handle))],owner,workspace);
+ }catch(error){if(error.name==='SecurityError')el('folderPicker').click();else if(error.name!=='AbortError')el('status').textContent=error.message;}
+};
+el('folderPicker').onchange=event=>{
+ const files=Array.from(event.target.files);event.target.value='';
+ if(!files.length)return;
+ const entries=files.map(f=>({path:f.webkitRelativePath,size:f.size,read:()=>f}));
+ attachFiles([folderAttachment(entries[0].path.split('/')[0],entries)]);
+};
+el('addAttachment').onclick=()=>el('attachmentPicker').click();
+el('attachmentPicker').onchange=event=>{
+ const files=Array.from(event.target.files);event.target.value='';attachFiles(files);
+};
+const dropArea=document.querySelector('.thread');
+const fileDrag=event=>Array.from(event.dataTransfer?.types||[]).includes('Files');
+for(const type of ['dragenter','dragover'])dropArea.addEventListener(type,event=>{
+ if(!fileDrag(event))return;
+ event.preventDefault();event.dataTransfer.dropEffect=chat?'copy':'none';el('dropHint').hidden=!chat;
+});
+dropArea.addEventListener('dragleave',event=>{
+ if(!dropArea.contains(event.relatedTarget))el('dropHint').hidden=true;
+});
+dropArea.addEventListener('drop',event=>{
+ el('dropHint').hidden=true;
+ if(!fileDrag(event))return;
+ event.preventDefault();
+ const items=Array.from(event.dataTransfer.items||[]);
+ const files=items.length?items.filter(item=>item.kind==='file').map(item=>{
+  const entry=item.webkitGetAsEntry?.();
+  return entry?.isDirectory?folderAttachment(entry.name,droppedFolder(entry)):item.getAsFile();
+ }).filter(Boolean):Array.from(event.dataTransfer.files);
+ attachFiles(files);
+});
+el('prompt').addEventListener('paste',event=>{
+ const files=Array.from(event.clipboardData?.files||[]);
+ if(files.length){event.preventDefault();attachFiles(files);}
+});
+function sizePrompt(){
+ const input=el('prompt');input.style.height='auto';input.style.height=input.scrollHeight+'px';
+}
+if(window.ResizeObserver){
+ let width=0;
+ new ResizeObserver(([entry])=>{if(entry.contentRect.width!==width){width=entry.contentRect.width;sizePrompt();}}).observe(el('composer'));
+}
+el('prompt').addEventListener('keydown',event=>{
+ if(event.key!=='Enter'||event.shiftKey||event.isComposing||event.keyCode===229)return;
+ if(!event.ctrlKey&&!event.metaKey&&matchMedia('(pointer:coarse)').matches)return;
+ event.preventDefault();if(!el('send').disabled)el('composer').requestSubmit();
+});
+function commandHints(){
+ sizePrompt();updateSend();
+ const value=el('prompt').value;
+ const commands=[['/new','새 대화'],['/resume','이전 대화'],['/model','모델 설정'],['/compact','이 기기의 대화 문맥 압축'],['/delete','현재 대화 삭제'],['/status','대화 상태'],['/help','명령 목록']];
+ if(role==='phone'&&nativeSettings)commands.push(['/permissions','승인 방식']);
+ const matches=value.startsWith('/')?commands.filter(([cmd])=>cmd!==value&&cmd.startsWith(value)):[];
+ el('commandHints').replaceChildren(...matches.map(([cmd,label])=>{
+  const b=document.createElement('button');b.type='button';b.textContent=cmd+' · '+label;
+  b.onclick=()=>{el('prompt').value=cmd;el('prompt').dispatchEvent(new Event('input'));el('prompt').focus();};return b;
+ }));
+ el('commandHints').hidden=!matches.length;
+}
+el('prompt').addEventListener('input',()=>{sessionStorage.setItem(keyFor(chat,'draft'),el('prompt').value);commandHints();});
+on('composer','submit',async()=>{
+ const typed=el('prompt').value.trim(),current=chat,host=role;
+ if(!current)return;
+ if(typed==='/status'){
+  const last=Array.from(rows.values()).pop();
+  el('status').textContent=last?'최근 요청 · '+(labels[last.state]||last.state):'아직 요청이 없습니다.';
+  el('prompt').value='';el('prompt').dispatchEvent(new Event('input'));return;
+ }
+ if(pending||uploading.has(current))return;
+ const files=attachments(current);
+ const prompt=[typed,...files.map(f=>'['+f.name+' v'+f.version+'](shared-file:'+f.id+')')].filter(Boolean).join('\n');
+ if(!prompt)return;
+ if(typed==='/help'){el('prompt').value='/';el('prompt').dispatchEvent(new Event('input'));el('prompt').focus();return;}
+ if(typed==='/delete'){await deleteChat(current,el('title').textContent,el('status'));return;}
+ if(typed==='/compact'&&files.length)throw Error('문맥을 압축하려면 첨부를 먼저 빼 주세요.');
+ if(prompt.length>8000)throw Error('첨부를 포함해 8000자까지 보낼 수 있습니다.');
+ if((prompt==='/permissions'||prompt==='/permission')&&role==='phone'&&nativeSettings){
+  el('prompt').value='';sessionStorage.removeItem(keyFor(current,'draft'));commandHints();
+  el('preferences').showModal();el('nativeTools').open=true;el('nativeTools').querySelector('a').focus();return;
+ }
+ if(prompt==='/model'){
+  el('prompt').value='';sessionStorage.removeItem(keyFor(current,'draft'));commandHints();await chooseModel();return;
+ }
+ if(prompt==='/new'){await newChat();sessionStorage.removeItem(keyFor(current,'draft'));return;}
+ if(prompt==='/resume'){
+  el('prompt').value='';sessionStorage.removeItem(keyFor(current,'draft'));commandHints();navigation(true);
+  expandedSpaces.add(space);showCatalog(catalog);
+  el('chatList')?.querySelector('[aria-current=true]')?.focus();return;
+ }
+ const key=keyFor(current,'request');let intent=JSON.parse(sessionStorage.getItem(key)||'null');
+ if(!intent||intent.prompt!==prompt||intent.host!==host){intent={id:crypto.randomUUID(),prompt,host};sessionStorage.setItem(key,JSON.stringify(intent));}
+ await api('send',{chat:current,...intent});sessionStorage.removeItem(key);
+ if(current===chat){sessionStorage.removeItem(keyFor(current,'scroll'));followLatest();}
+ const sent=new Set(files.map(f=>f.id));
+ sessionStorage.setItem(keyFor(current,'attachments'),JSON.stringify(attachments(current).filter(f=>!sent.has(f.id))));
+ if(current===chat)drawAttachments();
+ if(current===chat&&el('prompt').value.trim()===typed){el('prompt').value='';commandHints();sessionStorage.removeItem(keyFor(current,'draft'));}
+ updateSend();
+});
+on('acknowledge','click',async()=>{if(confirm('실행 기기의 기록을 확인했나요? 결과는 미상으로 남고 다음 메시지를 보낼 수 있습니다.'))await api('acknowledge',{chat,id:pending.id});});
+on('cancelTurn','click',()=>api('cancel',{chat,id:pending.id}));
+for(const action of ['approve','decline'])on(action,'click',()=>api(action,{chat,id:pending.id}));
+async function deleteSpace(id,title){
+ if(id&&confirm('“'+title+'” 작업 공간과 대화를 웹과 폰의 목록에서 제거할까요?')){
+  await api('remove_space',{space:id});await refresh();
+ }
+}
+on('removeSpace','click',()=>deleteSpace(space,el('workspaceName').textContent));
+let deleteToastTimer;
+el('preferences').addEventListener('close',()=>document.body.append(el('undoToast')));
+async function deleteChat(id,title,feedback){
+ if(!id||!confirm('“'+title+'” 대화의 공유 기록을 웹과 폰에서 삭제할까요?'))return;
+ let result;
+ try{result=await api('delete',{chat:id,undoable:true});}
+ catch(error){feedback.textContent=error.message;return;}
+ if(chat===id)choose('');
+ const saved=new Map();
+ for(const field of ['scroll','draft','request','attachments']){
+  const key=keyFor(id,field);saved.set(key,sessionStorage.getItem(key));sessionStorage.removeItem(key);
+ }
+ feedback.textContent='';
+ const toast=el('undoToast');
+ (document.querySelector('dialog[open]')||document.body).append(toast);
+ toast.hidden=false;
+ clearTimeout(deleteToastTimer);
+ deleteToastTimer=setTimeout(()=>{toast.hidden=true;},Math.max(0,(result.expires*1000)-Date.now()));
+ const owner=space;
+ el('undoDelete').onclick=async()=>{
+  try{await api('undo_delete',{chat:id});
+   for(const [key,value] of saved)if(value!==null)sessionStorage.setItem(key,value);
+   if(space===owner)choose(id);
+   await refresh();
+  }catch(error){feedback.textContent=error.message;}
+  toast.hidden=true;
+ };
+ await refresh();
+}
+el('remove').onclick=()=>deleteChat(chat,el('title').textContent,el('deleteStatus'));
+refresh();
+document.addEventListener('visibilitychange',()=>{clearTimeout(refreshTimer);if(!document.hidden)refresh();});

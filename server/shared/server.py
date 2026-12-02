@@ -1,0 +1,322 @@
+"""Run behind the owner's HTTPS reverse proxy at /shared/."""
+import argparse
+import fcntl
+import json
+import os
+import threading
+import time
+import socketserver
+from http.cookies import SimpleCookie
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, quote, urlsplit
+import browser_access
+import library
+from preview import preview
+
+from store import exchange_phone_code, issue_phone_code, Error, authenticate, dispatch, purge_expired_chats, initialize, digest, require, transaction
+from github_login import CALLBACK, FLOW_SECONDS, SESSION_SECONDS, GithubLogin, web_authenticated
+from device_login import DeviceLogin
+from ubuntu import execute, read_models, reconcile, recover_activity, resolve_model
+
+ASSETS=Path(__file__).parent/"web"
+MIME={"browser.js":"text/javascript","browser.css":"text/css","index.html":"text/html; charset=utf-8","shared.js":"text/javascript","shared.css":"text/css","files.js":"text/javascript","fflate.js":"text/javascript","folders.js":"text/javascript","markdown-it.min.js":"text/javascript","credentials.js":"text/javascript"}
+
+
+class Handler(BaseHTTPRequestHandler):
+    timeout = 15
+
+    def log_message(self, *args):
+        pass
+
+    def reply(self, code, content, mime="application/json", cookie=None, filename=None):
+        self.send_response(code)
+        self.send_header("Content-Type",mime)
+        self.send_header("Content-Length",str(len(content)))
+        self.send_header("Cache-Control","no-store")
+        self.send_header("Referrer-Policy","no-referrer")
+        self.send_header("X-Content-Type-Options","nosniff")
+        self.send_header("Content-Security-Policy","default-src 'self'; frame-ancestors 'none'; img-src 'self' blob: data:; frame-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'")
+        if filename:
+            self.send_header("Content-Disposition","attachment; filename*=UTF-8''"+quote(filename,safe=""))
+        if cookie:
+            self.send_header("Set-Cookie",cookie)
+        self.end_headers()
+        self.wfile.write(content)
+
+    def redirect(self, target, *cookies):
+        self.send_response(303)
+        self.send_header("Location",target)
+        self.send_header("Cache-Control","no-store")
+        self.send_header("Referrer-Policy","no-referrer")
+        for cookie in cookies:
+            self.send_header("Set-Cookie",cookie)
+        self.send_header("Content-Length","0")
+        self.end_headers()
+
+    def github(self, path):
+        flow_cookie="; Path=/shared/auth/github/; HttpOnly; Secure; SameSite=Lax; Max-Age="
+        try:
+            if path.endswith("/start"):
+                with transaction(self.server.db_path) as db:
+                    target,binding=self.server.github.begin(db)
+                self.redirect(target,"github_flow="+binding+flow_cookie+str(FLOW_SECONDS))
+                return
+            cookies=SimpleCookie(self.headers.get("Cookie",""))
+            params=parse_qs(urlsplit(self.path).query)
+            binding=cookies["github_flow"].value if "github_flow" in cookies else ""
+            token=self.server.github.finish(self.server.db_path,params.get("state",[""])[0],binding,params.get("code",[""])[0])
+            self.redirect("/shared/","github_flow="+flow_cookie+"0",session_cookie(token,SESSION_SECONDS))
+        except Error as error:
+            # The callback URL may include an authorization code. Leave it immediately.
+            self.redirect("/shared/?login="+("unavailable" if error.status>=429 else "denied"),"github_flow="+flow_cookie+"0")
+
+    def credentials(self,db):
+        cookies=SimpleCookie(self.headers.get("Cookie",""))
+        auth=self.headers.get("Authorization","")
+        bearer=auth[7:] if auth.startswith("Bearer ") else ""
+        session=cookies["web_session"].value if "web_session" in cookies else ""
+        if not bearer and web_authenticated(db,session):return "web",False,session
+        token=bearer or (cookies["shared"].value if "shared" in cookies else "")
+        return authenticate(db,token),bool(bearer),""
+
+    def file_request(self,mode):
+        root=self.server.db_path.parent
+        try:
+            data={k:v[0] for k,v in parse_qs(urlsplit(self.path).query,keep_blank_values=True).items()}
+            with transaction(self.server.db_path) as db:
+                role,native,_=self.credentials(db)
+                library.check_space(db,data)
+                if mode=="upload":
+                    require(native or self.headers.get("Origin")==self.server.origin,"출처 확인 실패",403)
+                    require(not data.get("turn") or native,"폰 앱 권한 필요",403)
+                    library.parts(data.get("path"))
+                else:
+                    row=dict(library.revision(db,data))
+            if mode=="upload":
+                size=int(self.headers.get("Content-Length",-1))
+                key=library.ingest(root,self.rfile,size)
+                with transaction(self.server.db_path) as db:
+                    role,_,_=self.credentials(db)
+                    result=library.store_upload(root,db,data,key,size,role)
+                self.reply(200,json.dumps(result).encode())
+            elif mode=="preview":
+                result=preview(library.objects(root)/row["hash"],row["path"],int(data.get("page",1)))
+                self.reply(200,json.dumps(result,ensure_ascii=False).encode())
+            else:
+                self.reply(200,(library.objects(root)/row["hash"]).read_bytes(),"application/octet-stream",filename=Path(row["path"]).name)
+        except Error as error:
+            self.reply(error.status,json.dumps({"error":str(error)}).encode())
+        except (OSError,ValueError):
+            self.reply(400,json.dumps({"error":"파일을 열거나 저장할 수 없습니다"}).encode())
+
+    def do_GET(self):
+        path=urlsplit(self.path).path
+        if path in ("/shared/file","/shared/preview"):
+            return self.file_request(path.rsplit("/",1)[1])
+        if path in ("/shared/auth/github/start",CALLBACK):
+            return self.github(path)
+        if path=="/shared":
+            self.send_response(308)
+            self.send_header("Location","/shared/")
+            self.end_headers()
+            return
+        file=urlsplit(self.path).path.removeprefix("/shared/") or "index.html"
+        if not self.path.startswith("/shared/") or file not in MIME:
+            self.reply(404,b"{}")
+            return
+        self.reply(200,(ASSETS/file).read_bytes(),MIME[file])
+
+    def do_POST(self):
+        if urlsplit(self.path).path=="/shared/upload":return self.file_request("upload")
+        try:
+            if self.path in ("/internal/browser","/shared/browser"):
+                require(self.headers.get_content_type()=="application/json","JSON 요청 필요",415)
+                length=int(self.headers.get("Content-Length",0))
+                require(0<length<=48000,"요청 크기 초과",413)
+                data=json.loads(self.rfile.read(length))
+                require(isinstance(data,dict),"요청 형식 오류")
+                result=browser_access.handle(self,data,self.path=="/internal/browser")
+                self.reply(200,json.dumps(result).encode())
+                return
+            if self.path=="/internal/credential-access":
+                require(self.client_address[0]=="127.0.0.1","권한 없음",403)
+                length=int(self.headers.get("Content-Length",0))
+                require(0<length<=512,"인증 범위 오류")
+                scope=json.loads(self.rfile.read(length))
+                with transaction(self.server.db_path) as db:
+                    if scope:
+                        require(set(scope)=={"turn","runner"} and db.execute(
+                            "SELECT 1 FROM turns WHERE id=? AND runner=? AND host='web' AND state='running' AND stop=0",
+                            (scope["turn"],scope["runner"])).fetchone(),"활성 턴 권한 필요",403)
+                    else:
+                        role,native,session=self.credentials(db)
+                        origin=self.headers.get("Origin")
+                        require((role=="web" and session and origin==self.server.origin) or
+                                (role=="phone" and native and origin in (None,self.server.origin)),"소유자 로그인 또는 연결된 앱 필요",403)
+                self.reply(200,b"{}")
+                return
+            require(self.path=="/shared/api","경로 오류",404)
+            require(self.headers.get_content_type()=="application/json","JSON 요청 필요",415)
+            length=int(self.headers.get("Content-Length",0))
+            require(0<length<=4200000,"요청 크기 초과",413)
+            data=json.loads(self.rfile.read(length))
+            require(isinstance(data,dict),"요청 형식 오류")
+            bearer=self.headers.get("Authorization","").removeprefix("Bearer ")
+            origin=self.headers.get("Origin")
+            if origin or not bearer:
+                require(origin==self.server.origin,"출처 확인 실패",403)
+            action=data.get("action")
+            cookie=None
+            if action=="bootstrap":
+                with transaction(self.server.db_path) as db:
+                    try:role,native,_=self.credentials(db)
+                    except Error as error:
+                        if error.status!=401:raise
+                        response={"role":None}
+                    else:response=dispatch(db,role,{"action":"list"},native=native)
+                self.reply(200,json.dumps(response).encode())
+                return
+            if action=="file_search" or (action=="files" and "expanded" in data):
+                with transaction(self.server.db_path) as db:
+                    self.credentials(db)
+                    space=library.check_space(db,data)
+                if action=="files":
+                    response=library.expanded_tree(self.server.db_path.parent,space,data["expanded"])
+                else:
+                    response=library.search_entries(self.server.db_path.parent,space,data.get("query"))
+                self.reply(200,json.dumps(response).encode())
+                return
+            if action=="pair_phone":
+                require(len(bearer)==6 and bearer.isascii() and bearer.isdigit(),"숫자 6자리가 필요합니다",403)
+                with transaction(self.server.db_path) as db:
+                    phone_token=exchange_phone_code(db,bearer)
+                require(phone_token,"코드를 확인하거나 새 코드를 발급해 주세요",403)
+                self.reply(200,json.dumps({"token":phone_token}).encode())
+                return
+            if action in ("web_models","save_web_model"):
+                with transaction(self.server.db_path) as db:
+                    role,_,_=self.credentials(db)
+                    require(role=="web","웹 로그인 권한 필요",403)
+                    space=library.check_space(db,data)
+                models=self.server.read_models()
+                with transaction(self.server.db_path) as db:
+                    role,_,_=self.credentials(db)
+                    require(role=="web","웹 로그인 권한 필요",403)
+                    library.check_space(db,data)
+                    if action=="save_web_model":
+                        model,effort=data.get("model"),data.get("effort")
+                        resolve_model(models,model,effort)
+                        db.execute("INSERT OR REPLACE INTO web_model_settings VALUES(?,?,?)",(space,model,effort))
+                    row=db.execute("SELECT model,effort FROM web_model_settings WHERE space=?",(space,)).fetchone()
+                self.reply(200,json.dumps({"models":models,"selection":dict(row) if row else {"model":"","effort":""}}).encode())
+                return
+            with transaction(self.server.db_path) as db:
+                role,native,session=self.credentials(db)
+                if action=="logout":
+                    require(role=="web","웹 로그인 권한 필요",403)
+                    db.execute("DELETE FROM web_sessions WHERE digest=?",(digest(session),))
+                    response={}
+                    cookie=session_cookie("",0)
+                elif action in ("model_login", "model_login_status"):
+                    require(role=="web","웹 연결 권한 필요",403)
+                    response=self.server.device_login.status(start=action=="model_login")
+                elif action in ("file_manifest","sync_mkdir","sync_remove","file_rename","file_move","file_info","folder_info","remove_folder"):
+                    import file_sync
+                    if action in ("folder_info","remove_folder"):
+                        response=file_sync.folder_info(self.server.db_path.parent,db,data,action=="remove_folder")
+                    elif action=="file_info":
+                        response=file_sync.current(self.server.db_path.parent,db,library.check_space(db,data),data.get("path"))
+                    else:
+                        response={"file_manifest":file_sync.manifest,"file_rename":file_sync.rename,"file_move":file_sync.move,"sync_mkdir":file_sync.mutate,"sync_remove":file_sync.mutate}[action](self.server.db_path.parent,db,data)
+                elif action in ("files","file_versions","file_mkdir","remove_file"):
+                    method={"files":library.entries,"file_versions":library.versions,"file_mkdir":library.mkdir,"remove_file":library.remove_file}[action]
+                    if action in ("file_mkdir","remove_file"):
+                        import file_sync
+                        file_sync.idle_ubuntu(db,library.check_space(db,data))
+                    response=method(self.server.db_path.parent,db,data)
+                elif action=="phone_key":
+                    require(role=="web","웹 연결 권한 필요",403)
+                    response={"code":issue_phone_code(db)}
+                else:
+                    response=dispatch(db,role,data,native=bool(bearer) and role=="phone")
+            self.reply(200,json.dumps(response).encode(),cookie=cookie)
+        except Error as e:
+            self.reply(e.status,json.dumps({"error":str(e)}).encode())
+        except OSError:
+            self.reply(400,json.dumps({"error":"파일 경로를 열 수 없습니다"}).encode())
+        except (TypeError,ValueError,KeyError):
+            self.reply(400,b'{"error":"invalid request"}')
+
+
+def session_cookie(token,seconds):
+    return f"web_session={token}; Path=/shared/; Max-Age={seconds}; HttpOnly; Secure; SameSite=Strict"
+
+
+def main():
+    parser=argparse.ArgumentParser()
+    parser.add_argument("--data",type=Path,required=True)
+    sub=parser.add_subparsers(dest="command",required=True)
+    sub.add_parser("revoke").add_argument("role",choices=("phone","web"))
+    run=sub.add_parser("serve")
+    run.add_argument("--origin",required=True)
+    run.add_argument("--socket",type=Path,help="Unix socket for the HTTPS gateway")
+    run.add_argument("--listen",default="127.0.0.1",help="HTTP bind address behind the TLS ingress")
+    run.add_argument("--port",type=int,default=8781)
+    args=parser.parse_args()
+    os.umask(0o077)
+    root=args.data.resolve()
+    root.mkdir(mode=0o700,parents=True,exist_ok=True)
+    path=root/"shared.sqlite"
+    if args.command!="serve":
+        with transaction(path) as db:
+            if args.role=="web":
+                db.execute("DELETE FROM web_sessions")
+            else:
+                dispatch(db,"phone",{"action":"revoke"})
+        return
+    origin=urlsplit(args.origin)
+    if origin.scheme!="https" or origin.path or not origin.netloc:
+        parser.error("--origin requires an HTTPS origin")
+    github=GithubLogin.configured(args.origin)
+    lock=(root/"server.lock").open("a")
+    fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    initialize(path)
+    if args.socket:
+        if args.socket.exists():
+            if not args.socket.is_socket():
+                parser.error("gateway path already exists")
+            args.socket.unlink()
+        server=socketserver.ThreadingUnixStreamServer(str(args.socket),Handler)
+        os.chmod(args.socket,0o660)
+    else:
+        server=ThreadingHTTPServer((args.listen,args.port),Handler)
+    server.github=github
+    server.read_models=read_models
+    server.device_login=DeviceLogin()
+    server.db_path,server.origin=path,args.origin
+    stop=threading.Event()
+    def work():
+        reconcile(path,root/"workspaces")
+        while not stop.wait(0.25):
+            with transaction(path) as db:
+                purge_expired_chats(db,int(time.time()))
+                turn=db.execute("SELECT * FROM turns WHERE state='queued' AND host='web' ORDER BY seq LIMIT 1").fetchone()
+            if turn:
+                try:
+                    execute(path,root/"workspaces",turn)
+                except Error:
+                    continue
+    threading.Thread(target=recover_activity,args=(path,root/"workspaces"),daemon=True).start()
+    if browser_access.TOKEN.exists():
+        threading.Thread(target=browser_access.clean_removed,args=(path,stop),daemon=True).start()
+    threading.Thread(target=work,daemon=True).start()
+    try:
+        server.serve_forever()
+    finally:
+        stop.set()
+        server.server_close()
+
+
+if __name__=="__main__":
+    main()

@@ -1,0 +1,116 @@
+'use strict';
+const assert=require('node:assert/strict');
+const {chromium}=require('playwright');
+const {mkdtempSync}=require('node:fs');
+const http=require('node:http');
+const {once}=require('node:events');
+const {createInterface}=require('node:readline');
+const {spawn}=require('node:child_process');
+const {Room}=require('../room.cjs');
+const path=require('node:path');
+const app=path.resolve(__dirname,'../../shared');
+const origin='http://127.0.0.1:8781';
+const fixtureURL='https://browser-fixture.test/';
+async function main(){
+ const proc=spawn('python3',[path.join(__dirname,'app_fixture.py')],{env:{...process.env,PYTHONPATH:app},stdio:['ignore','pipe','inherit']});
+ const lines=createInterface({input:proc.stdout});
+ let browser,server,mcp;
+ try{
+  const [line]=await once(lines,'line');
+  const k=JSON.parse(line);
+  browser=await chromium.launch();
+  const engine=await browser.newContext({viewport:{width:1280,height:720}});
+  await engine.route(fixtureURL+'**',route=>route.fulfill({contentType:'text/html; charset=utf-8',body:`<!doctype html><meta charset=utf-8>
+    <style>*{margin:0}textarea{position:absolute;top:30px;left:30px}button{position:absolute;top:120px;left:24px;width:140px;height:50px}article{position:absolute;top:220px;background:orange;width:400px;height:300px}</style>
+    <textarea aria-label="메모"></textarea><button>저장</button><article>캔버스</article>
+    <script>document.querySelector('article').onpointerup=e=>document.title='drag-'+e.clientX;
+    document.querySelector('button').onclick=()=>{const a=document.createElement('a');a.download='메모.txt';a.href=URL.createObjectURL(new Blob([document.querySelector('textarea').value]));a.click();}</script>`}));
+  const dir=mkdtempSync('/tmp/chat-browser-');
+  let room=new Room(engine,dir);
+  server=http.createServer(async(req,res)=>{
+   assert.equal(req.headers.authorization,'Bearer isolated-test');
+   let raw='';for await(const b of req)raw+=b;
+   try{const value=await room.run(JSON.parse(raw));res.end(JSON.stringify(value));}
+   catch(e){res.writeHead(e.status||500);res.end(JSON.stringify({error:e.message}));}
+  });
+  server.listen(8791,'127.0.0.1');await once(server,'listening');
+  const owner=await browser.newContext({viewport:{width:1280,height:800}});
+  const page=await owner.newPage(),base=origin+'/shared/';
+  const request=(context,data,headers={})=>context.request.post(base+'browser',{headers:{Origin:origin,...headers},data});
+  const client=require('node:crypto').randomUUID();
+  const open={op:'open',chat:k.chat,client};
+  assert.equal((await request(owner,open)).status(),401);
+  assert.equal((await request(owner,open,{Authorization:'Bearer '+k.phone})).status(),403);
+  await owner.addCookies([{url:base,name:'web_session',value:k.owner}]);
+  assert.equal((await request(owner,open,{Origin:'https://other.test'})).status(),403);
+  await page.goto(base+'?chat='+k.chat);
+  await page.getByRole('button',{name:'브라우저 열기'}).click();
+  const toggle=page.locator('#toggleBrowser'),file=page.locator('#toggleFiles');
+  const [a,b]=await Promise.all([toggle.boundingBox(),file.boundingBox()]);
+  assert.equal(a.y,b.y);assert.ok(a.x+a.width<=b.x);
+  await page.waitForSelector('#browserFrame:not([hidden])');
+  await page.selectOption('#browserMode','human');
+  await page.locator('#browserURL').fill(fixtureURL);
+  await page.locator('#browserNav button').click();
+  await page.waitForFunction(u=>document.querySelector('#browserTabs').selectedOptions[0]?.text===u,fixtureURL);
+  const first=await page.locator('#browserTabs').inputValue();
+  await page.click('#browserNew');
+  await page.waitForFunction(()=>document.querySelector('#browserTabs').options.length===2);
+  const last=await page.locator('#browserTabs').inputValue();
+  // A second client preempts the first, then a process restart restores the selected tab.
+  const other=await browser.newContext();
+  await other.addCookies([{url:base,name:'web_session',value:k.owner}]);
+  const otherClient=require('node:crypto').randomUUID();
+  assert.equal((await request(other,{op:'open',chat:k.other,client:otherClient})).status(),200);
+  await page.waitForFunction(()=>document.querySelector('#browserFrame').hidden);
+  room=new Room(engine,dir);
+  await page.reload();await page.click('#toggleBrowser');await page.waitForSelector('#browserFrame:not([hidden])');
+  assert.equal(await page.locator('#browserTabs').inputValue(),last);
+  await page.selectOption('#browserMode','human');
+  await page.selectOption('#browserTabs',first);
+  await page.waitForFunction(u=>document.querySelector('#browserURL').value===u,fixtureURL);
+  const bounds=await page.locator('#browserScreen').boundingBox();
+  await page.click('#browserRegion');
+  await page.mouse.move(bounds.x+10,bounds.y+10);await page.mouse.down();
+  await page.mouse.move(bounds.x+60,bounds.y+50);await page.mouse.up();
+  await page.waitForFunction(()=>!document.querySelector('#browserSelection').hidden);
+  await page.selectOption('#browserMode','agent');
+  await page.waitForFunction(()=>document.querySelector('#browserURL').disabled);
+  mcp=spawn('python3',[path.join(app,'browser_tool.py'),k.turn,k.runner],{stdio:['pipe','pipe','inherit']});
+  const replies=createInterface({input:mcp.stdout});let seq=0;
+  async function call(op,fields={},denied=false){
+   const answer=once(replies,'line');
+   mcp.stdin.write(JSON.stringify({id:++seq,method:'tools/call',params:{name:'browser',arguments:{op,...fields}}})+'\n');
+   const [line]=await answer;const r=JSON.parse(line).result;
+   assert.equal(Boolean(r.isError),denied,JSON.stringify(r.content[0]).slice(0,250));
+   return r.content;
+  }
+  const frame=await call('frame');assert.equal(frame[1].mimeType,'image/jpeg');
+  assert.ok(JSON.parse(frame[0].text).elements.includes('메모'));
+  assert.ok(JSON.parse(frame[0].text).region.width>50);
+  await call('click',{x:70,y:50});await call('text',{text:'한글 메모'});await call('drag',{x:30,y:250,toX:180,toY:300});
+  assert.equal(await room.pages.get(first).title(),'drag-180');
+  await call('click',{x:60,y:140});
+  for(let i=0;i<20;i++){
+   if(JSON.parse((await call('frame'))[0].text).download)break;
+   await new Promise(resolve=>setTimeout(resolve,100));
+  }
+  const saved=JSON.parse((await call('download'))[0].text);
+  assert.ok(saved.path.endsWith('/메모.txt'));
+  const clip=await call('frame',{clip:{x:1,y:1,width:200,height:100}});
+  assert.ok(clip[1].data.length>100);
+  await page.selectOption('#browserMode','human');await page.waitForFunction(()=>!document.querySelector('#browserURL').disabled);
+  await call('click',{x:50,y:45},true);
+  const files=await owner.request.post(base+'api',{headers:{Origin:origin},data:{action:'file_versions',space:k.space,path:saved.path}});
+  const rev=(await files.json()).versions[0];
+  assert.equal((await(await owner.request.get(base+'file?'+new URLSearchParams({id:rev.id,space:k.space}))).body()).toString(),'한글 메모');
+  await page.click('#toggleBrowser');await page.waitForFunction(()=>document.querySelector('#browserPanel').hidden);
+  await page.waitForTimeout(100);
+  assert.equal(room.current,null);
+  const deleted=await other.request.post(base+'api',{headers:{Origin:origin},data:{action:'delete',chat:k.other}});
+  assert.equal(deleted.status(),200);
+  assert.equal((await request(other,{op:'open',chat:k.other,client:otherClient})).status(),404);
+  console.log('PASS: globe placement, owner/phone/anonymous, second viewer, restored tabs, deletion, real MCP image/region/Korean/drag/download, revoke and close');
+ } finally{mcp?.kill();proc.kill();server?.close();await browser?.close();}
+}
+main().catch(e=>{console.error(e);process.exitCode=1;});

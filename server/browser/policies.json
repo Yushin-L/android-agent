@@ -1,0 +1,7 @@
+{
+  "BrowserSignin": 0, "SyncDisabled": true, "PasswordManagerEnabled": false,
+  "DefaultNotificationsSetting": 2, "AllowFileSelectionDialogs": false,
+  "ExtensionInstallBlocklist": ["*"], "DefaultPopupsSetting": 2,
+  "URLBlocklist": ["file://*", "devtools://*", "chrome-extension://*", "view-source:*", "ftp://*"],
+  "DefaultGeolocationSetting": 2, "AudioCaptureAllowed": false, "VideoCaptureAllowed": false
+}

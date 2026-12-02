@@ -27,7 +27,7 @@ spec:
         seccompProfile: {type: Localhost, localhostProfile: profiles/anxious-runner-userns-v1.json}
       containers:
         - name: chromium
-          image: docker.io/android-agent/browser:m10.3
+          image: docker.io/android-agent/browser:m10.4
           imagePullPolicy: Never
           env: [{name: EGRESS_PROXY, value: "browser-egress:8792"}]
           securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
@@ -65,7 +65,7 @@ spec:
       securityContext: {runAsNonRoot: true, runAsUser: 1000, seccompProfile: {type: RuntimeDefault}}
       containers:
         - name: proxy
-          image: docker.io/android-agent/browser:m10.3
+          image: docker.io/android-agent/browser:m10.4
           imagePullPolicy: Never
           command: [python3, /opt/room/egress.py]
           securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}

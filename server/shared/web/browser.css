@@ -4,16 +4,32 @@
 #app.navOpen #toggleBrowser{display:none}
 #app:has(#toggleBrowser:not([hidden])):not(.filesOpen):not(.browserOpen) .threadhead,#app:has(#toggleBrowser:not([hidden])) .panelToolbar{padding-inline-end:calc(var(--toggle-space) + var(--toolbar-button-size) + .5rem)}
 #app.browserOpen{grid-template-columns:minmax(12rem,18%) minmax(0,1fr) minmax(20rem,42%)}
-#browserPanel{grid-column:3;display:flex;flex-direction:column;gap:.6rem;padding:var(--toolbar-top) 1rem 1rem;overflow:auto;min-width:0;border-inline-start:1px solid var(--line);background:var(--paper)}
-#browserPanel header{min-height:44px;display:flex;align-items:center;padding-inline-end:calc(2 * var(--toggle-space))}
-#browserPanel h2{font-size:1rem;margin:0}
-.browserBar{display:flex;gap:.4rem}.browserBar input,.browserBar select{min-width:0;flex:1}
-#browserScreen{position:relative;align-self:stretch;aspect-ratio:16/9;background:var(--side);outline-offset:2px;touch-action:none;user-select:none}
-#browserFrame{width:100%;height:100%;display:block}
+
+#browserPanel{grid-column:3;position:relative;display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden;border-inline-start:1px solid var(--line);background:var(--paper)}
+.browserTabStrip,.browserToolbar,#browserTabs,.browserTab{display:flex;align-items:center;min-width:0}
+.browserTabStrip{height:49px;flex:none;gap:3px;padding:4px calc(var(--toggle-space) + var(--toolbar-button-size) + .45rem) 3px 8px;background:var(--side);border-bottom:1px solid var(--line)}
+#app.browserOpen #toggleBrowser,#app.browserOpen #toggleFiles{inset-block-start:3px}
+#browserTabs{overflow-x:auto;scrollbar-width:none;gap:4px}
+.browserTab{max-width:180px;border-radius:9px;color:var(--muted);padding-inline-end:2px}
+.browserTab:has([aria-selected=true]){background:var(--paper);color:var(--ink);box-shadow:0 1px 3px #0001}
+#browserPanel button{background:transparent;color:inherit;border:0;margin:0;box-shadow:none;min-height:32px;min-width:30px;padding:0;border-radius:7px}
+#browserPanel button:hover{background:color-mix(in srgb,currentColor 10%,transparent)}
+#browserPanel button:focus-visible,#browserURL:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.browserTab [role=tab]{text-overflow:ellipsis;overflow:hidden;white-space:nowrap;text-align:start}
+#browserPanel .browserTab [role=tab]{padding-inline:10px 4px;min-width:50px}
+#browserPanel .browserTab .tabClose{font-size:1.03rem;min-width:25px}
+.chromeButton{display:inline-grid;place-items:center;flex:none}
+.chromeButton svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.browserToolbar{gap:2px;padding:4px 6px;flex:none;border-bottom:1px solid var(--line)}
+#browserURL{flex:1;min-width:0;min-height:31px;height:31px;border:0;border-radius:8px;background:var(--side);font-size:.85rem;padding:0 10px;color:var(--ink)}
+#browserRegion[aria-pressed=true]{color:var(--accent);background:var(--tint)}
+#browserScreen{position:relative;flex:1;min-height:0;overflow:hidden;touch-action:none;background:var(--paper)}
+#browserFrame{width:100%;height:100%;display:block;user-select:none}
+#browserKeyboard{position:absolute;opacity:0;top:0;left:0;width:1px;height:1px;min-height:0;padding:0;border:0;pointer-events:none}
 #browserPointer,#browserSelection{position:absolute;pointer-events:none}
 #browserPointer{width:.65rem;height:.65rem;border:2px solid white;border-radius:50%;background:#1265aa;box-shadow:0 0 2px black;transform:translate(-50%,-50%)}
 #browserSelection{border:2px solid #278ddd;background:#298ee42b}
-#browserStatus{font-size:.9rem;color:var(--muted);margin:0}
+.browserNotice{position:absolute;left:8px;bottom:8px;right:8px;padding:5px 10px;border-radius:8px;background:var(--side);color:var(--ink);font-size:.85rem}
+#browserReconnect{text-decoration:underline}
 @media(max-width:799px){#browserPanel{position:absolute;inset:0;z-index:4}#app.browserOpen{grid-template-columns:1fr}}
-
-@media(prefers-reduced-motion:no-preference){#browserPointer{transition:left .12s linear,top .12s linear}}
+@media(pointer:coarse){#browserPanel .chromeButton,#browserPanel .tabClose{min-height:40px;min-width:34px}}

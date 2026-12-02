@@ -32,9 +32,9 @@ server/browser/smoke.sh
 
 ## 웹 대화에서 사용
 
-[공유 웹](https://168.107.63.17/shared/)에서 대화를 선택하고 파일 옆 지구본을 누른다. 보기만 하거나 직접 조작할 수 있다. ‘직접 조작’에서 HTTPS 주소를 열고 화면을 클릭하거나 드래그한다. 한글 조합은 화면 아래 입력칸으로 보낸다. ‘영역 선택’으로 표시한 좌표와 화면 폭은 Codex가 다음 화면을 읽을 때 함께 전달된다. ‘Codex에 넘기기’ 후 같은 대화에 요청한다. 패널을 닫으면 해당 뷰어의 조작권이 해제된다.
+[공유 웹](https://168.107.63.17/shared/)에서 대화를 선택하고 파일 옆 지구본을 누른다. 주소창에 주소나 검색어를 입력하고 페이지 안에서 클릭·한글 입력·드래그한다. 같은 대화의 새 웹 턴이 브라우저 도구를 호출하면 Codex가 조작한다. 사용자가 화면을 클릭하면 해당 턴은 입력을 멈춘다. 다른 브라우저 탭으로 이동하는 동안 화면 전송은 쉬고 돌아오면 이전 탭을 복원한다. 다른 창이 이미 사용 중이면 ‘이 창에서 계속’으로 돌아올 수 있다.
 
-운영 경로는 위의 n.eko 방 시험과 별도로 `live.yaml`이 관리한다. 같은 n.eko Chromium 이미지에서 샌드박스를 켜고 단일 영속 프로필과 대화별 탭을 사용한다. 웹 패널은 활성 탭의 JPEG 프레임을 연속 조회한다. 조작권과 예전 탭에서 지연된 요청을 검사한 뒤 그 탭에만 입력을 전달한다. 전용 릴레이가 공개 HTTPS 목적지로 연결한다. 외부에서 접근하는 주소는 기존 GitHub 소유자 로그인이 적용되는 공유 웹이다.
+운영 경로는 위의 n.eko 방 시험과 별도로 `live.yaml`이 관리한다. 같은 n.eko Chromium 이미지에서 샌드박스를 켜고 단일 영속 프로필과 대화별 탭을 사용한다. 웹 패널은 활성 탭의 Chromium screencast에서 새로 그린 프레임을 받는다. 변화가 없으면 다음 프레임을 기다리는 동안 입력을 별도로 처리한다. 조작권과 예전 탭에서 지연된 요청을 검사한 뒤 그 탭에만 입력을 전달한다. 전용 릴레이가 공개 HTTPS 목적지로 연결한다. 외부에서 접근하는 주소는 기존 GitHub 소유자 로그인이 적용되는 공유 웹이다.
 
 배포에는 #80의 전용 네임스페이스·기본 차단 정책, 노드의 userns seccomp 프로필, 두 네임스페이스에 같은 값으로 생성한 `browser-control` Secret의 `token` 키가 필요하다. 노드의 기존 ARM64 Playwright 시험 이미지로 `server/browser/Dockerfile`을 빌드한다. 웹은 기존 배포 이미지 위에 `server/browser/Dockerfile.shared`를 프로젝트 루트 컨텍스트로 빌드한다. 두 이미지를 k3s에 가져온 후 `live.yaml`과 공유 웹 Deployment의 브라우저 Secret 마운트를 적용한다.
 
@@ -42,4 +42,10 @@ server/browser/smoke.sh
 
 ```sh
 docker run --rm --network none -e NODE_PATH=/opt/driver/node_modules -v "$PWD/server:/suite:ro" --entrypoint node android-agent-browser-test:1.56.1 /suite/browser/tests/live.cjs
+```
+
+실제 창의 백그라운드 탭 전환까지 시험하려면 같은 이미지에서 다음 명령을 실행한다. Xvfb에서 실행한 별도의 Chromium이 탭을 전환하여 실제 문서 가시성 이벤트를 발생시킨다.
+
+```sh
+docker run --rm --network none -e PANEL_HEADED=1 -e NODE_PATH=/opt/driver/node_modules -v "$PWD/server:/suite:ro" --entrypoint timeout android-agent-browser-test:1.56.1 70 xvfb-run -a node /suite/browser/tests/live.cjs
 ```

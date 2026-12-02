@@ -12,7 +12,7 @@ function webUrl(value) {
   check(url?.protocol === 'https:' && !url.username && !url.password && (!url.port || url.port === '443'), 'HTTPS 주소를 입력하세요.', 400);
   return url.href;
 }
-const width = 1280, height = 720;
+
 
 class Room {
   constructor(context, dir) {
@@ -24,9 +24,55 @@ class Room {
     this.current = null;
     this.deniedTurns = new Set();
     this.queue = Promise.resolve();
+    this.version = 0;
+    this.waiters = new Set();
+    this.cast = null;
   }
-  run(request) {
+  async run(request) {
+    if (request.op !== 'watch') {
+      return this.enqueue(async () => {
+        const result = await this.handle(request);
+        if (!['frame','prune'].includes(request.op)) this.changed();
+        return {...result,revision:this.version};
+      });
+    }
+    // No input lock is held while waiting for Chromium to paint.
+    let view = await this.enqueue(() => this.handle(request));
+    if (view.after !== request.after || view.image) return view;
+    await new Promise(resolve => {
+      const done = () => { clearTimeout(timer); this.waiters.delete(done); resolve(); };
+      const timer = setTimeout(done, 3500);
+      this.waiters.add(done);
+      if (this.version !== view.after) done();
+    });
     return this.enqueue(() => this.handle(request));
+  }
+  changed() {
+    this.version++;
+    for (const wake of this.waiters) wake();
+  }
+  stopCast() {
+    const cast = this.cast;
+    this.cast = null;
+    if (cast) cast.cdp.detach().catch(()=>{});
+  }
+  async startCast(page) {
+    if (this.cast?.page === page) return this.cast;
+    this.stopCast();
+    await page.bringToFront();
+    const cdp = await this.context.newCDPSession(page);
+    const cast = this.cast = {page,cdp,id:0,image:null};
+    cdp.on('Page.screencastFrame', frame => {
+      cdp.send('Page.screencastFrameAck',{sessionId:frame.sessionId}).catch(()=>{});
+      if (this.cast !== cast) return;
+      if (!this.current?.viewer || this.current.until<Date.now()) {this.stopCast();return;}
+      cast.image=frame.data;
+      this.changed();
+      cast.id=this.version;
+    });
+    try { await cdp.send('Page.startScreencast',{format:'jpeg',quality:72}); }
+    catch (err) {this.stopCast();throw err;}
+    return cast;
   }
   enqueue(operation) {
     const job = this.queue.then(operation);
@@ -87,7 +133,8 @@ class Room {
       this.downloads.set(tab.id, download);
     });
     page.on('framenavigated', frame => {
-      if (frame !== page.mainFrame() || !frame.url().startsWith('https:')) return;
+      if (frame !== page.mainFrame() || !(frame.url().startsWith('https:') || frame.url()==='about:blank')) return;
+      if (this.cast?.page===page) this.cast.history=null;
       tab.url = frame.url();
       this.persist();
     });
@@ -99,9 +146,14 @@ class Room {
     this.pages.delete(tab.id);
     if (download) await download.delete().catch(()=>{});
   }
+  async endPointer() {
+    if (!this.pressed) return;
+    const {page}=this.pressed;this.pressed=null;
+    await page.mouse.up().catch(()=>{});
+  }
   revoke() {
     if (this.current?.turn) this.deniedTurns.add(this.current.turn);
-    this.current = null;
+    this.current = null; this.stopCast();
   }
   async handle(r) {
     if (r.op === 'finish') {
@@ -115,6 +167,7 @@ class Room {
     if (r.op === 'prune') {
       for (const id of Object.keys(this.chats)) {
         if (!r.removed.includes(id)) continue;
+        if (this.current?.chat===id) { await this.endPointer();this.stopCast(); }
         if (this.current?.chat === id) this.current = null;
         for (const tab of this.chats[id].tabs) await this.drop(tab);
         delete this.chats[id];
@@ -122,45 +175,61 @@ class Room {
       }
       return {};
     }
+    const pressed=this.pressed;
+    if (pressed && ((!r.turn && r.viewer===pressed.viewer && ['open','release','park','select','new','closeTab','navigate','back','forward','reload'].includes(r.op)) ||
+        (['open','resume'].includes(r.op) && r.viewer!==pressed.viewer && r.op==='open'))) await this.endPointer();
     let group = this.chats[r.chat];
-    if (this.current?.viewer && this.current.until < Date.now()) this.revoke();
+    if (this.current?.viewer && this.current.until < Date.now()) {
+      await this.endPointer();this.current.parked = true;
+      this.stopCast();
+    }
+    if (r.op==='claim' && this.current?.parked && !this.current.turn && this.current.chat!==r.chat) this.revoke();
     // A new web turn can open an idle browser. A disconnected or superseded
     // turn cannot use claim as a way to get its old authority back.
     if (r.op === 'claim' && !this.current && !this.deniedTurns.has(r.turn)) {
       if (!group) { group = this.chats[r.chat] = {tabs:[]}; this.add(group); }
       this.current = {chat:r.chat,viewer:null,lease:randomUUID(),mode:'agent',turn:r.turn};
     }
-    if (r.op === 'open' && !r.turn) {
+    if (r.op==='resume' && this.current &&
+        (this.current.viewer && this.current.viewer!==r.viewer || this.current.chat!==r.chat)) {
+      check(false,'다른 창에서 브라우저를 사용 중입니다.',409);
+    }
+    if (['open','resume'].includes(r.op) && !r.turn) {
       if (!group) { group = this.chats[r.chat] = {tabs:[]}; this.add(group); }
-      if (this.current?.chat === r.chat && this.current.mode === 'agent') {
+      if (this.current?.chat === r.chat && (this.current.mode === 'agent' || this.current.viewer===r.viewer)) {
         this.current.viewer = r.viewer;
       } else {
         this.revoke();
         this.current = {chat:r.chat, viewer:r.viewer, lease:randomUUID(), mode:'view', turn:null};
       }
-      this.current.until = Date.now()+30000;
+      this.current.parked=false;this.current.until = Date.now()+30000;
     }
     const current = this.current;
     check(group && current?.chat === r.chat, '대화의 브라우저를 다시 열어 주세요.');
     if (r.turn) {
-      check(current.mode === 'agent' && (!current.turn || current.turn === r.turn), '사용자가 이 대화의 조작권을 Codex에 넘겨야 합니다.', 403);
+      check(!this.deniedTurns.has(r.turn) && (!current.turn || current.turn===r.turn),'사용자가 화면을 조작했습니다. 다음 요청을 기다리세요.',403);
       if (r.op === 'claim') {
-        current.turn = r.turn;
+        check(!this.pressed,'사용자가 화면을 조작하고 있습니다.',409);
+        current.mode='agent';current.turn = r.turn;
         return {lease:current.lease,tab:group.selected};
       }
       check(current.turn === r.turn, '이 턴의 조작권이 만료됐습니다.', 403);
     } else check(current.viewer === r.viewer, '다른 창에서 브라우저를 열었습니다.', 403);
-    check(r.op === 'open' || (!r.turn && ['frame','release'].includes(r.op)) || r.lease === current.lease, '조작권이 바뀌었습니다. 화면을 다시 확인하세요.');
+    check(['open','resume'].includes(r.op) || (!r.turn && ['frame','watch','park','release'].includes(r.op)) || r.lease === current.lease, '조작권이 바뀌었습니다. 화면을 다시 확인하세요.');
+    if (r.op==='park' && !r.turn) { current.parked=true;this.stopCast();return {}; }
+    if (!r.turn && !['open','resume','release'].includes(r.op)) check(!current.parked,'브라우저 연결을 다시 엽니다.',409);
     if (!r.turn) current.until = Date.now()+30000;
     if (r.op === 'release' && !r.turn) { this.revoke(); return {}; }
-    if (r.op === 'mode' && !r.turn) {
-      check(['view','human','agent'].includes(r.mode), '잘못된 조작 모드입니다.', 400);
-      if (current.turn) this.deniedTurns.add(current.turn);
-      current.mode = r.mode; current.turn = null; current.lease = randomUUID();
-    }
-    if (!['open','mode','frame'].includes(r.op)) {
+    if (!['open','resume','frame','watch','resize'].includes(r.op)) {
       check(r.tab === group.selected, '활성 탭이 변경되었습니다.');
-      check(r.turn ? current.mode === 'agent' : current.mode === 'human', '먼저 조작권을 가져오세요.', 403);
+      if (!r.turn) {
+        if (current.turn) this.deniedTurns.add(current.turn);
+        current.turn=null;current.mode='human';
+      }
+    }
+    if (!r.turn && ['open','resume','resize'].includes(r.op) && r.width!==undefined) {
+      check(Number.isInteger(r.width)&&Number.isInteger(r.height)&&r.width>=160&&r.width<=2560&&r.height>=120&&r.height<=2160,'화면 크기 오류',400);
+      current.size={width:r.width,height:r.height};
     }
     if (['new','select','closeTab'].includes(r.op)) { current.lease = randomUUID(); current.region=null; current.pointer=null; }
     if (r.op === 'new') this.add(group);
@@ -178,11 +247,42 @@ class Room {
     }
     const tab = group.tabs.find(t => t.id === group.selected);
     const page = await this.page(tab);
+    const {width,height}=current.size || {width:1280,height:720};
+    const viewport=page.viewportSize();
+    if (viewport.width!==width || viewport.height!==height) {
+      await this.endPointer();this.stopCast();current.region=null;
+      if (r.op==='resize') current.lease=randomUUID();
+      await page.setViewportSize({width,height});
+    }
     const point = (x,y) => check(Number.isInteger(x) && x>=0 && x<width && Number.isInteger(y) && y>=0 && y<height,'화면 좌표가 범위를 벗어났습니다.',400);
     let extra = {};
     switch (r.op) {
-      case 'open': case 'mode': case 'new': case 'select': case 'closeTab': break;
+      case 'open': case 'resume': case 'resize': case 'take': case 'new': case 'select': case 'closeTab': break;
+      case 'watch': {
+        check(!r.turn,'뷰어 권한 필요',403);
+        const cast=await this.startCast(page);
+        if (!cast.history) {
+          const h=await cast.cdp.send('Page.getNavigationHistory');
+          cast.history={canBack:h.currentIndex>0,canForward:h.currentIndex<h.entries.length-1};
+        }
+        extra={...cast.history,after:this.version,frameId:cast.id};
+        if (cast.id!==r.frameId && cast.image) extra.image=cast.image;
+        break;
+      }
+      case 'back': await page.goBack({waitUntil:'commit',timeout:6000});break;
+      case 'forward': await page.goForward({waitUntil:'commit',timeout:6000});break;
+      case 'reload': await page.reload({waitUntil:'commit',timeout:6000});break;
       case 'navigate': current.region=null; await page.goto(webUrl(r.url),{waitUntil:'commit',timeout:6000}); break;
+      case 'down':
+        point(r.x,r.y);await this.endPointer();await page.mouse.move(r.x,r.y);
+        await page.mouse.down();this.pressed={page,viewer:r.viewer};break;
+      case 'pointerMove': case 'up':
+        point(r.x,r.y);
+        if (this.pressed?.page===page && this.pressed.viewer===r.viewer) {
+          await page.mouse.move(r.x,r.y);
+          if (r.op==='up') await this.endPointer();
+        }
+        break;
       case 'click': case 'move': case 'drag':
         point(r.x,r.y);
         if (r.op === 'drag') point(r.toX,r.toY);
@@ -233,8 +333,11 @@ class Room {
       }
       default: check(false,'지원하지 않는 작업입니다.',400);
     }
-    return {...extra,lease:current.lease,mode:current.mode,tab:tab.id,url:tab.url,width,height,region:current.region,pointer:current.pointer,
-      tabs:group.tabs.map(t=>({id:t.id,url:t.url})),download:this.downloads.get(tab.id)?.suggestedFilename()};
+    if (['watch','open','resume','navigate','select','back','forward','reload'].includes(r.op)) {
+      tab.title=(await page.title().catch(()=>'' )).slice(0,160);
+    }
+    return {...extra,revision:this.version,lease:current.lease,mode:current.mode,tab:tab.id,url:tab.url,width,height,region:current.region,pointer:current.pointer,
+      tabs:group.tabs.map(t=>({id:t.id,url:t.url,title:t.title})),download:this.downloads.get(tab.id)?.suggestedFilename()};
   }
 }
 module.exports = {Room, check};

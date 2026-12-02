@@ -41,8 +41,12 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Disposition","attachment; filename*=UTF-8''"+quote(filename,safe=""))
         if cookie:
             self.send_header("Set-Cookie",cookie)
-        self.end_headers()
-        self.wfile.write(content)
+        try:
+            self.end_headers()
+            self.wfile.write(content)
+        except (BrokenPipeError,ConnectionResetError):
+            # A hidden or closed browser panel cancels its pending frame request.
+            self.close_connection=True
 
     def redirect(self, target, *cookies):
         self.send_response(303)

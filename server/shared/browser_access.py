@@ -3,6 +3,8 @@ import base64
 import io
 import json
 import os
+import sqlite3
+from contextlib import closing, contextmanager
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
@@ -11,8 +13,8 @@ import library
 from store import Error, digest, ident, require, transaction
 
 TOKEN = Path('/run/browser-control/token')
-OPS = {'open','frame','mode','release','select','new','closeTab','navigate','click','drag','move','key','text','scroll','download','region'}
-FIELDS = {'lease','tab','target','url','mode','x','y','toX','toY','dy','text','key','clip'}
+OPS = {'open','frame','release','watch','park','resume','resize','down','pointerMove','up','take','back','forward','reload','select','new','closeTab','navigate','click','drag','move','key','text','scroll','download','region'}
+FIELDS = {'lease','tab','target','url','mode','x','y','toX','toY','dy','text','key','clip','width','height','frameId','after'}
 
 
 def remote(payload):
@@ -26,6 +28,14 @@ def remote(payload):
         raise Error(exc.code, json.load(exc).get('error','브라우저 요청 실패')) from exc
     except (OSError, URLError, ValueError) as exc:
         raise Error(503,'브라우저에 연결할 수 없습니다.') from exc
+
+
+@contextmanager
+def read_access(path):
+    with closing(sqlite3.connect(path.resolve().as_uri()+'?mode=ro',uri=True,timeout=10)) as db:
+        db.row_factory=sqlite3.Row
+        db.execute('BEGIN')
+        yield db
 
 
 def authorize(db, handler, data, internal):
@@ -49,13 +59,13 @@ def authorize(db, handler, data, internal):
 
 def handle(handler,data,internal):
     op=data.get('op')
-    require(op in (OPS-{'open','release','mode'}|{'claim'} if internal else OPS),'브라우저 작업 오류')
+    require(op in (OPS-{'open','release','watch','park','resume','resize','down','pointerMove','up','take'}|{'claim'} if internal else OPS),'브라우저 작업 오류')
     path=handler.server.db_path
-    with transaction(path) as db:
+    with read_access(path) as db:
         chat,space,authority=authorize(db,handler,data,internal)
     result=remote(dict({k:v for k,v in data.items() if k in FIELDS},op=op,chat=chat,**authority))
     # Recheck session, deletion and cancellation before returning pixels or saving a file.
-    with transaction(path) as db:
+    with (transaction(path) if op=="download" else read_access(path)) as db:
         authorize(db,handler,data,internal)
         if op=='download':
             blob=base64.b64decode(result.pop('bytes'),validate=True)

@@ -39,6 +39,8 @@ Samsung SM-S931N / Android 16에서 Codex 기동·ChatGPT 인증 재사용·모�
 
 ## 마일스톤과 다음 단계
 
+웹 대화에서 사용자와 Ubuntu Codex가 같은 Chromium 화면을 보는 기능을 개발 중이다. [웹 대화별 공유 브라우저 M10](https://github.com/Yushin-L/android-agent/milestone/11) · [ARM64 실행 환경과 검증 방법](server/browser/README.md).
+
 | 마일스톤 | 0.11.1 기준 상태 |
 |---|---|
 | [M0 · 제품 방향과 참조 조사](https://github.com/Yushin-L/android-agent/milestone/1) | 완료된 조사 기준선 |

@@ -107,6 +107,13 @@ async function main(){
   await page.click('#toggleBrowser');await page.waitForFunction(()=>document.querySelector('#browserPanel').hidden);
   await page.waitForTimeout(100);
   assert.equal(room.current,null);
+  await page.setViewportSize({width:375,height:740});
+  await page.click('#toggleBrowser');await page.waitForSelector('#browserFrame:not([hidden])');
+  await page.click('#toggleFiles');assert.equal(await page.locator('#browserPanel').isHidden(),true);
+  assert.equal(await page.locator('#filePanel').isVisible(),true);
+  await page.click('#toggleBrowser');await page.waitForSelector('#browserFrame:not([hidden])');
+  assert.equal(await page.locator('#filePanel').isHidden(),true);
+  await page.click('#toggleBrowser');
   const deleted=await other.request.post(base+'api',{headers:{Origin:origin},data:{action:'delete',chat:k.other}});
   assert.equal(deleted.status(),200);
   assert.equal((await request(other,{op:'open',chat:k.other,client:otherClient})).status(),404);

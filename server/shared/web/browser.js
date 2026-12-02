@@ -37,8 +37,11 @@
  function run(op,fields={}){
   const s=session;if(!s)return Promise.resolve();
   clearTimeout(timer);
+  const boundLease=s.lease,boundTab=s.tab;
   const task=async()=>{
    if(session!==s)return;
+   // A pointer or key event belongs to the tab shown when it was received.
+   if(op!=='frame'&&op!=='open'&&(boundLease!==s.lease||boundTab!==s.tab))return;
    try{
     const r=await call(s,op,fields);
     if(session!==s){if(op==='open')call({...s,lease:r.lease},'release',{},true).catch(()=>{});return;}

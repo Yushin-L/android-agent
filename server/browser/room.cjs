@@ -54,6 +54,44 @@ async function selectedText(page) {
   }
 }
 
+// Chrome creates middle-click tabs without an opener. Capture a link's default
+// action in its source frame so the new tab belongs to the correct conversation.
+async function captureMiddleLink(page) {
+  let frame=page.mainFrame();
+  while (frame) {
+    const hovered=await frame.locator('iframe:hover,frame:hover').first().elementHandles();
+    if (!hovered.length) break;
+    let child;
+    try {
+      if (await hovered[0].evaluate(el=>el.hasAttribute('sandbox')&&!el.sandbox.contains('allow-popups'))) return null;
+      child=await hovered[0].contentFrame();
+    } finally {await hovered[0].dispose();}
+    if (!child) break;
+    frame=child;
+    if (await frame.evaluate(()=>self.origin==='null')) return null;
+  }
+  const links=await frame.locator('a[href]:hover,area[href]:hover').last().elementHandles();
+  if (!links.length) return null;
+  try {
+    return await links[0].evaluateHandle(link=>{
+      let resolve;
+      const result=new Promise(done=>{resolve=done;});
+      const listen=event=>{
+        if (!event.isTrusted || event.button!==1 || !event.composedPath().includes(link)) return;
+        if (!event.defaultPrevented && !link.hasAttribute('download')) {
+          const url=new URL(link.getAttribute('href'),link.baseURI);
+          if ((url.protocol==='https:' && !url.username && !url.password && !url.port) || url.href==='about:blank') {
+            event.preventDefault();
+            resolve(url.href);
+          }
+        }
+      };
+      window.addEventListener('auxclick',listen);
+      return {result,close(){window.removeEventListener('auxclick',listen);resolve(null);}};
+    });
+  } finally {await links[0].dispose();}
+}
+
 class Room {
   constructor(context, dir, nativeInput=null, readDocument=null) {
     this.readDocument=readDocument;
@@ -82,7 +120,7 @@ class Room {
       const events=request.events;
       const allowed=['down','pointerMove','up','scroll','text','key'];
       check(Array.isArray(events) && events.length>0 && events.length<=32 && events.every(e=>
-        e && allowed.includes(e.op) && Object.keys(e).every(k=>['op','x','y','dy','text','key'].includes(k))
+        e && allowed.includes(e.op) && Object.keys(e).every(k=>['op','x','y','dy','text','key','button','cancel'].includes(k))
       ),'입력 묶음 오류',400);
       let last;
       for (const event of events) {
@@ -147,12 +185,12 @@ class Room {
     fs.writeFileSync(this.file + '.tmp', JSON.stringify(this.chats,(key,value)=>key==='url'?displayURL(value):value), {mode: 0o600});
     fs.renameSync(this.file + '.tmp', this.file);
   }
-  add(group, document) {
+  add(group, document, backgroundURL) {
     check(group.tabs.length < 20, '탭이 20개라 더 열 수 없어요. 탭 하나를 닫아 주세요.', 429);
-    const tab = {id: randomUUID(), url:'about:blank'};
+    const tab = {id: randomUUID(), url:backgroundURL || 'about:blank'};
     if (document) {tab.document=document;tab.title=document.name;tab.url=documentURL(tab);}
     group.tabs.push(tab);
-    group.selected = tab.id;
+    if (!backgroundURL) group.selected = tab.id;
     this.persist();
     return tab;
   }
@@ -172,7 +210,7 @@ class Room {
       const group = Object.values(this.chats).find(g => g.tabs.includes(tab));
       if (!group || group.tabs.length>=20) return popup.close();
       if (popup.isClosed()) return;
-      const selected = group.selected;
+      const selected=group.selected;
       const child = this.add(group);
       child.opener=tab.id;
       if (popup.url().startsWith('https:')) child.url=popup.url();
@@ -214,10 +252,24 @@ class Room {
     this.pages.delete(tab.id);
     if (download) await download.delete().catch(()=>{});
   }
-  async endPointer() {
+  async endPointer(group) {
     if (!this.pressed) return;
-    const {page}=this.pressed;this.pressed=null;
-    await (this.nativeInput ? this.nativeInput.up() : page.mouse.up()).catch(()=>{});
+    const {page,button,link}=this.pressed;
+    this.pressed=null;
+    try {
+      await (this.nativeInput ? this.nativeInput.up(button) : page.mouse.up({button})).catch(()=>{});
+      if (link && group) {
+        const url=await link.evaluate(capture=>Promise.race([
+          capture.result,new Promise(done=>setTimeout(()=>done(null),150))
+        ])).catch(()=>null);
+        if (url) {this.add(group,null,url==='about:blank'?url:webUrl(url));this.changed();}
+      }
+    } finally {
+      if (link) {
+        await link.evaluate(capture=>capture.close()).catch(()=>{});
+        await link.dispose();
+      }
+    }
   }
   revoke() {
     if (this.current?.turn) this.deniedTurns.add(this.current.turn);
@@ -399,16 +451,21 @@ class Room {
       case 'forward': await page.goForward({waitUntil:'commit',timeout:6000});break;
       case 'reload': await page.reload({waitUntil:'commit',timeout:6000});break;
       case 'navigate': current.region=null; await page.goto(webUrl(r.url),{waitUntil:'commit',timeout:6000}); break;
-      case 'down':
+      case 'down': {
+        const button=r.button??'left';check(['left','middle'].includes(button),'마우스 버튼 오류',400);
         point(r.x,r.y);await this.endPointer();
-        if(native){await native.move(r.x,r.y);await native.down();}
-        else{await page.mouse.move(r.x,r.y);await page.mouse.down();}
-        this.pressed={page,viewer:r.viewer};break;
+        if(native)await native.move(r.x,r.y);else await page.mouse.move(r.x,r.y);
+        const link=button==='middle'?await captureMiddleLink(page).catch(()=>null):null;
+        this.pressed={page,button,link,viewer:r.viewer};
+        try {if(native)await native.down(button);else await page.mouse.down({button});}
+        catch(error){await this.endPointer();throw error;}
+        break;
+      }
       case 'pointerMove': case 'up':
         point(r.x,r.y);
         if (this.pressed?.page===page && this.pressed.viewer===r.viewer) {
           if(native)await native.move(r.x,r.y);else await page.mouse.move(r.x,r.y);
-          if (r.op==='up') await this.endPointer();
+          if (r.op==='up') await this.endPointer(r.cancel?null:group);
         }
         break;
       case 'click': case 'move': case 'drag':

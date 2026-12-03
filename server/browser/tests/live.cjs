@@ -23,7 +23,7 @@ async function main(){
   const engine=await browser.newContext({viewport:{width:1280,height:720}});
   await engine.route(fixtureURL+'**',route=>route.fulfill({contentType:'text/html; charset=utf-8',body:`<!doctype html><meta charset=utf-8>
     <style>*{margin:0}textarea{position:absolute;top:30px;left:30px}button{position:absolute;top:120px;left:24px;width:140px;height:50px}article{position:absolute;top:220px;background:orange;width:400px;height:300px}</style>
-    <textarea aria-label="메모"></textarea><button>저장</button><article>캔버스</article>
+    <a style="position:absolute;left:20px;top:180px" href="/background">배경 탭</a><textarea aria-label="메모"></textarea><button>저장</button><article>캔버스</article>
     <script>document.querySelector('article').onpointerup=e=>document.title='drag-'+e.clientX;
     document.querySelector('button').onclick=()=>{const a=document.createElement('a');a.download='메모.txt';a.href=URL.createObjectURL(new Blob([document.querySelector('textarea').value]));a.click();}</script>`}));
   await require('./tab-capacity.cjs')(engine);
@@ -69,19 +69,58 @@ async function main(){
    }
    assert.ok(await page.locator('#toggleFiles svg path').isVisible());
   }
-  for(const width of [1280,970,375]){
-   await page.emulateMedia({colorScheme:width===375?'dark':'light'});
+  let credentialDeletes=0;
+  await page.route('**/credentials',route=>{
+   if(route.request().postDataJSON().action==='credential_delete')credentialDeletes++;
+   return route.fulfill({json:{credentials:credentialDeletes?[]:[{
+    name:'qa-service',origin:'https://long-workspace-host.example.test',header:'Authorization',bearer:true,revision:1
+   }]}});
+  });
+  for(const width of [1280,970,375,337]){
+   await page.emulateMedia({colorScheme:width<=375?'dark':'light'});
    await page.setViewportSize({width,height:800});
    await page.getByRole('button',{name:'브라우저 열기'}).waitFor();
-   if(width===375)await page.click('#toggleNav');
+   if(width<=375)await page.click('#toggleNav');
    const settings=page.locator('#navigation #settings');
    const nav=await page.locator('#navigation').boundingBox(),gear=await settings.boundingBox();
    assert.ok(gear.x-nav.x<25 && nav.y+nav.height-gear.y-gear.height<25);
    await settings.click();await page.locator('#preferences[open]').waitFor();
    assert.equal(await page.locator('#preferences').getByText('대화 관리',{exact:true}).count(),0);
+   const dialog=page.locator('#preferences'),reset=page.locator('#resetChatSize');
+   if(width<=375)assert.deepEqual(await dialog.boundingBox(),{x:0,y:0,width,height:800});
+   assert.ok(await reset.isDisabled());
+   const preview=page.locator('#chatSizePreview'),size=()=>preview.evaluate(e=>parseFloat(getComputedStyle(e).fontSize));
+   const originalSize=await size();await page.locator('#chatSize').press('End');
+   assert.equal(await size(),originalSize*2);
+   assert.equal(await page.locator('#messages').evaluate(e=>getComputedStyle(e).getPropertyValue('--chat-scale')),'2');
+   await reset.click();assert.ok(await reset.isDisabled());
+   await page.waitForFunction(()=>['미연결','연결됨'].includes(document.querySelector('#accountState').textContent));
+   assert.equal(await page.locator('#pairState').innerText(),'연결됨');
+   await page.locator('#phoneSetup > summary').click();
+   assert.equal(await page.locator('#issuePhone').innerText(),'다른 휴대폰 연결');
+   assert.ok(await page.locator('#phoneResult').isHidden());await page.click('#issuePhone');
+   await page.locator('#phoneResult').waitFor();assert.match(await page.inputValue('#phoneKey'),/^\d{6}$/);
+   assert.match(await page.locator('#phoneRemaining').innerText(),/^(5:00|4:5\d)$/);
+   await page.locator('#phoneSetup > summary').click();
+   await page.locator('#credentialSetup > summary').click();await page.locator('.credentialRow').waitFor();
+   const url=page.locator('.credentialRow p span');
+   assert.equal(await url.evaluate(e=>getComputedStyle(e).textOverflow),'ellipsis');
+   await page.locator('.credentialMenu summary').click();await page.getByRole('button',{name:'qa-service 토큰 교체'}).click();
+   assert.equal(await page.inputValue('#credentialToken'),'');await page.click('#credentialCancel');
+   await page.locator('#chooseModel').click();await page.locator('#modelForm:not([hidden])').waitFor();
+   if(width<=375)assert.deepEqual(await page.locator('#modelDialog').boundingBox(),{x:0,y:0,width,height:800});
+   assert.equal(await page.locator('#modelId option').first().textContent(),'기본 모델');
+   await page.click('#modelBack');assert.ok(await page.locator('#credentialSetup[open]').isVisible());
+   if(width===337){
+    await page.locator('.credentialMenu summary').click();
+    const remove=page.getByRole('button',{name:'qa-service 삭제'});
+    page.once('dialog',d=>d.dismiss());await remove.click();assert.equal(credentialDeletes,0);
+    page.once('dialog',d=>d.accept());await remove.click();await page.locator('.credentialRow').waitFor({state:'detached'});
+    assert.equal(credentialDeletes,1);
+   }
    await page.keyboard.press('Escape');await page.locator('#preferences').waitFor({state:'hidden'});
    assert.ok(await settings.evaluate(e=>e===document.activeElement));
-   if(width===375)await page.click('#navClose');
+   if(width<=375)await page.click('#navClose');
    const group=page.locator('#messages .steps'),summary=group.locator(':scope > summary');
    const outputs=group.locator('li details'),titles=outputs.locator('summary');
    await summary.click();assert.equal(await outputs.count(),2);
@@ -179,6 +218,16 @@ async function main(){
   await page.locator('#browserURL').press('Enter');
   await page.waitForFunction(u=>document.querySelector('#browserURL').value===u && document.querySelector('#browserTabs [aria-selected=true]').title===u,fixtureURL);
   const first=await page.locator('#browserTabs [aria-selected=true]').getAttribute('data-id');
+  const previewArea=await page.locator('#browserScreen').boundingBox();
+  const foreground=room.pages.get(first);
+  await page.locator('#browserLoading').waitFor({state:'hidden'});
+  await foreground.locator('a[href="/background"]').waitFor();
+  await page.mouse.move(previewArea.x+36,previewArea.y+187);
+  await foreground.waitForFunction(()=>document.querySelector('a:hover'));
+  await page.mouse.down({button:'middle'});await page.mouse.up({button:'middle'});
+  const linked=page.locator('#browserTabs [role=tab][title="'+fixtureURL+'background"]');
+  await linked.waitFor({timeout:5000});assert.equal(await page.locator('#browserTabs [aria-selected=true]').getAttribute('data-id'),first);
+  await linked.click({button:'middle'});await linked.waitFor({state:'detached'});
   await page.click('#browserNew');
   await page.waitForFunction(()=>document.querySelectorAll('#browserTabs [role=tab]').length===2);
   const last=await page.locator('#browserTabs [aria-selected=true]').getAttribute('data-id');

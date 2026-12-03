@@ -26,8 +26,8 @@ class NativeInput {
     await page.bringToFront();
   }
   move(x,y) {return xinput(['mousemove',String(x),String(y)]);}
-  down() {return xinput(['mousedown','1']);}
-  up() {return xinput(['mouseup','1']);}
+  down(button) {return xinput(['mousedown',button==='middle'?'2':'1']);}
+  up(button) {return xinput(['mouseup',button==='middle'?'2':'1']);}
   text(page,value) {
     // A completed IME composition or paste is one edit, independent of X11's keyboard layout.
     if (!/^[ -~]$/.test(value)) return page.keyboard.insertText(value);

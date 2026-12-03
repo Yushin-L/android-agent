@@ -266,7 +266,9 @@ class Handler(BaseHTTPRequestHandler):
                     response=method(self.server.db_path.parent,db,data)
                 elif action=="phone_key":
                     require(role=="web","웹 연결 권한 필요",403)
-                    response={"code":issue_phone_code(db)}
+                    code=issue_phone_code(db)
+                    expires=db.execute("SELECT expires FROM phone_pairing WHERE id=1").fetchone()[0]
+                    response={"code":code,"expires":expires,"remaining":max(0,expires-int(time.time()))}
                 else:
                     response=dispatch(db,role,data,native=bool(bearer) and role=="phone")
             self.reply(200,json.dumps(response).encode(),cookie=cookie)

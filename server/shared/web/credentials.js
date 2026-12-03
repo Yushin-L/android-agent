@@ -1,0 +1,75 @@
+'use strict';
+(() => {
+ const section=el('credentialSetup'), form=el('credentialForm'), status=el('credentialStatus');
+ const name=el('credentialName'), origin=el('credentialOrigin'), scheme=el('credentialScheme');
+ const header=el('credentialHeader'), token=el('credentialToken'), add=el('credentialAdd');
+ let editing=null, saving=false, generation=0;
+ function closeForm(){
+  form.reset();token.value='';form.hidden=true;editing=null;add.hidden=false;
+ }
+ function edit(row){
+  closeForm();editing=row;status.textContent='';add.hidden=true;form.hidden=false;
+  name.value=row?.name||'';origin.value=row?.origin||'';scheme.value=row&&!row.bearer?'header':'bearer';
+  header.value=row?.header||'Authorization';
+  for(const field of [name,origin,scheme])field.disabled=!!row;
+  header.disabled=!!row||scheme.value==='bearer';
+  (row?token:name).focus();
+ }
+ async function list(){
+  const current=++generation;
+  try{
+   const result=await api('credential_list');
+   if(current!==generation||!section.open)return;
+   const rows=el('credentialRows');rows.replaceChildren();
+   if(!result.credentials.length)rows.textContent='등록된 공유 인증정보가 없습니다.';
+   for(const row of result.credentials){
+    const entry=document.createElement('div'), label=document.createElement('p');
+    const replace=document.createElement('button'), remove=document.createElement('button');
+    entry.className='credentialRow';
+    const title=document.createElement('strong'), url=document.createElement('span');
+    title.textContent=row.name;url.textContent=row.origin;url.title=row.origin;label.append(title,url);
+    const menu=document.createElement('details'),toggle=document.createElement('summary'),actions=document.createElement('div');
+    menu.name='credential-actions';menu.className='credentialMenu';
+    toggle.textContent='⋯';toggle.setAttribute('aria-label',row.name+' 작업');toggle.title=row.name+' 작업';
+    actions.className='credentialActions';actions.append(replace,remove);menu.append(toggle,actions);
+    remove.className='danger';
+    menu.onkeydown=e=>{if(e.key==='Escape'&&menu.open){e.preventDefault();e.stopPropagation();menu.open=false;toggle.focus();}};
+    replace.textContent='토큰 교체';replace.setAttribute('aria-label',row.name+' 토큰 교체');
+    remove.textContent='삭제';remove.setAttribute('aria-label',row.name+' 삭제');
+    replace.onclick=()=>{if(!saving){menu.open=false;edit(row);}};
+    remove.onclick=async()=>{
+     if(saving||!confirm(row.name+' 공유 인증정보를 웹과 폰에서 삭제할까요?'))return;
+     saving=true;
+     try{await api('credential_delete',{name:row.name,revision:row.revision});closeForm();status.textContent='삭제했습니다.';}
+     catch(error){status.textContent=error.message;}
+     finally{saving=false;await list();}
+    };
+    entry.append(label,menu);rows.append(entry);
+   }
+  }catch(error){if(current===generation)status.textContent=error.message;}
+ }
+ function reset(){
+  generation++;closeForm();el('credentialRows').replaceChildren();status.textContent='';
+ }
+ document.addEventListener('click',event=>{
+  const open=section.querySelector('.credentialMenu[open]');
+  if(open&&!open.contains(event.target))open.open=false;
+ });
+ section.ontoggle=()=>{if(section.open)list();else reset();};
+ el('preferences').addEventListener('close',()=>{section.open=false;reset();});
+ add.onclick=()=>edit(null);el('credentialCancel').onclick=()=>closeForm();
+ scheme.onchange=()=>{header.disabled=scheme.value==='bearer';header.value=header.disabled?'Authorization':'X-API-Key';};
+ form.onsubmit=async event=>{
+  event.preventDefault();if(saving)return;
+  const row=editing, data={name:name.value.trim(),token:token.value};
+  if(row)data.revision=row.revision;
+  else Object.assign(data,{origin:origin.value.trim(),header:header.value.trim(),bearer:scheme.value==='bearer'});
+  const submit=form.querySelector('[type=submit]');
+  saving=true;submit.disabled=true;status.textContent='저장 중…';
+  try{
+   await api(row?'credential_replace':'credential_create',data);
+   closeForm();status.textContent='저장했습니다.';await list();
+  }catch(error){status.textContent=error.message;}
+  finally{saving=false;submit.disabled=false;}
+ };
+})();

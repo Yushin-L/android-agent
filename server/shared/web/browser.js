@@ -344,10 +344,11 @@
    while(motion){const next=motion;motion=null;if(next.drag===drag)await run('pointerMove',next.point);}
   }finally{moving=false;}
  }
+ screen.onauxclick=e=>{if(e.button===1 && !e.target.closest('button,a'))e.preventDefault();};
  screen.onpointerdown=e=>{
-  if(e.target.closest('a,button')||!e.isPrimary||e.button||!session?.tab||session.displaced||!$('browserLoading').hidden)return;
+  if(e.target.closest('a,button')||!e.isPrimary||!(e.button===0||e.button===1&&!selecting)||!session?.tab||session.displaced||!$('browserLoading').hidden)return;
   e.preventDefault();hoverPending=null;drag=point(e);screen.setPointerCapture(e.pointerId);
-  keyboard.focus({preventScroll:true});run(selecting?'take':'down',drag);
+  keyboard.focus({preventScroll:true});run(selecting?'take':'down',e.button===1?{...drag,button:'middle'}:drag);
  };
  screen.onpointermove=e=>{
   if(!session?.tab||session.paused||session.displaced)return;
@@ -361,7 +362,7 @@
   if(selecting)region(session,box(drag,point(e)));
   else {motion={drag,point:point(e)};sendMotion();}
  };
- screen.onpointercancel=()=>{if(drag&&!selecting)run('up',drag);drag=null;motion=null;};
+ screen.onpointercancel=()=>{if(drag&&!selecting)run('up',{...drag,cancel:true});drag=null;motion=null;};
  screen.onpointerup=e=>{
   if(!drag||!session)return;const from=drag,to=point(e);drag=null;motion=null;
   if(selecting){selecting=false;$('browserRegion').setAttribute('aria-pressed','false');run('region',{clip:box(from,to)});}

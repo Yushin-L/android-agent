@@ -67,6 +67,26 @@ async function main(){
   await rpc(human,'text',{text:'서울 메모 42'});
   assert.equal(await page.locator('textarea').inputValue(),'서울 메모 42','native Korean input');
  }
+ await page.evaluate(()=>{document.body.style.minHeight='3000px';document.querySelector('a').removeAttribute('target');});
+ await page.locator('a').evaluate(a=>a.href='https://middle-fixture.test/받기');
+ await ctx.route('https://middle-fixture.test/**',route=>route.fulfill({contentType:'text/html',body:'<title>middle fixture</title>'}));
+ await rpc(human,'down',{x:20,y:269,button:'middle'});await rpc(human,'up',{x:20,y:269});
+
+ let background;
+ for(let i=0;i<30;i++){
+  background=await rpc(human,'tabs');if(background.tabs.length===2)break;
+  await page.waitForTimeout(100);
+ }
+ assert.equal(background.tabs.length,2);assert.equal(background.tab,first.tab,'middle-click keeps current tab');
+ const target=background.tabs.find(t=>t.id!==first.tab);assert.ok(target.url.startsWith('https://middle-fixture.test/'));
+ const openedTab=await rpc(human,'select',{target:target.id});Object.assign(human,{tab:openedTab.tab,lease:openedTab.lease});
+ assert.ok(ctx.pages().some(p=>p.url()===target.url));
+ const closed=await rpc(human,'closeTab',{target:target.id});Object.assign(human,{tab:closed.tab,lease:closed.lease});
+ await rpc(human,'down',{x:165,y:430,button:'middle'});await rpc(human,'up',{x:165,y:430});
+ await rpc(human,'hover',{x:165,y:500});
+ await page.waitForFunction(()=>scrollY>40,null,{timeout:4000});
+ await rpc(human,'key',{key:'Escape'});
+ await page.evaluate(()=>{document.body.style.minHeight='';scrollTo(0,0);document.querySelector('a').href='about:blank';document.querySelector('a').target='_blank';});
  const popupEvent=page.waitForEvent('popup');
  await rpc(human,'down',{x:20,y:269});await rpc(human,'up',{x:20,y:269});
  await popupEvent;

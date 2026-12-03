@@ -23,7 +23,7 @@ spec:
           localhostProfile: profiles/anxious-runner-userns-v1.json
       containers:
         - name: ubuntu
-          image: docker.io/android-agent/shared:0.40.1-browser-m10.17.1-hover
+          image: docker.io/android-agent/shared:0.40.1-browser-m10.18-preferences
           imagePullPolicy: Never
           args: [serve, --origin, "https://168.107.63.17", --listen, "0.0.0.0"]
           env:

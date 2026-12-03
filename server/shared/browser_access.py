@@ -16,7 +16,7 @@ from store import Error, digest, ident, require, transaction
 TOKEN = Path('/run/browser-control/token')
 FRAME_INTERVAL = 1 / 60
 OPS = {'openFile','inputs','tabs','copySelection','open','frame','release','watch','park','resume','resize','hover','down','pointerMove','up','take','back','forward','reload','select','new','closeTab','navigate','click','drag','move','key','text','scroll','download','region'}
-FIELDS = {'connection','events','lease','tab','target','url','mode','x','y','toX','toY','dy','text','key','clip','width','height','frameId','after'}
+FIELDS = {'cancel','button','connection','events','lease','tab','target','url','mode','x','y','toX','toY','dy','text','key','clip','width','height','frameId','after'}
 
 
 def remote(payload):

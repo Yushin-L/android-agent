@@ -15,7 +15,7 @@ for i in $(seq 1 80); do xdpyinfo >/dev/null 2>&1 && break; sleep .1; done
 xdpyinfo >/dev/null
 openbox >/tmp/openbox.log 2>&1 &
 /usr/bin/google-chrome-stable --user-data-dir=/profile/chrome --no-first-run --no-default-browser-check \
-  --disable-quic --force-webrtc-ip-handling-policy=disable_non_proxied_udp --ozone-platform=x11 \
+  --enable-blink-features=MiddleClickAutoscroll --disable-quic --force-webrtc-ip-handling-policy=disable_non_proxied_udp --ozone-platform=x11 \
   --remote-debugging-address=127.0.0.1 --remote-debugging-port=9222 --kiosk about:blank >/tmp/chrome.log 2>&1 &
 chrome_pid=$!
 node controller.cjs &

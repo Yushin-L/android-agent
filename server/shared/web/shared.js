@@ -1,5 +1,14 @@
 'use strict';
 const el=id=>document.getElementById(id);
+const layoutRules=new Map();
+function layoutFor(id){
+ if(!layoutRules.has(id)){
+  const sheet=document.querySelector('link[href="browser.css"]').sheet;
+  const index=sheet.insertRule('#'+CSS.escape(id)+' {}',sheet.cssRules.length);
+  layoutRules.set(id,sheet.cssRules[index].style);
+ }
+ return layoutRules.get(id);
+}
 const query=new URLSearchParams(location.search);
 const nativeSettings=query.get('client')==='android33';
 const nativeUrl=(page,id)=>'native-settings?'+new URLSearchParams({page,space:id});
@@ -69,8 +78,8 @@ function openMenu(anchor,label,x,y,actions){
   actionMenu.append(option);
  }
  actionMenu.hidden=false;
- actionMenu.style.left=Math.max(8,Math.min(x,innerWidth-actionMenu.offsetWidth-8))+'px';
- actionMenu.style.top=Math.max(8,Math.min(y,innerHeight-actionMenu.offsetHeight-8))+'px';
+ layoutFor(actionMenu.id).left=Math.max(8,Math.min(x,innerWidth-actionMenu.offsetWidth-8))+'px';
+ layoutFor(actionMenu.id).top=Math.max(8,Math.min(y,innerHeight-actionMenu.offsetHeight-8))+'px';
  actionMenu.firstElementChild.focus();
 }
 actionMenu.onkeydown=e=>{
@@ -171,7 +180,14 @@ if(window.ResizeObserver)new ResizeObserver(()=>{
 function choose(id){
  if(chat===id)return;
  if(chat)sessionStorage.setItem(keyFor(chat,'scroll'),String(el('messages').scrollTop));
- chat=id;window.browserPanelSync?.(role,chat);sessionStorage.setItem(keyFor('selected','chat'),id);
+ chat=id;
+ if(role==='web'&&id){
+  localStorage.setItem(keyFor('selected','chat'),id);
+  query.set('chat',id);query.set('space',space);
+  const url=new URL(location.href);url.searchParams.set('chat',id);url.searchParams.set('space',space);
+  history.replaceState(null,'',url);
+ }
+ window.browserPanelSync?.(role,chat);sessionStorage.setItem(keyFor('selected','chat'),id);
  rows=new Map();pending=null;following=true;unread=false;updateJump();transcript.replaceChildren();
  el('prompt').value=sessionStorage.getItem(keyFor(id,'draft'))||'';commandHints();drawAttachments();updateUploadStatus();
 }
@@ -264,7 +280,7 @@ function showSteps(block,key,opened){
 function setChatSize(value){
  const percent=Math.max(50,Math.min(200,Number(value)||100));
  el('resetChatSize').disabled=percent===100;el('chatSize').value=percent;el('chatPercent').value=percent+'%';
- el('messages').style.setProperty('--chat-scale',percent/100);
+ layoutFor('messages').setProperty('--chat-scale',percent/100);
 }
 setChatSize(localStorage.getItem('chatFontPercent'));
 function saveChatSize(value){setChatSize(value);localStorage.setItem('chatFontPercent',String(value));}
@@ -355,7 +371,7 @@ function draw(changed){
  }
 }
 function showCatalog(list){
- const wanted=focusChat||sessionStorage.getItem(keyFor('selected','chat'));
+ const wanted=focusChat||sessionStorage.getItem(keyFor('selected','chat'))||(role==='web'&&localStorage.getItem(keyFor('selected','chat')));
  const initial=list.chats.find(x=>x.id===wanted);
  if(initial&&(focusChat||!space))space=initial.space;
  if(!space)space=sessionStorage.getItem(keyFor('selected','space'))||'';
@@ -498,6 +514,7 @@ on('issuePhone','click',async()=>{
 el('phoneSetup').addEventListener('toggle',()=>{if(!el('phoneSetup').open){el('phoneKey').value='';el('phoneResult').hidden=true;}});
 on('logout','click',async()=>{
  await api('logout');
+ localStorage.removeItem(keyFor('selected','chat'));
  for(const key of Object.keys(sessionStorage))if(key.startsWith('shared.web.'))sessionStorage.removeItem(key);
  location.replace('/shared/');
 });
@@ -648,7 +665,7 @@ el('prompt').addEventListener('paste',event=>{
  if(files.length){event.preventDefault();attachFiles(files);}
 });
 function sizePrompt(){
- const input=el('prompt');input.style.height='auto';input.style.height=input.scrollHeight+'px';
+ const input=el('prompt');layoutFor('prompt').height='auto';layoutFor('prompt').height=input.scrollHeight+'px';
 }
 if(window.ResizeObserver){
  let width=0;

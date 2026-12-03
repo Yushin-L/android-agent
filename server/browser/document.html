@@ -8,7 +8,7 @@ nav{position:sticky;top:0;display:flex;align-items:center;gap:.5rem;padding:.4re
 button,select{font:inherit;min-height:44px}button:focus-visible,select:focus-visible{outline:2px solid Highlight}
 main{padding:1rem;overflow-wrap:anywhere}pre{white-space:pre-wrap}table{border-collapse:collapse}td,th{border:1px solid GrayText;padding:.3em .6em}
 img{display:block;max-width:100%;height:auto;margin:auto}.raster{width:100%;box-sizing:border-box;outline:1px solid GrayText;background:repeating-conic-gradient(#bbb 0 25%,#ddd 0 50%) 0/16px 16px}
-img.full{width:auto;max-width:none}figcaption{text-align:center;margin:.4rem;color:GrayText}figure{margin:0}
+img.full{width:auto;max-width:none}figcaption{text-align:center;margin:.4rem;color:GrayText}figure{margin:0}.raster.singlePixel{width:48px}.raster.singlePixel.full{width:auto}
 .source{margin:0;padding:0;counter-reset:row;font:14px/1.55 ui-monospace,monospace;overflow:auto;white-space:pre}
 .line{display:block;counter-increment:row;min-height:1.55em}
 .line::before{content:counter(row);display:inline-block;width:4ch;text-align:right;margin-right:1em;color:GrayText;user-select:none}
@@ -47,9 +47,23 @@ function markdown(html){
 function image(src,raster){
  const img=new Image(),figure=document.createElement('figure'),caption=document.createElement('figcaption');
  img.alt=name;
- if(raster){img.className='raster';figure.append(img,caption)}else figure.append(img);
- img.onload=()=>{if(raster)caption.textContent=img.naturalWidth+' × '+img.naturalHeight+' px'};
- img.onerror=()=>{figure.replaceChildren(text('p','이미지를 읽을 수 없습니다. 파일 형식을 확인해 주세요.'));zoom.hidden=true};
+ if(raster){img.className='raster';figure.append(caption,img)}else figure.append(img);
+ img.onload=()=>{
+  if(!raster)return;
+  caption.textContent=img.naturalWidth+' × '+img.naturalHeight+' px';
+  if(img.naturalWidth===1&&img.naturalHeight===1){
+   img.classList.add('singlePixel');
+   const canvas=document.createElement('canvas');canvas.width=canvas.height=1;
+   const ctx=canvas.getContext('2d');ctx.drawImage(img,0,0);
+   const [r,g,b,a]=ctx.getImageData(0,0,1,1).data;
+   const color=[r,g,b].map(n=>n.toString(16).padStart(2,'0')).join('').toUpperCase();
+   caption.textContent+=(a===0?' · 투명 픽셀':' · 픽셀 색상 #'+color);
+  }
+ };
+ img.onerror=()=>{
+  figure.replaceChildren(text('p','미리보기를 지원하지 않는 형식입니다.'));zoom.hidden=true;
+  if(raster){const link=text('a','원본 다운로드');link.href=src;link.download=name;figure.append(link);history.replaceState(null,'','#image-unavailable')}
+ };
  zoom.hidden=false;zoom.textContent=raster?'원본 크기':'확대';
  zoom.onclick=()=>{zoom.textContent=img.classList.toggle('full')?'너비에 맞추기':raster?'원본 크기':'확대'};
  img.src=src;body.append(figure);

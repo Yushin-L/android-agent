@@ -15,6 +15,7 @@ module.exports=async function tabCapacity(context){
  }
  const first=await run('open');
  const group=room.chats[chat];
+ group.tabs[0].visited=true; // A tab with prior navigation must retain its history.
  // Restored background tabs do not need twenty live renderer processes.
  while(group.tabs.length<20)room.add(group);
  group.selected=first.tab;
@@ -28,7 +29,8 @@ module.exports=async function tabCapacity(context){
  const opened=await run('openFile',{document:doc});
  assert.equal((await run('openFile',{document:doc})).tab,opened.tab);
  await run('select',{target:first.tab});
- await run('openFile',{document:{...doc,id:randomUUID(),name:'다음.html'}});
+ const replacement=await run('openFile',{document:{...doc,id:randomUUID(),name:'다음.html'}});
+ assert.equal(replacement.retiredFile,true);
  assert.equal(group.tabs.length,20);
  assert.ok(group.tabs.some(t=>t.id===first.tab));assert.ok(!group.tabs.some(t=>t.id===opened.tab));
  await room.run({op:'prune',removed:[chat]});

@@ -48,6 +48,10 @@ async function main(){
   assert.equal((await request(owner,open,{Authorization:'Bearer '+k.phone})).status(),403);
   await owner.addCookies([{url:base,name:'web_session',value:k.owner}]);
   assert.equal((await request(owner,open,{Origin:'https://other.test'})).status(),403);
+  const csp=[],normalFailures=[];
+  await page.exposeFunction('qaStyleViolation',directive=>csp.push(directive));
+  await page.addInitScript(()=>addEventListener('securitypolicyviolation',e=>window.qaStyleViolation(e.effectiveDirective)));
+  page.on('response',r=>{if([403,409,415,422].includes(r.status()))normalFailures.push([r.status(),new URL(r.url()).pathname]);});
   await page.goto(base+'?chat='+k.chat);
   async function toolbarPositions(){
    return page.evaluate(()=>['toggleBrowser','toggleFiles'].map(id=>{
@@ -90,7 +94,19 @@ async function main(){
   assert.ok(await page.locator('#filePanel').isVisible());
   const viewer=room.current.viewer;await page.locator('#fileList').getByText('문서.html',{exact:true}).click();
   await fileTab.waitFor();assert.equal(await fileTab.getAttribute('data-id'),fileId);
-  assert.equal(await page.locator('#browserTabs [role=tab]').count(),2);
+  assert.equal(await page.locator('#browserTabs [role=tab]').count(),1);
+  const divider=page.locator('#fileDivider');
+  assert.ok(await divider.isVisible());await divider.focus();await divider.press('Home');
+  assert.equal(Math.round((await page.locator('#filePanel').boundingBox()).width),260);
+  await divider.press('ArrowLeft');
+  assert.equal(Math.round((await page.locator('#filePanel').boundingBox()).width),292);
+  await page.locator('#fileList').getByText('broken.avif',{exact:true}).click();
+  const localDownload=page.locator('#browserFileDownload');await localDownload.waitFor();
+  assert.equal(await localDownload.getAttribute('download'),'broken.avif');
+  const download=page.waitForEvent('download');await localDownload.click();
+  const originalStream=await (await download).createReadStream();let original='';for await(const chunk of originalStream)original+=chunk;
+  assert.equal(original,'fixture: damaged image');
+  await page.locator('#browserTabs .tabClose').last().click();await fileTab.waitFor();
   assert.equal(room.current.viewer,viewer);await page.click('#toggleFiles');
   await page.locator('#browserTabs .tabClose[data-id="'+fileId+'"]').click();
   await fileTab.waitFor({state:'detached'});
@@ -116,6 +132,63 @@ async function main(){
   await page.click('#browserNew');
   await page.waitForFunction(()=>document.querySelectorAll('#browserTabs [role=tab]').length===2);
   const last=await page.locator('#browserTabs [aria-selected=true]').getAttribute('data-id');
+  await page.route('**/browser',route=>{
+   // Simulate an unloading page whose release never arrives.
+   if(route.request().postDataJSON()?.op==='release')return route.abort();
+   return route.continue();
+  });
+  const beforeReload={...room.current};
+  await page.reload();await page.waitForSelector('#browserFrame:not([hidden])');
+  assert.equal(room.current.viewer,beforeReload.viewer);assert.notEqual(room.current.connection,beforeReload.connection);
+  assert.equal(await page.locator('#browserTabs [aria-selected=true]').getAttribute('data-id'),last);
+  await room.run({op:'release',chat:k.chat,viewer:beforeReload.viewer,connection:beforeReload.connection,lease:beforeReload.lease});
+  assert.equal(room.current.viewer,beforeReload.viewer);
+  // Navigating to the canonical URL in this window also retains the client.
+  await page.goto(page.url());await page.waitForSelector('#browserFrame:not([hidden])');
+  assert.equal(room.current.viewer,beforeReload.viewer);
+  assert.equal(await page.locator('#browserTabs [aria-selected=true]').getAttribute('data-id'),last);
+  await page.unroute('**/browser');
+  await page.setViewportSize({width:375,height:800});
+  await page.locator('#browserTabPicker').selectOption(first);
+  await page.waitForFunction(id=>document.querySelector('#browserTabs [aria-selected=true]').dataset.id===id,first);
+  await page.locator('#browserTabPicker').selectOption(last);
+  await page.waitForFunction(id=>document.querySelector('#browserTabs [aria-selected=true]').dataset.id===id,last);
+  assert.ok(await page.locator('#browserBlank').isVisible());
+  await page.setViewportSize({width:1280,height:800});
+  await page.locator('#spaceList [data-id="'+k.other+'"]').click();
+  await page.waitForFunction(id=>new URL(location.href).searchParams.get('chat')===id,k.other);
+  await page.reload();
+  await page.waitForSelector('#browserFrame:not([hidden])');
+  assert.equal(room.current.chat,k.other);
+  // Restore a full catalog without launching twenty renderers.
+  const full=room.chats[k.other],selected=full.selected;
+  room.add(full,{chat:k.other,id:require('crypto').randomUUID(),name:'이전.txt'});
+  while(full.tabs.length<20)room.add(full);
+  const middle=full.tabs[10];middle.visited=true;full.selected=selected;room.persist();room.changed();
+  await page.setViewportSize({width:375,height:812});
+  const picker=page.getByRole('combobox',{name:'열린 탭 20개 중 선택'});
+  await picker.selectOption(middle.id);
+  await page.waitForFunction(id=>document.querySelector('#browserTabs [aria-selected=true]').dataset.id===id,middle.id);
+  await page.click('#toggleFiles');await page.getByText('folder',{exact:true}).click();
+  const nestedFile=page.getByText('nested.html',{exact:true});await nestedFile.waitFor();
+  let requested,deliver;
+  const waiting=new Promise(resolve=>{requested=resolve;}),gate=new Promise(resolve=>{deliver=resolve;});
+  const updated=async route=>{
+   if(route.request().postDataJSON()?.action!=='files')return route.continue();
+   const response=await route.fetch(),data=await response.json();
+   data.directories.folder.push({name:'fresh.txt',folder:false,size:1});
+   requested();await gate;await route.fulfill({response,json:data});
+  };
+  await page.route('**/api',updated);
+  await page.click('#reloadFiles');await waiting;
+  await nestedFile.scrollIntoViewIfNeeded();const hit=await nestedFile.boundingBox();await page.mouse.move(hit.x+5,hit.y+5);await page.mouse.down();
+  deliver();await page.waitForTimeout(150);await page.mouse.up();
+  await page.waitForFunction(()=>document.querySelector('#browserURL').value==='folder/nested.html');
+  assert.ok(await page.locator('#browserRetired').isVisible());assert.equal(full.tabs.length,20);
+  await page.unroute('**/api',updated);await page.setViewportSize({width:1280,height:800});
+  await page.locator('#spaceList [data-id="'+k.chat+'"]').click();
+  await page.waitForFunction(id=>document.querySelector('#browserTabs [aria-selected=true]')?.dataset.id===id,last);
+  assert.deepEqual(csp,[]);assert.deepEqual(normalFailures,[]);
   async function visibility(hidden){
    await page.evaluate(flag=>{Object.defineProperty(document,'hidden',{value:flag,configurable:true});document.dispatchEvent(new Event('visibilitychange'));},hidden);
   }

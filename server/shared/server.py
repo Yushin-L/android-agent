@@ -30,13 +30,16 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def reply(self, code, content, mime="application/json", cookie=None, filename=None):
+        route=urlsplit(self.path).path
+        if code in (403,409,415,422) and route in ('/shared/browser','/shared/preview','/shared/api','/shared/file','/shared/upload'):
+            print("shared request", code, route, getattr(self,'diagnostic_op',''), flush=True)
         self.send_response(code)
         self.send_header("Content-Type",mime)
         self.send_header("Content-Length",str(len(content)))
         self.send_header("Cache-Control","no-store")
         self.send_header("Referrer-Policy","no-referrer")
         self.send_header("X-Content-Type-Options","nosniff")
-        self.send_header("Content-Security-Policy","default-src 'self'; frame-ancestors 'none'; img-src 'self' blob: data:; frame-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'")
+        self.send_header("Content-Security-Policy","default-src 'self'; style-src 'self'; style-src-attr 'none'; frame-ancestors 'none'; img-src 'self' blob: data:; frame-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'" + ("; report-uri /shared/style-report" if mime.startswith('text/html') else ""))
         if filename:
             self.send_header("Content-Disposition","attachment; filename*=UTF-8''"+quote(filename,safe=""))
         if cookie:
@@ -136,12 +139,30 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if urlsplit(self.path).path=="/shared/upload":return self.file_request("upload")
         try:
+            if self.path=="/shared/style-report":
+                length=int(self.headers.get("Content-Length",0))
+                require(0<length<=16384 and self.headers.get_content_type()=="application/csp-report","보고 형식 오류")
+                payload=json.loads(self.rfile.read(length))
+                require(isinstance(payload,dict),"보고 형식 오류")
+                report=payload.get("csp-report",{})
+                require(isinstance(report,dict),"보고 형식 오류")
+                with browser_access.read_access(self.server.db_path) as db:
+                    try: role,_,session=self.credentials(db)
+                    except Error: role,session=None,None
+                directive=report.get("effective-directive")
+                if role=="web" and session and directive in ("style-src","style-src-attr","style-src-elem"):
+                    source=Path(urlsplit(str(report.get("source-file",""))).path).name
+                    line=report.get("line-number")
+                    print("shared style CSP",directive,source if source in MIME else "unattributed",
+                          line if type(line) is int else 0,flush=True)
+                return self.reply(204,b"")
             if self.path in ("/internal/browser","/shared/browser"):
                 require(self.headers.get_content_type()=="application/json","JSON 요청 필요",415)
                 length=int(self.headers.get("Content-Length",0))
                 require(0<length<=48000,"요청 크기 초과",413)
                 data=json.loads(self.rfile.read(length))
                 require(isinstance(data,dict),"요청 형식 오류")
+                self.diagnostic_op=data.get("op") if isinstance(data.get("op"),str) and data["op"] in browser_access.OPS else "unknown"
                 if self.path=="/shared/browser" and data.get("op")=="watch" and self.headers.get("Accept")=="text/event-stream":
                     return browser_access.stream_frames(self,data)
                 result=browser_access.handle(self,data,self.path=="/internal/browser")

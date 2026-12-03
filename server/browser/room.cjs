@@ -81,7 +81,7 @@ class Room {
       let last;
       for (const event of events) {
         // Re-enter the queue so a popup, tab switch or takeover can invalidate the remaining inputs.
-        last=await this.run({...event,viewer:request.viewer,chat:request.chat,tab:request.tab,lease:request.lease});
+        last=await this.run({...event,viewer:request.viewer,connection:request.connection,chat:request.chat,tab:request.tab,lease:request.lease});
       }
       return last;
     }
@@ -195,7 +195,9 @@ class Room {
     page.on('framenavigated', frame => {
       if (frame !== page.mainFrame() || !(frame.url().startsWith('https:') || frame.url()==='about:blank')) return;
       if (this.cast?.page===page) this.cast.history=null;
+      if(this.pages.get(tab.id)!==page)return;
       tab.url = frame.url();
+      if(tab.url!=='about:blank')tab.visited=true;
       this.persist();
     });
   }
@@ -236,6 +238,9 @@ class Room {
       }
       return {};
     }
+    if (!r.turn && ['release','park'].includes(r.op) &&
+        (!this.current || this.current.chat!==r.chat || this.current.viewer!==r.viewer ||
+         this.current.connection!==r.connection)) return {};
     const pressed=this.pressed;
     if (pressed && ((!r.turn && r.viewer===pressed.viewer && ['open','release','park','select','new','openFile','closeTab','navigate','back','forward','reload'].includes(r.op)) ||
         (['open','resume'].includes(r.op) && r.viewer!==pressed.viewer && r.op==='open'))) await this.endPointer();
@@ -251,7 +256,7 @@ class Room {
       if (!group) { group = this.chats[r.chat] = {tabs:[]}; this.add(group); }
       this.current = {chat:r.chat,viewer:null,lease:randomUUID(),mode:'agent',turn:r.turn};
     }
-    if (r.op==='resume' && this.current &&
+    if (r.op==='resume' && this.current && !(this.current.parked && this.current.until<Date.now() && !this.current.turn) &&
         (this.current.viewer && this.current.viewer!==r.viewer || this.current.chat!==r.chat)) {
       check(false,'다른 창에서 브라우저를 사용 중입니다.',409);
     }
@@ -263,6 +268,7 @@ class Room {
         this.revoke();
         this.current = {chat:r.chat, viewer:r.viewer, lease:randomUUID(), mode:'view', turn:null};
       }
+      this.current.connection=r.connection;
       this.current.parked=false;this.current.until = Date.now()+30000;
     }
     const current = this.current;
@@ -275,7 +281,7 @@ class Room {
         return {lease:current.lease,tab:group.selected};
       }
       check(current.turn === r.turn, '이 턴의 조작권이 만료됐습니다.', 403);
-    } else check(current.viewer === r.viewer, '다른 창에서 브라우저를 열었습니다.', 403);
+    } else check(current.viewer === r.viewer && current.connection===r.connection, '다른 창에서 브라우저를 열었습니다.', 403);
     check(['open','resume'].includes(r.op) || (!r.turn && ['frame','watch','park','release'].includes(r.op)) || r.lease === current.lease, '조작권이 바뀌었습니다. 화면을 다시 확인하세요.');
     if (r.op==='park' && !r.turn) { current.parked=true;this.stopCast();return {}; }
     if (!r.turn && !['open','resume','release'].includes(r.op)) check(!current.parked,'브라우저 연결을 다시 엽니다.',409);
@@ -292,16 +298,22 @@ class Room {
       check(Number.isInteger(r.width)&&Number.isInteger(r.height)&&r.width>=160&&r.width<=2560&&r.height>=120&&r.height<=2160,'화면 크기 오류',400);
       current.size={width:r.width,height:r.height};
     }
+    let retiredFile=false;
     if (r.op === 'openFile') {
       check(r.viewer && !r.turn && this.readDocument && r.document?.id && r.document.name,'문서 열기 권한 필요',403);
       const existing = group.tabs.find(t => t.document?.id===r.document.id && t.url.split('#')[0]===documentURL(t));
+      const selected=group.tabs.find(t=>t.id===group.selected);
       if (existing) {
         existing.document.path=r.document.path;group.selected=existing.id;this.persist();
+      } else if (selected?.url==='about:blank' && !selected.opener && !selected.document && !selected.visited) {
+        await this.drop(selected);
+        selected.document={...r.document,chat:r.chat};selected.title=r.document.name;
+        selected.url=documentURL(selected);this.persist();
       } else {
         if (group.tabs.length>=20) {
           // Keep interactive web pages and the currently visible tab.
           const older=group.tabs.find(t=>t.id!==group.selected && t.document && t.url.split('#')[0]===documentURL(t));
-          if (older) {group.tabs.splice(group.tabs.indexOf(older),1);await this.drop(older);}
+          if (older) {retiredFile=true;group.tabs.splice(group.tabs.indexOf(older),1);await this.drop(older);}
         }
         this.add(group,{chat:r.chat,id:r.document.id,name:r.document.name,path:r.document.path,size:r.document.size});
       }
@@ -325,7 +337,7 @@ class Room {
       if(r.turn && t.url.startsWith('https://accounts.google.com/'))return {id:t.id,url:'https://accounts.google.com/',title:'Google 계정'};
       const doc=t.document && t.url.split('#')[0]===documentURL(t) ? t.document : null;
       return {id:t.id,url:r.turn?displayURL(t.url):t.url,title:t.title,
-        filePath:doc?.path,legacyFile:doc&&!doc.path?doc.id:undefined};
+        fileId:doc?.id,filePath:doc?.path,legacyFile:doc&&!doc.path?doc.id:undefined};
     };
     if(r.op==='tabs')return {lease:current.lease,tab:tab.id,tabs:group.tabs.map(describe)};
     const page = await this.page(tab);
@@ -434,7 +446,7 @@ class Room {
       if(this.cast?.page===page)this.cast.nextTitle=Date.now()+1000;
       tab.title=(await page.title().catch(()=>'' )).slice(0,160);
     }
-    return {...extra,revision:this.version,lease:current.lease,mode:current.mode,tab:tab.id,url:describe(tab).url,width,height,region:current.region,pointer:current.pointer,
+    return {...extra,retiredFile,revision:this.version,lease:current.lease,mode:current.mode,tab:tab.id,url:describe(tab).url,width,height,region:current.region,pointer:current.pointer,
       tabs:group.tabs.map(describe),download:this.downloads.get(tab.id)?.suggestedFilename()};
   }
 }

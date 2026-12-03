@@ -12,9 +12,11 @@
  function sizePanel(width=preferredWidth){
   if(divider.hidden)return;
   const available=$('app').clientWidth;
-  const min=260,max=Math.max(min,available-$('navigation').offsetWidth-divider.offsetWidth-320);
+  const combined=$('app').classList.contains('browserOpen')&&available>=1100;
+  const reserved=combined?Math.max(340,available*.37)+200:320;
+  const min=260,max=Math.max(min,available-$('navigation').offsetWidth-divider.offsetWidth-reserved);
   const px=Math.max(min,Math.min(max,Math.round(width||(selected?420:300))));
-  $('app').style.setProperty('--file-width',px+'px');
+  layoutFor('app').setProperty('--file-width',px+'px');
   divider.setAttribute('aria-valuemin',min);divider.setAttribute('aria-valuemax',max);
   divider.setAttribute('aria-valuenow',px);divider.setAttribute('aria-valuetext',px+' 픽셀');
   return px;
@@ -29,6 +31,7 @@
   document.querySelector('.thread').inert=covered||$('app').classList.contains('navOpen');
   $('navigation').inert=covered;
  }
+ window.updateFilePanelLayout=()=>sizePanel();
  small.addEventListener('change',controls);window.addEventListener('resize',()=>sizePanel());
  divider.onpointerdown=e=>{
   if(!e.isPrimary||e.button!==0)return;
@@ -73,6 +76,14 @@
   const node=document.createElement('button');node.textContent=label;node.onclick=click;if(cls)node.className=cls;return node;
  }
  const tree=$('fileEntries');
+ let pressingTree=false,deferredTreePaint=false;
+ tree.addEventListener('pointerdown',()=>{pressingTree=true;},true);
+ function finishTreePress(){
+  if(!pressingTree)return;
+  setTimeout(()=>{pressingTree=false;if(deferredTreePaint){deferredTreePaint=false;drawList();}},0);
+ }
+ for(const event of ['pointerup','pointercancel','dragend'])window.addEventListener(event,finishTreePress,true);
+ window.addEventListener('blur',finishTreePress);
  const parent=path=>path.split('/').slice(0,-1).join('/');
  const child=(path,name)=>path?path+'/'+name:name;
  function targetFolder(){
@@ -112,7 +123,7 @@
   if(!isFolder){open(path);return;}
   if($('fileSearch').value.trim()){window.showWorkspaceEntry(workspace,path);return;}
   if(expanded.has(path))expanded.delete(path);else expanded.add(path);
-  drawList(true);refreshTree();
+  drawList(true);refreshTree(false,true);
  }
  let uploadDirectory=null;
  function insertPath(value){
@@ -231,7 +242,7 @@
   e.preventDefault();
   if(next){if(!selectRow(next.dataset.path,e))markOnly(next.dataset.path);paintSelection();next.focus();}
  };
- async function refreshTree(background=false){
+ async function refreshTree(background=false,alreadyDrawn=false){
   if(background&&(refreshing||moveDrag))return;
   const ticket=++treeRequest,space=workspace;
   const query=$('fileSearch').value.trim();
@@ -247,7 +258,9 @@
    if(ticket!==treeRequest||moveDrag)return;
    const changed=fresh.size!==directories.size||Array.from(fresh).some(([p,rows])=>JSON.stringify(rows)!==JSON.stringify(directories.get(p)));
    directories=fresh;
-   if(changed||!background)drawList();
+   if(changed||(!background&&!alreadyDrawn)){
+    if(pressingTree)deferredTreePaint=true;else drawList();
+   }
 
   }catch(e){if(ticket===treeRequest)$('fileStatus').textContent=e.message;}
   finally{if(ticket===treeRequest)refreshing=false;}
@@ -297,6 +310,7 @@
   if(!selected)$('backFiles').focus();
   $('openFileTab').hidden=!conversation || $('toggleBrowser').hidden || !supportsFileTab(v.path);
   $('openFileTab').onclick=()=>window.openBrowserFile?.(conversation,v.id);
+  $('fileActionMenu').open=!$('app').classList.contains('browserOpen');
   selected=v;sizePanel();page=1;source=false;$('fileList').hidden=true;$('fileDetail').hidden=false;
   $('fileName').textContent=v.path;$('downloadFile').href=url('file');$('downloadFile').download=v.path.split('/').pop();
   load();
@@ -342,12 +356,17 @@
    box.append(table);
   }else{
    const img=new Image();img.alt=selected.path+' 미리보기';
-   img.onerror=()=>{if(box.contains(img))$('fileStatus').textContent='파일은 저장되어 있습니다. 이 브라우저에서 이미지를 표시할 수 없어 다운로드로 열 수 있습니다.';};
+   img.onerror=()=>{if(box.contains(img))unavailable('미리보기를 지원하지 않는 형식입니다.');};
    img.src=objectUrl||'data:image/png;base64,'+preview.image;
    const zoom=$('zoomPage');zoom.hidden=false;zoom.textContent='확대';
    zoom.onclick=()=>{zoom.textContent=img.classList.toggle('zoom')?'너비에 맞추기':'확대';};
    box.append(img);
   }
+ }
+ function unavailable(reason){
+  const message=textNode('div',reason);message.className='unsupportedFile';
+  const link=$('downloadFile').cloneNode(true);link.removeAttribute('id');link.textContent='원본 다운로드';
+  message.append(link);$('filePreview').replaceChildren(message);$('previewNav').hidden=true;$('fileStatus').textContent='';
  }
  async function load(){
   cellRange='';preview=null;const ticket=++serial;
@@ -357,9 +376,7 @@
   try{
    let result;
    if(!supportsFileTab(selected.path) || /\.html?$/i.test(selected.path)){
-    const message=textNode('div','이 형식은 다운로드해서 열 수 있습니다.');
-    message.className='unsupportedFile';const link=$('downloadFile').cloneNode(true);link.removeAttribute('id');message.append(link);
-    $('filePreview').append(message);$('fileStatus').textContent='';return;
+    unavailable('이 형식은 다운로드해서 열 수 있습니다.');return;
    }
    const match=selected.path.match(/\.(png|jpe?g|jfif|webp|gif|avif|bmp)$/i);
    if(match){

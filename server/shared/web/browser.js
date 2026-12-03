@@ -4,6 +4,28 @@
  const toggle=$('toggleBrowser'),panel=$('browserPanel'),screen=$('browserScreen'),frame=$('browserFrame'),keyboard=$('browserKeyboard');
  const narrow=matchMedia('(max-width:799px)');
  let openFromLink=new URL(location.href).searchParams.get('browser')==='1';
+ const clientKey='shared.browserClient';
+ let identity,releaseIdentity;
+ function windowClient(){
+  if(identity)return identity;
+  const saved=sessionStorage.getItem(clientKey);
+  function remember(id){sessionStorage.setItem(clientKey,id);return id;}
+  const fallback=()=>remember(saved&&performance.getEntriesByType('navigation')[0]?.type!=='navigate'?saved:crypto.randomUUID());
+  if(!navigator.locks)return identity=Promise.resolve(fallback());
+  // Duplicating a tab copies its sessionStorage. Only one live window may reuse that ID.
+  const lifetime=new Promise(resolve=>{releaseIdentity=resolve;});
+  identity=new Promise(resolve=>{
+   function claim(id){
+    navigator.locks.request('shared-browser-window-'+id,{ifAvailable:true},lock=>{
+     if(!lock){claim(crypto.randomUUID());return;}
+     resolve(remember(id));return lifetime;
+    }).catch(()=>resolve(fallback()));
+   }
+   claim(saved||crypto.randomUUID());
+  });
+  return identity;
+ }
+ let retiredTimer;
  let selected='',session=null,drag=null,selecting=false,resizeTimer,wheel=null;
  function status(text,reconnect=false){
   $('browserStatus').textContent=text;$('browserReconnect').hidden=!reconnect;
@@ -13,7 +35,7 @@
  async function call(s,op,fields={},options={}){
   const stream=op==='watch';
   const response=await fetch('browser',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json',Accept:stream?'text/event-stream':'application/json'},
-   body:JSON.stringify({chat:s.chat,client:s.client,op,lease:s.lease,tab:s.tab,...fields}),...options});
+   body:JSON.stringify({chat:s.chat,client:s.client,connection:s.connection,op,lease:s.lease,tab:s.tab,...fields}),...options});
   if(stream && response.ok && response.headers.get('content-type')?.startsWith('text/event-stream'))return response;
   const r=await response.json().catch(()=>({}));
   if(!response.ok){const e=Error(r.error||connectionMessage);e.status=response.status;throw e;}
@@ -28,13 +50,13 @@
  function explainRegion(box){
   const help=$('regionHelp');
   help.parentElement.hidden=!box&&!selecting;
-  const message=selecting?'Codex와 함께 볼 영역을 드래그하세요.':box?'선택한 영역을 Codex가 다음 화면 확인 때 볼 수 있어요.':'';
+  const message=selecting?'에이전트와 함께 볼 영역을 드래그하세요.':box?'선택한 영역을 에이전트가 다음 화면 확인 때 볼 수 있어요.':'';
   if(help.textContent!==message)help.textContent=message;
  }
  function region(s,box){
   explainRegion(box);
   const mark=$('browserSelection');mark.hidden=!box;
-  if(box)Object.assign(mark.style,{left:box.x/s.width*100+'%',top:box.y/s.height*100+'%',width:box.width/s.width*100+'%',height:box.height/s.height*100+'%'});
+  if(box)Object.assign(layoutFor(mark.id),{left:box.x/s.width*100+'%',top:box.y/s.height*100+'%',width:box.width/s.width*100+'%',height:box.height/s.height*100+'%'});
  }
  function drawTabs(s,r){
   const list=$('browserTabs'),signature=JSON.stringify([r.tab,r.tabs]);
@@ -57,6 +79,10 @@
    close.title=label+' 닫기';close.setAttribute('aria-label',close.title);close.onclick=()=>run('closeTab',{target:tab.id});
    holder.append(button,close);return holder;
   }));
+  const picker=$('browserTabPicker');
+  picker.replaceChildren(...r.tabs.map((tab,i)=>new Option((i+1)+'. '+(tab.filePath||tab.title||(tab.url==='about:blank'?'새 탭':tab.url)),tab.id)));
+  picker.value=r.tab;$('browserTabCount').textContent=r.tabs.length+' ▾';
+  picker.setAttribute('aria-label','열린 탭 '+r.tabs.length+'개 중 선택');
   const active=list.querySelector('[aria-selected=true]');
   if(active){
    const tabBox=active.parentElement.getBoundingClientRect(),strip=list.getBoundingClientRect();
@@ -85,13 +111,25 @@
   const switched=s.tab!==r.tab;
   Object.assign(s,{tab:r.tab,lease:r.lease,width:r.width,height:r.height});
   if(switched){clearManualCopy();frame.hidden=true;s.frameId=0;}
+  const active=r.tabs.find(t=>t.id===r.tab);
+  const fallback=Boolean(active?.fileId&&r.url.endsWith('#image-unavailable'));
+  $('browserBlank').hidden=r.url!=='about:blank'||Boolean(active?.title);
+  $('browserFileError').hidden=!fallback;
+  const original=$('browserOriginal');
+  original.hidden=!active?.fileId;
+  if(active?.fileId){
+   const href='file?'+new URLSearchParams({space,id:active.fileId});
+   for(const link of [original,$('browserFileDownload')]){
+    link.href=href;link.download=active.filePath?.split('/').pop()||active.title||'파일';
+   }
+  }
   s.tabs=r.tabs;drawTabs(s,r);s.address=address(r);s.url=r.url;
   if(document.activeElement!==$('browserURL')||switched)$('browserURL').value=s.address;
   if(r.image){frame.src='data:image/jpeg;base64,'+r.image;frame.hidden=false;}
   if(r.frameId!==undefined)s.frameId=r.frameId;
   $('browserLoading').hidden=(!s.changing&&!frame.hidden)||s.displaced;
   const pointer=$('browserPointer');pointer.hidden=!(r.mode==='agent'&&r.pointer);
-  if(!pointer.hidden){pointer.style.left=r.pointer.x/s.width*100+'%';pointer.style.top=r.pointer.y/s.height*100+'%';}
+  if(!pointer.hidden){layoutFor(pointer.id).left=r.pointer.x/s.width*100+'%';layoutFor(pointer.id).top=r.pointer.y/s.height*100+'%';}
   if(r.canBack!==undefined){$('browserBack').disabled=!r.canBack;$('browserForward').disabled=!r.canForward;}
   if(!drag)region(s,r.region);
   $('browserDownload').hidden=!r.download;
@@ -154,13 +192,23 @@
   const task=async()=>{
    if(batch && s.pendingInputs===batch)s.pendingInputs=null;
    if(s!==session||s.paused||s.displaced)return;
-   if(!['open','resume','resize','openFile'].includes(op)&&(tab!==s.tab||lease!==s.lease))return;
+   // Explicit tab targets survive a queued viewport resize. Coordinate inputs stay bound to their observed tab and lease.
+   if(!['open','resume','resize','openFile','select','closeTab','new'].includes(op)&&(tab!==s.tab||lease!==s.lease))return;
+   if(['select','closeTab'].includes(op)&&!s.tabs?.some(t=>t.id===fields.target))return;
    try{
+    if(op==='open'||op==='resume'){
+     s.client=await windowClient();
+     if(s!==session||s.paused)return;
+    }
     s.changing=['select','new','openFile','navigate','reload','back','forward'].includes(op);
     if(s.changing)$('browserLoading').hidden=false;
     const r=batch && batch.events.length>1?await call(s,'inputs',{events:batch.events}):await call(s,op,fields);
     if(s!==session){if(['open','resume'].includes(op))call({...s,lease:r.lease},'release',{}, {keepalive:true}).catch(()=>{});return;}
     s.changing=false;render(s,r);status(r.path?'저장됨 · '+r.path:'');watch(s);
+    if(r.retiredFile){
+     const notice=$('browserRetired');notice.hidden=false;clearTimeout(retiredTimer);
+     retiredTimer=setTimeout(()=>{notice.hidden=true;},3500);
+    }
     if(op==='copySelection' && s.tab===tab && s.lease===lease){
      if(!r.text)status('먼저 복사할 텍스트를 선택하세요.');
      return r.text;
@@ -175,20 +223,26 @@
   $('browserRegion').setAttribute('aria-pressed','false');$('browserSelection').hidden=true;
   panel.hidden=true;toggle.setAttribute('aria-expanded','false');toggle.title=toggle.ariaLabel='브라우저 열기';
   explainRegion(null);$('browserLoading').hidden=true;
-  $('app').classList.remove('browserOpen');focusBoundary();frame.removeAttribute('src');frame.hidden=true;
+  $('app').classList.remove('browserOpen');window.updateFilePanelLayout?.();focusBoundary();frame.removeAttribute('src');frame.hidden=true;
   clearManualCopy();
   keyboard.value='';$('browserURL').value='';$('browserPointer').hidden=true;status('');
   if(!remember)sessionStorage.removeItem('shared.openBrowser');
-  if(s?.lease)call(s,'release',{}, {keepalive:true}).catch(()=>{});
+  $('browserRetired').hidden=true;clearTimeout(retiredTimer);
+  if(s?.lease){
+   const payload={op:'release',client:s.client,chat:s.chat,connection:s.connection,lease:s.lease};
+   if(remember && navigator.sendBeacon?.('browser',new Blob([JSON.stringify(payload)],{type:'application/json'})))return;
+   call(s,'release',{}, {keepalive:true}).catch(()=>{});
+  }
  }
  window.closeSharedBrowser=()=>close();
  function open(op='open',keepFiles=false){
   if(!selected)return;
   if(!keepFiles&&!$('filePanel').hidden)$('toggleFiles').click();
-  session={chat:selected,client:crypto.randomUUID(),queue:Promise.resolve(),revision:-1,after:-1,frameId:0};
+  session={chat:selected,connection:crypto.randomUUID(),queue:Promise.resolve(),revision:-1,after:-1,frameId:0};
   sessionStorage.setItem('shared.openBrowser',selected);
+  $('browserBlank').hidden=true;$('browserFileError').hidden=true;$('browserOriginal').hidden=true;
   panel.hidden=false;toggle.title=toggle.ariaLabel='브라우저 닫기';toggle.setAttribute('aria-expanded','true');
-  $('browserLoading').hidden=false;$('app').classList.add('browserOpen');focusBoundary();status('연결 중…');return run(op,size());
+  $('browserLoading').hidden=false;$('app').classList.add('browserOpen');window.updateFilePanelLayout?.();focusBoundary();status('연결 중…');return run(op,size());
  }
  window.openBrowserFile=async(chat,id)=>{
   if(!chat||chat!==selected)return false;
@@ -225,6 +279,7 @@
    if(s.width!==v.width||s.height!==v.height)run('resize',v);
   },100);
  });resize.observe(screen);
+ $('browserTabPicker').onchange=e=>run('select',{target:e.target.value});
  $('browserNew').onclick=()=>run('new').then(()=>{$('browserURL').focus();$('browserURL').select();});
  for(const [id,op] of [['browserBack','back'],['browserForward','forward'],['browserReload','reload'],['browserDownload','download']])$(id).onclick=()=>run(op);
  $('browserNav').onsubmit=e=>{
@@ -248,7 +303,7 @@
   }finally{moving=false;}
  }
  screen.onpointerdown=e=>{
-  if(!e.isPrimary||e.button||!session?.tab||session.displaced||!$('browserLoading').hidden)return;
+  if(e.target.closest('a,button')||!e.isPrimary||e.button||!session?.tab||session.displaced||!$('browserLoading').hidden)return;
   e.preventDefault();drag=point(e);screen.setPointerCapture(e.pointerId);
   keyboard.focus({preventScroll:true});run(selecting?'take':'down',drag);
  };
@@ -343,6 +398,9 @@
   if(!s.displaced)run('resume',size());
  }
  document.addEventListener('visibilitychange',()=>document.hidden?pause():resume());
- window.addEventListener('pagehide',e=>e.persisted?pause():close(true));
+ window.addEventListener('pagehide',e=>{
+  if(e.persisted)pause();else close(true);
+  releaseIdentity?.();identity=null;releaseIdentity=null;
+ });
  window.addEventListener('pageshow',e=>{if(e.persisted&&!document.hidden)resume();});
 })();

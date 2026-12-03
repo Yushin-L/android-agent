@@ -5,7 +5,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends xvfb xauth x11-
 COPY --from=driver /usr/bin/node /usr/local/bin/node
 COPY --from=driver /opt/driver/node_modules /opt/room/node_modules
 WORKDIR /opt/room
-COPY document-tab.cjs document.html controller.cjs room.cjs native-input.cjs desktop.sh egress.py ./
+COPY document-tab.cjs document.html controller.cjs room.cjs native-input.cjs desktop.sh egress.py cursor.py ./
 COPY policies.json /etc/opt/chrome/policies/managed/policies.json
 ENV HOME=/home/neko
 USER 1000:1000

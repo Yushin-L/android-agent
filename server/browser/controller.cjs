@@ -26,6 +26,13 @@ async function main() {
   await probe.close();
   const room = new Room(context,'/room-state',new NativeInput(context),
     documentReader(token,'http://shared-codex.android-agent-download.svc.cluster.local:8783/document'));
+  function monitorCursor(){
+    const child=require('node:child_process').spawn('python3',[require('node:path').join(__dirname,'cursor.py')],{stdio:['ignore','pipe','inherit']});
+    require('node:readline').createInterface({input:child.stdout}).on('line',line=>room.setCursor(JSON.parse(line)));
+    child.on('error',()=>console.error('Chrome cursor monitor unavailable'));
+    child.on('close',()=>{room.setCursor(null);setTimeout(monitorCursor,3000).unref();});
+  }
+  monitorCursor();
   const server = http.createServer(async (req,res) => {
     function send(status,data) {res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store'}); res.end(JSON.stringify(data));}
     try {

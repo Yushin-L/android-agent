@@ -107,6 +107,13 @@
   });
  }
  function render(s,r){
+  const sameTarget=r.tab===s.tab && r.lease===s.lease;
+  if(sameTarget && 'cursor' in r && r.revision>=(s.cursorRevision??-1) && r.mode!=='agent'){
+   s.cursorRevision=r.revision;
+   const c=r.cursor;
+   s.cursor=c?'url("data:image/png;base64,'+c.png+'") '+c.x+' '+c.y+', auto':'';
+   if(s.overFrame)layoutFor(frame.id).cursor=s.cursor;
+  }
   if(r.revision<s.revision){
    if(r.tab===s.tab && r.lease===s.lease && r.image && r.frameId>s.frameId){
     frame.src='data:image/jpeg;base64,'+r.image;frame.hidden=false;$('browserLoading').hidden=!s.changing;s.frameId=r.frameId;
@@ -114,6 +121,10 @@
    return;
   }
   s.revision=r.revision;
+  if(!sameTarget || r.mode==='agent'){
+   s.overFrame=false;s.cursor='';layoutFor(frame.id).cursor='';
+  }
+  s.mode=r.mode;
   const switched=s.tab!==r.tab;
   Object.assign(s,{tab:r.tab,lease:r.lease,width:r.width,height:r.height});
   if(switched){clearManualCopy();frame.hidden=true;s.frameId=0;}
@@ -202,6 +213,10 @@
    if(!['open','resume','resize','openFile','select','closeTab','new'].includes(op)&&(tab!==s.tab||lease!==s.lease))return;
    if(['select','closeTab'].includes(op)&&!s.tabs?.some(t=>t.id===fields.target))return;
    try{
+    if(op==='hover'){
+     if(!s.changing && !drag && !selecting && s.mode!=='agent')await call(s,op,fields);
+     return;
+    }
     if(op==='open'||op==='resume'){
      s.client=await windowClient();
      if(s!==session||s.paused)return;
@@ -219,7 +234,7 @@
      if(!r.text)status('먼저 복사할 텍스트를 선택하세요.');
      return r.text;
     }
-   }catch(e){s.changing=false;fail(s,e);}
+   }catch(e){if(op!=='hover'){s.changing=false;fail(s,e);}}
   };
   const result=s.queue.then(task,task);if(batch)batch.result=result;
   s.queue=result.then(()=>{});return result;
@@ -230,7 +245,7 @@
   panel.hidden=true;toggle.setAttribute('aria-expanded','false');toggle.title=toggle.ariaLabel='브라우저 열기';
   explainRegion(null);$('browserLoading').hidden=true;
   $('app').classList.remove('browserOpen');window.updateFilePanelLayout?.();focusBoundary();frame.removeAttribute('src');frame.hidden=true;
-  clearManualCopy();
+  clearManualCopy();layoutFor(frame.id).cursor='';
   keyboard.value='';$('browserURL').value='';$('browserPointer').hidden=true;status('');
   if(!remember)sessionStorage.removeItem('shared.openBrowser');
   $('browserRetired').hidden=true;clearTimeout(retiredTimer);
@@ -300,6 +315,27 @@
  };
  function point(e){const b=screen.getBoundingClientRect(),s=session;return {x:Math.max(0,Math.min(s.width-1,Math.floor((e.clientX-b.left)*s.width/b.width))),y:Math.max(0,Math.min(s.height-1,Math.floor((e.clientY-b.top)*s.height/b.height)))};}
  function box(a,b){return {x:Math.min(a.x,b.x),y:Math.min(a.y,b.y),width:Math.abs(a.x-b.x)+1,height:Math.abs(a.y-b.y)+1};}
+ // Keep at most one hover request in flight and one latest position. Clicks and drags use the input queue directly.
+ let hoverPending=null,hoverTimer,hoverBusy=false;
+ function queueHover(fields){
+  const s=session;
+  hoverPending={s,tab:s.tab,lease:s.lease,fields};
+  if(!hoverTimer&&!hoverBusy)hoverTimer=setTimeout(flushHover,45);
+ }
+ async function flushHover(){
+  hoverTimer=null;
+  const next=hoverPending;hoverPending=null;
+  if(!next||session!==next.s||session.tab!==next.tab||session.lease!==next.lease||drag||selecting)return;
+  hoverBusy=true;
+  try{await run('hover',next.fields);}finally{
+   hoverBusy=false;
+   if(hoverPending)hoverTimer=setTimeout(flushHover,45);
+  }
+ }
+ frame.onpointerleave=e=>{
+  if(e.pointerType==='touch'||drag||!session?.overFrame)return;
+  session.overFrame=false;layoutFor(frame.id).cursor='';queueHover({});
+ };
  let motion=null,moving=false;
  async function sendMotion(){
   if(moving)return;
@@ -310,11 +346,18 @@
  }
  screen.onpointerdown=e=>{
   if(e.target.closest('a,button')||!e.isPrimary||e.button||!session?.tab||session.displaced||!$('browserLoading').hidden)return;
-  e.preventDefault();drag=point(e);screen.setPointerCapture(e.pointerId);
+  e.preventDefault();hoverPending=null;drag=point(e);screen.setPointerCapture(e.pointerId);
   keyboard.focus({preventScroll:true});run(selecting?'take':'down',drag);
  };
  screen.onpointermove=e=>{
-  if(!drag||!session)return;
+  if(!session?.tab||session.paused||session.displaced)return;
+  if(!drag){
+   if(e.isPrimary && !e.buttons && e.pointerType!=='touch' && e.target===frame && !selecting && !session.changing && session.mode!=='agent'){
+    if(!session.overFrame)layoutFor(frame.id).cursor=session.cursor||'';
+    session.overFrame=true;queueHover(point(e));
+   }
+   return;
+  }
   if(selecting)region(session,box(drag,point(e)));
   else {motion={drag,point:point(e)};sendMotion();}
  };
@@ -400,7 +443,7 @@
  }
  function resume(){
   const s=session;if(!s?.paused)return;
-  s.paused=false;s.revision=-1;s.after=-1;s.frameId=0;
+  s.paused=false;s.revision=-1;s.cursorRevision=-1;s.after=-1;s.frameId=0;
   if(!s.displaced)run('resume',size());
  }
  document.addEventListener('visibilitychange',()=>document.hidden?pause():resume());

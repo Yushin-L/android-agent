@@ -264,6 +264,14 @@ async function main(){
   await page.waitForFunction(u=>document.querySelector('#browserURL').value===u,fixtureURL);
   const bounds=await page.locator('#browserScreen').boundingBox();
   assert.ok(bounds.height>600);
+  const currentPage=room.pages.get(first);
+  await page.mouse.move(bounds.x+55,bounds.y+39);
+  await currentPage.waitForFunction(()=>document.querySelector('textarea:hover'));
+  room.setCursor({png:'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/6WQAAAAASUVORK5CYII=',x:0,y:0});
+  await page.waitForFunction(()=>getComputedStyle(document.querySelector('#browserFrame')).cursor.includes('data:image/png'));
+  await page.locator('#browserURL').hover();
+  await currentPage.waitForFunction(()=>!document.querySelector('textarea:hover'));
+  assert.equal(await page.locator('#browserFrame').evaluate(f=>getComputedStyle(f).cursor),'auto');
   await page.locator('#browserURL').fill(fixtureURL+'second');await page.locator('#browserURL').press('Enter');
   await page.click('#browserBack');
   await page.waitForFunction(u=>document.querySelector('#browserURL').value===u,fixtureURL);

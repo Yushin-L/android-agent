@@ -70,6 +70,12 @@ class Room {
     this.waiters = new Set();
     this.cast = null;
   }
+  setCursor(cursor) {
+    this.cursor=cursor;
+    if(this.current?.hoverLease && this.current.hoverLease===this.current.lease && !this.current.turn && !this.current.parked){
+      this.changed();this.cursorAt=this.version;
+    }
+  }
   async run(request) {
     if (request.op==='inputs') {
       check(request.viewer && !request.turn,'뷰어 권한 필요',403);
@@ -90,7 +96,7 @@ class Room {
         const mode=this.current?.mode;
         const result = await this.handle(request);
         const plainInput=['down','pointerMove','up','scroll','text','key'].includes(request.op);
-        if ((!plainInput || mode!==this.current?.mode) && !['frame','tabs','prune'].includes(request.op)) this.changed();
+        if ((!plainInput || mode!==this.current?.mode) && !['frame','tabs','prune','hover'].includes(request.op)) this.changed();
         return {...result,revision:this.version};
       });
     }
@@ -277,11 +283,28 @@ class Room {
       check(!this.deniedTurns.has(r.turn) && (!current.turn || current.turn===r.turn),'사용자가 화면을 조작했습니다. 다음 요청을 기다리세요.',403);
       if (r.op === 'claim') {
         check(!this.pressed,'사용자가 화면을 조작하고 있습니다.',409);
-        current.mode='agent';current.turn = r.turn;
+        current.hoverLease=null;current.mode='agent';current.turn = r.turn;
         return {lease:current.lease,tab:group.selected};
       }
       check(current.turn === r.turn, '이 턴의 조작권이 만료됐습니다.', 403);
     } else check(current.viewer === r.viewer && current.connection===r.connection, '다른 창에서 브라우저를 열었습니다.', 403);
+    if(r.op==='hover'){
+      check(!r.turn && r.viewer,'뷰어 권한 필요',403);
+      if(current.turn || current.parked || this.pressed || r.tab!==group.selected || r.lease!==current.lease)return {};
+      const page=this.pages.get(group.selected);
+      if(!page||page.isClosed())return {};
+      if(r.x===undefined && r.y===undefined){
+        if(current.hoverLease===current.lease)await page.mouse.move(-1,-1);
+        current.hoverLease=null;return {};
+      }
+      const {width,height}=current.size||{width:1280,height:720};
+      check(Number.isInteger(r.x)&&r.x>=0&&r.x<width&&Number.isInteger(r.y)&&r.y>=0&&r.y<height,'화면 좌표가 범위를 벗어났습니다.',400);
+      if(this.nativeInput)await this.nativeInput.move(r.x,r.y);else await page.mouse.move(r.x,r.y);
+      if(current.hoverLease!==current.lease){
+        current.hoverLease=current.lease;this.changed();this.cursorAt=this.version;
+      }
+      return {};
+    }
     check(['open','resume'].includes(r.op) || (!r.turn && ['frame','watch','park','release'].includes(r.op)) || r.lease === current.lease, '조작권이 바뀌었습니다. 화면을 다시 확인하세요.');
     if (r.op==='park' && !r.turn) { current.parked=true;this.stopCast();return {}; }
     if (!r.turn && !['open','resume','release'].includes(r.op)) check(!current.parked,'브라우저 연결을 다시 엽니다.',409);
@@ -368,6 +391,7 @@ class Room {
           cast.history={canBack:h.currentIndex>0,canForward:h.currentIndex<h.entries.length-1};
         }
         extra={...cast.history,after:this.version,frameId:cast.id};
+        if(!current.turn && current.hoverLease===current.lease && this.cursorAt>r.after)extra.cursor=this.cursor||null;
         if (cast.id!==r.frameId && cast.image) extra.image=cast.image;
         break;
       }

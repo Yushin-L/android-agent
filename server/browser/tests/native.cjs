@@ -20,6 +20,40 @@ async function main(){
  const page=await opening;
  await page.setContent('<meta charset=utf-8><style>*{margin:0}textarea{position:absolute;left:35px;top:105px;width:200px;height:70px}</style><textarea aria-label="메모"></textarea><a href="about:blank" target="_blank" style="position:absolute;top:260px">popup</a>');
  await page.evaluate(()=>document.addEventListener('pointerdown',e=>{document.title=e.clientX+','+e.clientY;}));
+ await page.evaluate(()=>{
+  const handle=document.createElement('div');
+  handle.style.cssText='position:absolute;left:10px;top:320px;width:180px;height:60px;cursor:ew-resize';
+  document.body.append(handle);
+ });
+ const shapes=[];
+ for(const [x,y,tag] of [[20,269,'a'],[56,125,'textarea'],[56,335,'div']]){
+  await rpc(human,'hover',{x,y});
+  await page.waitForFunction(tag=>document.querySelector(tag+':hover'),tag);
+  // Chrome updates the X11 sprite asynchronously after DOM hit testing.
+  await page.waitForTimeout(250);
+  let shape;
+  for(let i=0;i<25;i++){
+   shape=(await rpc(human,'watch',{after:-1,frameId:0})).cursor;
+   if(shape?.png && !shapes.includes(shape.png))break;
+   await new Promise(resolve=>setTimeout(resolve,60));
+  }
+  assert.ok(shape?.png && !shapes.includes(shape.png),'distinct cursor for '+tag);
+  const png=Buffer.from(shape.png,'base64');
+  assert.equal(png.toString('ascii',1,4),'PNG');assert.ok(shape.x<png.readUInt32BE(16)&&shape.y<png.readUInt32BE(20));
+  shapes.push(shape.png);
+ }
+ await rpc(human,'hover');await page.waitForFunction(()=>!document.querySelector('div:hover'));
+ await rpc(human,'hover',{x:56,y:335});
+ await page.waitForFunction(()=>document.querySelector('div:hover'),null,{timeout:3000});
+ // The cursor can change while the mouse stays still.
+ await page.locator('div').evaluate(e=>e.style.cursor='text');
+ let stationary;
+ for(let i=0;i<25;i++){
+  stationary=(await rpc(human,'watch',{after:-1,frameId:0})).cursor;
+  if(stationary?.png===shapes[1])break;
+  await new Promise(resolve=>setTimeout(resolve,60));
+ }
+ assert.ok(stationary?.png===shapes[1],'stationary cursor changed to text');
  for(const width of [480,352]){
   const size=await rpc(human,'resize',{width,height:650});human.lease=size.lease;
   await rpc(human,'down',{x:54,y:125});await rpc(human,'up',{x:54,y:125});
@@ -43,6 +77,8 @@ async function main(){
  }
  assert.equal(tabs.tabs.length,2);
  Object.assign(agent,await rpc(agent,'claim'));
+ await rpc(human,'hover',{x:30,y:30});
+ await rpc(agent,'tabs');
  const original=await rpc(agent,'select',{target:first.tab});
  Object.assign(agent,{tab:original.tab,lease:original.lease});
  const frame=await rpc(agent,'frame');assert.ok(frame.elements.includes('서울 메모 42'));assert.ok(frame.image.length>1000);

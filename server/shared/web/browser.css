@@ -91,3 +91,5 @@
 #fileActionMenu summary{cursor:pointer;padding:.5rem 0;color:var(--muted)}
 #app.browserOpen #fileActionMenu .viewerActions{display:grid;grid-template-columns:1fr}
 #app.browserOpen #fileActionMenu .viewerActions>*{margin:0;text-align:start;border-inline:0}
+
+#browserPanel:has(#browserRegion[aria-pressed=true]) #browserFrame{cursor:crosshair}

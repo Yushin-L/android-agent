@@ -100,6 +100,15 @@ async function main(){
   const [a,b]=await Promise.all([toggle.boundingBox(),file.boundingBox()]);
   assert.equal(a.y,b.y);assert.ok(a.x+a.width<=b.x);
   await page.waitForSelector('#browserFrame:not([hidden])');
+  // Hold the navigation until the viewer has announced it. No external network is used.
+  let allowSearch;
+  const searchGate=new Promise(resolve=>{allowSearch=resolve;});
+  await engine.route('https://www.google.com/search?**',async route=>{
+   await searchGate;await route.fulfill({contentType:'text/html',body:'<title>검색</title>'});
+  });
+  await page.locator('#browserURL').fill('혜화역 맛집');await page.locator('#browserURL').press('Enter');
+  try{await page.locator('#browserLoading').waitFor({timeout:3000});}finally{allowSearch();}
+  await page.waitForFunction(()=>document.querySelector('#browserURL').value.includes('혜화역'));
   await page.locator('#browserURL').fill(fixtureURL);
   await page.locator('#browserURL').press('Enter');
   await page.waitForFunction(u=>document.querySelector('#browserURL').value===u && document.querySelector('#browserTabs [aria-selected=true]').title===u,fixtureURL);

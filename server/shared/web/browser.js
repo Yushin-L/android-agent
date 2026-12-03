@@ -76,7 +76,13 @@
     if(Object.hasOwn(keys,e.key)){e.preventDefault();run('select',{target:r.tabs[keys[e.key]].id});}
    };
    close.type='button';close.className='tabClose';close.textContent='×';close.dataset.id=tab.id;
-   close.title=label+' 닫기';close.setAttribute('aria-label',close.title);close.onclick=()=>run('closeTab',{target:tab.id});
+   const closeTab=()=>run('closeTab',{target:tab.id});
+   close.title=label+' 닫기';close.setAttribute('aria-label',close.title);close.onclick=closeTab;
+   holder.onmousedown=e=>{if(e.button===1)e.preventDefault();};
+   holder.onauxclick=e=>{
+    if(e.button!==1)return;
+    e.preventDefault();closeTab();
+   };
    holder.append(button,close);return holder;
   }));
   const picker=$('browserTabPicker');

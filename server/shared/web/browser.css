@@ -32,3 +32,7 @@
 #browserReconnect{text-decoration:underline}
 @media(max-width:799px){#browserPanel{position:absolute;inset:0;z-index:4}#app.browserOpen{grid-template-columns:1fr}}
 @media(pointer:coarse){#browserPanel .chromeButton,#browserPanel .tabClose{min-height:40px;min-width:34px}}
+
+#googleSignInHelp{flex:none;padding:6px 10px;background:var(--tint);color:var(--ink);font-size:.85rem;line-height:1.45}
+#googleSignInHelp a{color:var(--accent)}
+#browserCopyText{display:block;width:100%;margin-block:10px}

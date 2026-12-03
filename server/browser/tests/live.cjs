@@ -14,7 +14,7 @@ const fixtureURL='https://browser-fixture.test/';
 async function main(){
  const proc=spawn('python3',[path.join(__dirname,'app_fixture.py')],{env:{...process.env,PYTHONPATH:app},stdio:['ignore','pipe','inherit']});
  const lines=createInterface({input:proc.stdout});
- let browser,server,mcp;
+ let browser,clientBrowser,server,mcp;
  try{
   const [line]=await once(lines,'line');
   const k=JSON.parse(line);
@@ -34,7 +34,9 @@ async function main(){
    catch(e){res.writeHead(e.status||500);res.end(JSON.stringify({error:e.message}));}
   });
   server.listen(8791,'127.0.0.1');await once(server,'listening');
-  const owner=await browser.newContext({viewport:{width:1280,height:800}});
+  clientBrowser=await chromium.launch();
+  const owner=await clientBrowser.newContext({viewport:{width:1280,height:800}});
+  await owner.grantPermissions(['clipboard-read','clipboard-write'],{origin});
   const page=await owner.newPage(),base=origin+'/shared/';
   const request=(context,data,headers={})=>context.request.post(base+'browser',{headers:{Origin:origin,...headers},data});
   const client=require('node:crypto').randomUUID();
@@ -142,6 +144,52 @@ async function main(){
   await page.waitForFunction(()=>document.activeElement.id==='browserKeyboard');
   await page.keyboard.insertText(' 추가');
   await room.pages.get(first).waitForFunction(()=>document.querySelector('textarea').value.includes('추가'));
+  const remote=room.pages.get(first);
+  await page.keyboard.press('Control+a');
+  const expected=await remote.locator('textarea').inputValue();
+  await page.keyboard.press('Control+c');
+  await page.waitForFunction(()=>document.querySelector('#browserStatus').textContent.includes('복사했습니다'));
+  assert.equal(await page.evaluate(()=>navigator.clipboard.readText()),expected);
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('Control+c');
+  await page.waitForFunction(()=>document.querySelector('#browserStatus').textContent.includes('먼저 복사'));
+  assert.equal(await page.evaluate(()=>navigator.clipboard.readText()),expected);
+  await page.keyboard.press('Control+a');
+  await page.evaluate(()=>Object.defineProperty(navigator.clipboard,'write',{configurable:true,value:async()=>{throw Error('permission denied');}}));
+  await page.click('#browserCopy');
+  await page.locator('#browserCopyDialog[open]').waitFor();
+  assert.equal(await page.locator('#browserCopyText').inputValue(),expected);
+  await page.locator('#browserCopyDialog button').click();
+  await page.evaluate(()=>delete navigator.clipboard.write);
+  await remote.locator('article').click();
+  await remote.locator('article').evaluate(el=>{
+   const range=document.createRange();range.selectNodeContents(el);
+   const sel=getSelection();sel.removeAllRanges();sel.addRange(range);
+  });
+  await page.click('#browserCopy');
+  await page.waitForFunction(()=>document.querySelector('#browserStatus').textContent.includes('복사했습니다'));
+  assert.equal(await page.evaluate(()=>navigator.clipboard.readText()),'캔버스');
+  await remote.evaluate(()=>{const field=document.createElement('input');field.type='password';field.value='fixture';document.body.append(field);field.select();});
+  await page.click('#browserCopy');
+  await page.waitForFunction(()=>document.querySelector('#browserStatus').textContent.includes('먼저 복사'));
+  assert.equal(await page.evaluate(()=>navigator.clipboard.readText()),'캔버스');
+  await remote.route('https://frame-fixture.test/**',route=>route.fulfill({contentType:'text/html; charset=utf-8',body:'<textarea>다른 출처의 메모</textarea>'}));
+  await remote.evaluate(()=>{const iframe=document.createElement('iframe');iframe.src='https://frame-fixture.test/';document.body.append(iframe);});
+  const nested=remote.frameLocator('iframe').locator('textarea');
+  await nested.evaluate(field=>field.select());
+  await page.click('#browserCopy');
+  await page.waitForFunction(()=>document.querySelector('#browserStatus').textContent.includes('복사했습니다'));
+  assert.equal(await page.evaluate(()=>navigator.clipboard.readText()),'다른 출처의 메모');
+  await page.mouse.click(bounds.x+70,bounds.y+50);
+  await page.keyboard.press('Control+a');await page.keyboard.press('Control+v');
+  await remote.waitForFunction(()=>document.querySelector('textarea').value==='다른 출처의 메모');
+  assert.equal((await owner.request.post(origin+'/internal/browser',{data:{op:'copySelection',turn:k.turn,runner:k.runner}})).status(),400);
+  await remote.route('https://accounts.google.com/**', route=>route.fulfill({body:'Google sign-in fixture'}));
+  await page.locator('#browserURL').fill('https://accounts.google.com/signin');await page.locator('#browserURL').press('Enter');
+  await page.locator('#googleSignInHelp').waitFor();
+  assert.equal(await page.locator('#googleSignInHelp a').getAttribute('target'),'_blank');
+  await page.click('#browserBack');
+  await page.locator('#googleSignInHelp').waitFor({state:'hidden'});
   await call('frame',{},true);
   await call('click',{x:50,y:45},true);
   const fresh=await room.run({chat:k.chat,turn:require('node:crypto').randomUUID(),op:'claim'});
@@ -162,7 +210,7 @@ async function main(){
   const deleted=await other.request.post(base+'api',{headers:{Origin:origin},data:{action:'delete',chat:k.other}});
   assert.equal(deleted.status(),200);
   assert.equal((await request(other,{op:'open',chat:k.other,client:otherClient})).status(),404);
-  console.log('PASS: globe placement, owner/phone/anonymous, second viewer, restored tabs, deletion, real MCP image/region/Korean/drag/download, revoke and close');
- } finally{mcp?.kill();proc.kill();server?.close();await browser?.close();}
+  console.log('PASS: text clipboard (separate Chromium processes, Korean, cross-origin frame, native paste, password and empty selection, denied OS permission), Google sign-in guidance, globe placement, owner/phone/anonymous, second viewer, restored tabs, deletion, real MCP image/region/Korean/drag/download, revoke and close');
+ } finally{mcp?.kill();proc.kill();server?.close();await clientBrowser?.close();await browser?.close();}
 }
 main().catch(e=>{console.error(e);process.exitCode=1;});

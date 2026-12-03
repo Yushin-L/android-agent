@@ -13,6 +13,35 @@ function webUrl(value) {
   return url.href;
 }
 
+// Follow the focused iframe, including cross-origin frames, just as keyboard input does.
+async function selectedText(page) {
+  let frame = page.mainFrame();
+  while (frame) {
+    const focus = await frame.evaluateHandle(() => {
+      let element = document.activeElement;
+      while (element?.shadowRoot?.activeElement) element = element.shadowRoot.activeElement;
+      return element;
+    });
+    try {
+      const child = await focus.asElement()?.contentFrame();
+      if (child) { frame = child; continue; }
+      const result = await focus.evaluate(element => {
+        if (element?.matches('input[type=password i]')) return {};
+        let text;
+        if (typeof element?.selectionStart === 'number') {
+          text = element.value.slice(element.selectionStart, element.selectionEnd);
+        } else {
+          const root = element?.getRootNode();
+          text = (root?.getSelection?.() || window.getSelection())?.toString() || '';
+        }
+        return text.length > 262144 ? {tooLong:true} : {text};
+      });
+      check(!result.tooLong,'한 번에 262,144자까지 복사할 수 있습니다.',413);
+      check(result.text,'먼저 복사할 텍스트를 선택하세요.',422);
+      return result.text;
+    } finally { await focus.dispose(); }
+  }
+}
 
 class Room {
   constructor(context, dir) {
@@ -156,6 +185,7 @@ class Room {
     this.current = null; this.stopCast();
   }
   async handle(r) {
+    if (r.op === 'copySelection') check(r.viewer && !r.turn,'웹 소유자 권한 필요',403);
     if (r.op === 'finish') {
       if (this.current?.turn === r.turn) {
         if (this.current.viewer) { this.current.turn = null; this.current.mode = 'view'; }
@@ -299,6 +329,7 @@ class Room {
         point(r.x,r.y);
         check(Number.isFinite(r.dy) && Math.abs(r.dy)<=3000,'스크롤 범위 오류',400);
         await page.mouse.move(r.x,r.y); await page.mouse.wheel(0,r.dy); break;
+      case 'copySelection': extra.text=await selectedText(page);break;
       case 'text':
         check(typeof r.text==='string' && r.text.length<=8000,'입력 길이 오류',400);
         await page.keyboard.insertText(r.text); break;

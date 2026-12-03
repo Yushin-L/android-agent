@@ -57,9 +57,10 @@
   s.revision=r.revision;
   const switched=s.tab!==r.tab;
   Object.assign(s,{tab:r.tab,lease:r.lease,width:r.width,height:r.height});
-  if(switched){frame.hidden=true;s.frameId=0;}
+  if(switched){clearManualCopy();frame.hidden=true;s.frameId=0;}
   drawTabs(s,r);
   if(document.activeElement!==$('browserURL')||switched)$('browserURL').value=r.url==='about:blank'?'':r.url;
+  $('googleSignInHelp').hidden=new URL(r.url).origin!=='https://accounts.google.com';
   if(r.image){frame.src='data:image/jpeg;base64,'+r.image;frame.hidden=false;}
   if(r.frameId!==undefined)s.frameId=r.frameId;
   const pointer=$('browserPointer');pointer.hidden=!(r.mode==='agent'&&r.pointer);
@@ -71,7 +72,7 @@
  function fail(s,e){
   if(s!==session)return;
   const lost=[401,403,404,409].includes(e.status);
-  if(lost){s.displaced=true;frame.hidden=true;s.controller?.abort();}
+  if(lost){clearManualCopy();s.displaced=true;frame.hidden=true;s.controller?.abort();}
   status(e.message||connectionMessage,lost);
  }
  async function watch(s){
@@ -101,15 +102,17 @@
     const r=await call(s,op,fields);
     if(s!==session){if(['open','resume'].includes(op))call({...s,lease:r.lease},'release',{}, {keepalive:true}).catch(()=>{});return;}
     render(s,r);status(r.path?'저장됨 · '+r.path:'');watch(s);
+    if(op==='copySelection' && s.tab===tab && s.lease===lease)return r.text;
    }catch(e){fail(s,e);}
   };
-  s.queue=s.queue.then(task,task);return s.queue;
+  const result=s.queue.then(task,task);s.queue=result.then(()=>{});return result;
  }
  function close(remember=false){
   const s=session;session=null;s?.controller?.abort();clearTimeout(resizeTimer);drag=null;wheel=null;selecting=false;
   $('browserRegion').setAttribute('aria-pressed','false');$('browserSelection').hidden=true;
   panel.hidden=true;toggle.setAttribute('aria-expanded','false');toggle.title=toggle.ariaLabel='브라우저 열기';
   $('app').classList.remove('browserOpen');focusBoundary();frame.removeAttribute('src');frame.hidden=true;
+  $('googleSignInHelp').hidden=true;clearManualCopy();
   keyboard.value='';$('browserURL').value='';$('browserPointer').hidden=true;status('');
   if(!remember)sessionStorage.removeItem('shared.openBrowser');
   if(s?.lease)call(s,'release',{}, {keepalive:true}).catch(()=>{});
@@ -181,11 +184,47 @@
   const pending=wheel={...point(e),dy};const s=session,tab=s.tab;
   requestAnimationFrame(()=>{if(wheel!==pending)return;wheel=null;if(session===s&&s.tab===tab)run('scroll',{...pending,dy:Math.max(-3000,Math.min(3000,pending.dy))});});
  },{passive:false});
+ function clearManualCopy(){
+  const dialog=$('browserCopyDialog');
+  if(dialog.open)dialog.close();
+  $('browserCopyText').value='';
+ }
+ $('browserCopyDialog').onclose=()=>{$('browserCopyText').value='';};
+ async function copySelection(){
+  const s=session;if(!s?.tab||s.displaced||s.paused)return;
+  const tab=s.tab,lease=s.lease;
+  const current=()=>s===session&&!s.displaced&&!s.paused&&tab===s.tab&&lease===s.lease;
+  const result=run('copySelection');
+  try{
+   if(window.ClipboardItem && navigator.clipboard?.write){
+    // Start the OS write during the click or key gesture, before the server replies.
+    const blob=result.then(text=>{
+     if(!text||!current())throw Error();
+     return new Blob([text],{type:'text/plain'});
+    });
+    blob.catch(()=>{}); // Permission can be rejected before the browser consumes the item.
+    await navigator.clipboard.write([new ClipboardItem({'text/plain':blob})]);
+   }else{
+    const text=await result;if(!text||!current())return;
+    await navigator.clipboard.writeText(text);
+   }
+   if(current())status('선택한 텍스트를 복사했습니다.');
+  }catch{
+   const text=await result;if(!text||!current())return;
+   const field=$('browserCopyText');field.value=text;
+   const dialog=$('browserCopyDialog');if(!dialog.open)dialog.showModal();
+   field.focus();field.select();
+  }
+ }
+ $('browserCopy').onclick=copySelection;
  function commitText(){const text=keyboard.value;keyboard.value='';if(text)run('text',{text});}
  keyboard.oninput=e=>{if(!e.isComposing)commitText();};
  keyboard.oncompositionend=()=>queueMicrotask(commitText);
  keyboard.onkeydown=e=>{
   if(e.isComposing||e.keyCode===229||['Meta','Shift','Alt','Control'].includes(e.key))return;
+  if((e.ctrlKey||e.metaKey)&&!e.altKey&&!e.shiftKey&&e.key.toLowerCase()==='c'){
+   e.preventDefault();if(!e.repeat)copySelection();return;
+  }
   if(e.key.length===1&&(!e.metaKey&&!e.ctrlKey&&!e.altKey||((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='v')))return;
   if(!/^(Enter|Backspace|Tab|Escape|Delete|Home|End|Arrow(Up|Down|Left|Right)|Page(Up|Down)|[a-zA-Z0-9])$/.test(e.key))return;
   e.preventDefault();

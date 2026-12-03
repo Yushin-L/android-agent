@@ -2,6 +2,7 @@
 const http = require('node:http');
 const fs = require('node:fs');
 const {chromium} = require('playwright');
+const {documentReader} = require('./document-tab.cjs');
 const {NativeInput} = require('./native-input.cjs');
 const {Room, check} = require('./room.cjs');
 
@@ -23,7 +24,8 @@ async function main() {
     throw Error('Chromium renderer sandbox unavailable');
   }
   await probe.close();
-  const room = new Room(context,'/room-state',new NativeInput(context));
+  const room = new Room(context,'/room-state',new NativeInput(context),
+    documentReader(token,'http://shared-codex.android-agent-download.svc.cluster.local:8783/document'));
   const server = http.createServer(async (req,res) => {
     function send(status,data) {res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store'}); res.end(JSON.stringify(data));}
     try {

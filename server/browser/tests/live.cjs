@@ -7,6 +7,7 @@ const {once}=require('node:events');
 const {createInterface}=require('node:readline');
 const {spawn}=require('node:child_process');
 const {Room}=require('../room.cjs');
+const {documentReader}=require('../document-tab.cjs');
 const path=require('node:path');
 const app=path.resolve(__dirname,'../../shared');
 const origin='http://127.0.0.1:8781';
@@ -26,7 +27,7 @@ async function main(){
     <script>document.querySelector('article').onpointerup=e=>document.title='drag-'+e.clientX;
     document.querySelector('button').onclick=()=>{const a=document.createElement('a');a.download='메모.txt';a.href=URL.createObjectURL(new Blob([document.querySelector('textarea').value]));a.click();}</script>`}));
   const dir=mkdtempSync('/tmp/chat-browser-');
-  let room=new Room(engine,dir);
+  let room=new Room(engine,dir,null,documentReader('isolated-test','http://127.0.0.1:8783/document'));
   server=http.createServer(async(req,res)=>{
    assert.equal(req.headers.authorization,'Bearer isolated-test');
    let raw='';for await(const b of req)raw+=b;
@@ -69,6 +70,28 @@ async function main(){
    await page.click('#toggleBrowser');await page.waitForSelector('#browserPanel',{state:'hidden'});
   }
   await page.setViewportSize({width:1280,height:800});
+  // A file-tree click opens a real Page. The human and the turn see the same DOM and pixels.
+  await page.click('#toggleFiles');
+  await page.locator('#fileList').getByText('문서.html',{exact:true}).click();
+  const fileTab=page.locator('#browserTabs [role=tab][aria-selected=true][title="문서.html"]');
+  await fileTab.waitFor();
+  const fileId=await fileTab.getAttribute('data-id'), documentPage=room.pages.get(fileId);
+  const heading=documentPage.frameLocator('iframe').locator('h1[data-loaded=yes]');
+  await heading.waitFor();
+  assert.equal(await heading.evaluate(h=>getComputedStyle(h).color),'rgb(11, 22, 33)');
+  const turnScope={turn:k.turn,runner:k.runner};
+  const claim=await owner.request.post(origin+'/internal/browser',{data:{...turnScope,op:'claim'}});
+  const observed=await owner.request.post(origin+'/internal/browser',{data:{...turnScope,...await claim.json(),op:'frame'}});
+  const documentFrame=await observed.json();
+  assert.equal(documentFrame.tab,fileId);assert.ok(documentFrame.image.length>100);
+  await room.run({op:'finish',turn:k.turn});
+  assert.equal((await fetch('http://127.0.0.1:8783/document')).status,403);
+  await page.click('#toggleFiles');await page.locator('#fileList').getByText('문서.html',{exact:true}).click();
+  await fileTab.waitFor();assert.equal(await fileTab.getAttribute('data-id'),fileId);
+  assert.equal(await page.locator('#browserTabs [role=tab]').count(),2);
+  await page.locator('#browserTabs .tabClose[data-id="'+fileId+'"]').click();
+  await fileTab.waitFor({state:'detached'});
+  await page.click('#toggleBrowser');
   await page.getByRole('button',{name:'브라우저 열기'}).click();
   const toggle=page.locator('#toggleBrowser'),file=page.locator('#toggleFiles');
   const [a,b]=await Promise.all([toggle.boundingBox(),file.boundingBox()]);
@@ -99,7 +122,7 @@ async function main(){
   await page.locator('#browserReconnect').waitFor();
   assert.equal(room.current.chat,k.other);assert.ok(await page.locator('#browserPanel').isVisible());
   await page.click('#browserReconnect');await page.waitForSelector('#browserFrame:not([hidden])');
-  room=new Room(engine,dir);
+  room=new Room(engine,dir,null,documentReader('isolated-test','http://127.0.0.1:8783/document'));
   await page.reload();await page.waitForSelector('#browserFrame:not([hidden])');
   assert.equal(await page.locator('#browserTabs [aria-selected=true]').getAttribute('data-id'),last);
   await page.locator('#browserTabs [role=tab][data-id="'+first+'"]').click();

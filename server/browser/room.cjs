@@ -1,5 +1,6 @@
 'use strict';
 const {randomUUID} = require('node:crypto');
+const {installDocument, documentURL} = require('./document-tab.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 
@@ -55,7 +56,8 @@ async function selectedText(page) {
 }
 
 class Room {
-  constructor(context, dir, nativeInput=null) {
+  constructor(context, dir, nativeInput=null, readDocument=null) {
+    this.readDocument=readDocument;
     this.nativeInput=nativeInput;
     this.context = context;
     this.file = path.join(dir, 'browser-tabs.json');
@@ -140,9 +142,10 @@ class Room {
     fs.writeFileSync(this.file + '.tmp', JSON.stringify(this.chats,(key,value)=>key==='url'?displayURL(value):value), {mode: 0o600});
     fs.renameSync(this.file + '.tmp', this.file);
   }
-  add(group) {
+  add(group, document) {
     check(group.tabs.length < 20, '이 대화의 탭 20개가 모두 열려 있습니다.');
     const tab = {id: randomUUID(), url:'about:blank'};
+    if (document) {tab.document=document;tab.title=document.name;tab.url=documentURL(tab);}
     group.tabs.push(tab);
     group.selected = tab.id;
     this.persist();
@@ -152,6 +155,7 @@ class Room {
     let page = this.pages.get(tab.id);
     if (page && !page.isClosed()) return page;
     page = await this.context.newPage();
+    if (tab.document) await installDocument(page, tab, this.readDocument);
     this.track(tab,page);
     if (tab.url !== 'about:blank') await page.goto(tab.url, {waitUntil:'commit', timeout:5000}).catch(()=>{});
     return page;
@@ -234,7 +238,7 @@ class Room {
       return {};
     }
     const pressed=this.pressed;
-    if (pressed && ((!r.turn && r.viewer===pressed.viewer && ['open','release','park','select','new','closeTab','navigate','back','forward','reload'].includes(r.op)) ||
+    if (pressed && ((!r.turn && r.viewer===pressed.viewer && ['open','release','park','select','new','openFile','closeTab','navigate','back','forward','reload'].includes(r.op)) ||
         (['open','resume'].includes(r.op) && r.viewer!==pressed.viewer && r.op==='open'))) await this.endPointer();
     let group = this.chats[r.chat];
     if (this.current?.viewer && this.current.until < Date.now()) {
@@ -289,7 +293,13 @@ class Room {
       check(Number.isInteger(r.width)&&Number.isInteger(r.height)&&r.width>=160&&r.width<=2560&&r.height>=120&&r.height<=2160,'화면 크기 오류',400);
       current.size={width:r.width,height:r.height};
     }
-    if (['new','select','closeTab'].includes(r.op)) { current.lease = randomUUID(); current.region=null; current.pointer=null; }
+    if (['new','openFile','select','closeTab'].includes(r.op)) { current.lease = randomUUID(); current.region=null; current.pointer=null; }
+    if (r.op === 'openFile') {
+      check(r.viewer && !r.turn && this.readDocument && r.document?.id && r.document.name,'문서 열기 권한 필요',403);
+      const existing = group.tabs.find(t => t.document?.id===r.document.id && t.url.split('#')[0]===documentURL(t));
+      if (existing) {group.selected=existing.id;this.persist();}
+      else this.add(group,{chat:r.chat,id:r.document.id,name:r.document.name});
+    }
     if (r.op === 'new') this.add(group);
     if (r.op === 'select' || r.op === 'closeTab') {
       const index = group.tabs.findIndex(t => t.id === r.target);
@@ -320,10 +330,10 @@ class Room {
     }
     const point = (x,y) => check(Number.isInteger(x) && x>=0 && x<width && Number.isInteger(y) && y>=0 && y<height,'화면 좌표가 범위를 벗어났습니다.',400);
     const native = !r.turn && this.nativeInput;
-    if (native && ['open','resume','select','new','closeTab','down','key','text','scroll'].includes(r.op)) await native.focus(page);
+    if (native && ['open','resume','select','new','openFile','closeTab','down','key','text','scroll'].includes(r.op)) await native.focus(page);
     let extra = {};
     switch (r.op) {
-      case 'open': case 'resume': case 'resize': case 'take': case 'new': case 'select': case 'closeTab': break;
+      case 'open': case 'resume': case 'resize': case 'take': case 'new': case 'openFile': case 'select': case 'closeTab': break;
       case 'watch': {
         check(!r.turn,'뷰어 권한 필요',403);
         const cast=await this.startCast(page);

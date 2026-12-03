@@ -23,12 +23,13 @@ spec:
           localhostProfile: profiles/anxious-runner-userns-v1.json
       containers:
         - name: ubuntu
-          image: docker.io/android-agent/shared:0.40.1-browser-m10.10-60fps
+          image: docker.io/android-agent/shared:0.40.1-browser-m10.11-documents
           imagePullPolicy: Never
           args: [serve, --origin, "https://168.107.63.17", --listen, "0.0.0.0"]
           env:
+            - {name: BROWSER_DOCUMENT_PORT, value: "8783"}
             - {name: SHARED_PERMISSION_PROFILE, value: shared}
-          ports: [{containerPort: 8781}]
+          ports: [{containerPort: 8781}, {containerPort: 8783}]
           readinessProbe:
             exec: {command: [python3, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8781/shared/', timeout=2).close()"]}
             periodSeconds: 5
@@ -107,7 +108,7 @@ kind: Service
 metadata: {name: shared-codex, namespace: android-agent-download}
 spec:
   selector: {app: shared-codex}
-  ports: [{name: shared, port: 8781, targetPort: 8781}, {name: credentials, port: 8782, targetPort: 8782}]
+  ports: [{name: shared, port: 8781, targetPort: 8781}, {name: credentials, port: 8782, targetPort: 8782}, {name: documents, port: 8783, targetPort: 8783}]
 ---
 apiVersion: networking.k8s.io/v1
 kind: Ingress

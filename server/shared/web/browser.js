@@ -162,8 +162,16 @@
   session={chat:selected,client:crypto.randomUUID(),queue:Promise.resolve(),revision:-1,after:-1,frameId:0};
   sessionStorage.setItem('shared.openBrowser',selected);
   panel.hidden=false;toggle.title=toggle.ariaLabel='브라우저 닫기';toggle.setAttribute('aria-expanded','true');
-  $('app').classList.add('browserOpen');focusBoundary();status('연결 중…');run(op,size());
+  $('app').classList.add('browserOpen');focusBoundary();status('연결 중…');return run(op,size());
  }
+ window.openBrowserFile=async(chat,id)=>{
+  if(!chat||chat!==selected)return false;
+  const opening=open(),s=session;
+  await opening;
+  if(s!==session||s.chat!==chat)return true;
+  if(s.lease&&!s.displaced){await run('openFile',{id});if(!s.displaced&&s===session)$('browserTabs').querySelector('[aria-selected=true]')?.focus();}
+  return true;
+ };
  window.browserPanelSync=(role,chat)=>{
   const next=role==='web'?chat:'';
   const changed=next!==selected,restore=next&&sessionStorage.getItem('shared.openBrowser')===next;

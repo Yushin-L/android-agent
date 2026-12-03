@@ -1,0 +1,84 @@
+"""Read-only document endpoint for the Chrome controller on its private service port."""
+import hmac
+import json
+import os
+import stat
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+import browser_access
+import library
+from preview import preview
+from store import Error, ident, require
+
+IMAGES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".jfif": "image/jpeg",
+          ".gif": "image/gif", ".webp": "image/webp", ".avif": "image/avif", ".bmp": "image/bmp"}
+HTML = {".htm", ".html"}
+ASSETS = {**IMAGES, ".css": "text/css", ".js": "text/javascript", ".woff": "font/woff", ".woff2": "font/woff2"}
+
+
+def read_document(path, query):
+    with browser_access.read_access(path) as db:
+        chat = ident(query, "chat")
+        row = db.execute("""SELECT space FROM chats WHERE id=? AND id NOT IN (SELECT id FROM deleted_chats)
+            AND space NOT IN (SELECT id FROM removed_spaces)""", (chat,)).fetchone()
+        require(row, "대화를 찾을 수 없습니다.", 404)
+        version = library.revision(db, {"space": row["space"], "id": query.get("id")})
+    name = Path(version["path"])
+    blob = library.objects(path.parent) / version["hash"]
+    ext = name.suffix.lower()
+    if "asset" in query:
+        require(ext in HTML, "HTML 리소스가 아닙니다.", 404)
+        *parents, leaf = library.parts(query["asset"])
+        mime = ASSETS.get(Path(leaf).suffix.lower())
+        require(mime, "지원하지 않는 리소스입니다.", 415)
+        with library.folder_fd(path.parent, row["space"], [*name.parts[:-1], *parents]) as fd:
+            raw = os.open(leaf, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+            with os.fdopen(raw, "rb") as stream:
+                meta = os.fstat(raw)
+                require(stat.S_ISREG(meta.st_mode) and meta.st_nlink == 1 and meta.st_size <= library.LIMIT,
+                        "리소스를 열 수 없습니다.", 400)
+                data = stream.read(library.LIMIT + 1)
+                require(len(data) <= library.LIMIT, "리소스가 너무 큽니다.", 413)
+                return mime, data
+    if ext in HTML or ext in IMAGES:
+        return IMAGES.get(ext, "text/html; charset=utf-8"), blob.read_bytes()
+    result = preview(blob, version["path"], int(query.get("page", 1)))
+    return "application/json", json.dumps(result, ensure_ascii=False).encode()
+
+
+class DocumentHandler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        try:
+            parts = urlsplit(self.path)
+            token = browser_access.TOKEN.read_text().strip()
+            require(token and not self.headers.get("Origin") and
+                    hmac.compare_digest(self.headers.get("Authorization", "").encode(), ("Bearer " + token).encode()),
+                    "브라우저 서비스 권한 필요", 403)
+            require(parts.path == "/document", "경로 오류", 404)
+            query = {k: v[0] for k, v in parse_qs(parts.query).items()}
+            mime, data = read_document(self.server.db_path, query)
+            status = 200
+        except Error as error:
+            status, mime, data = error.status, "text/plain; charset=utf-8", str(error).encode()
+        except (OSError, ValueError):
+            status, mime, data = 404, "text/plain; charset=utf-8", "파일을 열 수 없습니다.".encode()
+        self.send_response(status)
+        self.send_header("Content-Type", mime)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        try:
+            self.wfile.write(data)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+
+def document_server(address, path):
+    server = ThreadingHTTPServer(address, DocumentHandler)
+    server.db_path = path
+    return server

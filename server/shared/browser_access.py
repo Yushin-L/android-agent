@@ -15,7 +15,7 @@ from store import Error, digest, ident, require, transaction
 
 TOKEN = Path('/run/browser-control/token')
 FRAME_INTERVAL = 1 / 60
-OPS = {'inputs','tabs','copySelection','open','frame','release','watch','park','resume','resize','down','pointerMove','up','take','back','forward','reload','select','new','closeTab','navigate','click','drag','move','key','text','scroll','download','region'}
+OPS = {'openFile','inputs','tabs','copySelection','open','frame','release','watch','park','resume','resize','down','pointerMove','up','take','back','forward','reload','select','new','closeTab','navigate','click','drag','move','key','text','scroll','download','region'}
 FIELDS = {'events','lease','tab','target','url','mode','x','y','toX','toY','dy','text','key','clip','width','height','frameId','after'}
 
 
@@ -61,11 +61,15 @@ def authorize(db, handler, data, internal):
 
 def handle(handler,data,internal):
     op=data.get('op')
-    require(op in (OPS-{'inputs','copySelection','open','release','watch','park','resume','resize','down','pointerMove','up','take'}|{'claim'} if internal else OPS),'브라우저 작업 오류')
+    require(op in (OPS-{'openFile','inputs','copySelection','open','release','watch','park','resume','resize','down','pointerMove','up','take'}|{'claim'} if internal else OPS),'브라우저 작업 오류')
     path=handler.server.db_path
     with read_access(path) as db:
         chat,space,authority=authorize(db,handler,data,internal)
-    result=remote(dict({k:v for k,v in data.items() if k in FIELDS},op=op,chat=chat,**authority))
+        payload = {k:v for k,v in data.items() if k in FIELDS}
+        if op == 'openFile':
+            version = library.revision(db, {'space':space, 'id':data.get('id')})
+            payload['document'] = {'id':version['id'], 'name':Path(version['path']).name}
+    result=remote(dict(payload, op=op, chat=chat, **authority))
     # Recheck session, deletion and cancellation before returning pixels or saving a file.
     with (transaction(path) if op=="download" else read_access(path)) as db:
         authorize(db,handler,data,internal)

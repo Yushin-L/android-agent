@@ -316,6 +316,11 @@ def main():
                 except Error:
                     continue
     threading.Thread(target=recover_activity,args=(path,root/"workspaces"),daemon=True).start()
+    documents = None
+    if browser_access.TOKEN.exists() and os.getenv("BROWSER_DOCUMENT_PORT"):
+        from browser_documents import document_server
+        documents = document_server((args.listen, int(os.environ["BROWSER_DOCUMENT_PORT"])), path)
+        threading.Thread(target=documents.serve_forever, daemon=True).start()
     if browser_access.TOKEN.exists():
         threading.Thread(target=browser_access.clean_removed,args=(path,stop),daemon=True).start()
     threading.Thread(target=work,daemon=True).start()
@@ -324,6 +329,9 @@ def main():
     finally:
         stop.set()
         server.server_close()
+        if documents:
+            documents.shutdown()
+            documents.server_close()
 
 
 if __name__=="__main__":

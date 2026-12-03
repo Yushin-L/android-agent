@@ -34,7 +34,7 @@ spec:
         seccompProfile: {type: Localhost, localhostProfile: profiles/anxious-runner-userns-v1.json}
       containers:
         - name: chromium
-          image: docker.io/android-agent/browser:m10.7-latency
+          image: docker.io/android-agent/browser:m10.8-documents
           imagePullPolicy: Never
           securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
           startupProbe:
@@ -96,7 +96,12 @@ kind: NetworkPolicy
 metadata: {name: browser-gateway, namespace: android-agent-download}
 spec:
   podSelector: {matchLabels: {app: shared-codex}}
-  policyTypes: [Egress]
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: android-agent-browser}}
+          podSelector: {matchLabels: {app: web-browser}}
+      ports: [{port: 8783, protocol: TCP}]
   egress:
     - to:
         - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: android-agent-browser}}
@@ -115,6 +120,10 @@ spec:
           podSelector: {matchLabels: {app: shared-codex}}
       ports: [{port: 8791, protocol: TCP}]
   egress:
+    - to:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: android-agent-download}}
+          podSelector: {matchLabels: {app: shared-codex}}
+      ports: [{port: 8783, protocol: TCP}]
     - to: [{podSelector: {matchLabels: {app: browser-egress}}}]
       ports: [{port: 8792, protocol: TCP}]
     - to:

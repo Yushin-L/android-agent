@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>@@NAME@@</title>
+<style>
+:root{color-scheme:light dark;font:16px/1.6 system-ui,sans-serif}*{box-sizing:border-box}body{margin:0}
+nav{position:sticky;top:0;display:flex;align-items:center;gap:.5rem;padding:.4rem .75rem;background:Canvas;border-bottom:1px solid GrayText}
+button,select{font:inherit;min-height:44px}button:focus-visible,select:focus-visible{outline:2px solid Highlight}
+main{padding:1rem;overflow-wrap:anywhere}pre{white-space:pre-wrap}table{border-collapse:collapse}td,th{border:1px solid GrayText;padding:.3em .6em}
+img{display:block;max-width:100%;height:auto;margin:auto}img.full{max-width:none}iframe{display:block;border:0;width:100%;height:100vh}
+main:has(iframe){padding:0}p[role=status]{margin:.5rem 1rem}p:empty,[hidden]{display:none}
+</style>
+<nav aria-label="문서 보기" hidden><button id="prev" type="button">이전</button><span id="number"></span><button id="next" type="button">다음</button>
+<select id="sheets" aria-label="시트" hidden></select><button id="zoom" type="button" hidden>확대</button></nav>
+<p role="status"></p><main></main>
+<script>
+const name=document.title, body=document.querySelector('main'), statusText=document.querySelector('[role=status]');
+const nav=document.querySelector('nav'), prev=document.querySelector('#prev'), next=document.querySelector('#next');
+const number=document.querySelector('#number'), sheets=document.querySelector('#sheets'), zoom=document.querySelector('#zoom');
+let ticket=0;
+function text(tag,value){const node=document.createElement(tag);node.textContent=value;return node}
+function markdown(html){
+ const template=document.createElement('template');template.innerHTML=html;
+ const allowed=new Set('P H1 H2 H3 H4 H5 H6 EM STRONG CODE PRE UL OL LI BLOCKQUOTE TABLE THEAD TBODY TH TD TR HR BR'.split(' '));
+ function copy(node){
+  if(node.nodeType===3)return document.createTextNode(node.data);
+  const clean=allowed.has(node.nodeName)?document.createElement(node.nodeName):document.createDocumentFragment();
+  for(const child of node.childNodes)clean.append(copy(child));
+  return clean;
+ }
+ return copy(template.content);
+}
+function image(src){
+ const img=new Image();img.alt=name;img.src=src;body.append(img);zoom.hidden=false;
+ zoom.textContent='확대';zoom.onclick=()=>{zoom.textContent=img.classList.toggle('full')?'너비에 맞추기':'확대'};
+}
+function selectPage(n){location.hash='page='+n}
+async function load(){
+ const current=++ticket, page=Math.max(1,Number(new URLSearchParams(location.hash.slice(1)).get('page'))||1);
+ statusText.textContent='문서를 여는 중…';
+ try{
+  const response=await fetch('/data?page='+page);
+  if(!response.ok)throw Error(await response.text());
+  const raster=response.headers.get('content-type').startsWith('image/');
+  const data=raster?await response.blob():await response.json();
+  if(current!==ticket)return;
+  body.replaceChildren();statusText.textContent=data.clipped?'미리보기 한도까지 표시했습니다.':'';
+  if(raster){image(URL.createObjectURL(data))}
+  else if(data.kind==='page'){image('data:image/png;base64,'+data.image)}
+  else if(data.kind==='table'){
+   const table=document.createElement('table');
+   for(const row of data.rows){const tr=table.insertRow();for(const cell of row)tr.insertCell().textContent=cell}
+   body.append(table);
+  }else if(data.markdown!==undefined){
+   if(data.metadata){const details=document.createElement('details');details.append(text('summary','문서 속성'),text('pre',data.metadata));body.append(details)}
+   body.append(markdown(data.markdown));
+  }else body.append(text('pre',data.text));
+  const count=data.pages||data.sheets?.length||1;
+  nav.hidden=count===1&&zoom.hidden;prev.hidden=next.hidden=number.hidden=count<=1;
+  number.textContent=page+' / '+count;prev.disabled=page<=1;next.disabled=page>=count;
+  prev.onclick=()=>selectPage(page-1);next.onclick=()=>selectPage(page+1);
+  sheets.hidden=!data.sheets?.length;
+  if(!sheets.hidden){sheets.replaceChildren(...data.sheets.map((s,i)=>new Option(s,i+1)));sheets.value=page;sheets.onchange=()=>selectPage(sheets.value)}
+  window.scrollTo(0,0);
+ }catch(error){if(current===ticket){body.replaceChildren();statusText.textContent=error.message}}
+}
+if(/\.html?$/i.test(name)){
+ const frame=document.createElement('iframe');frame.title=name;frame.setAttribute('sandbox','allow-scripts');frame.src='/content/'+encodeURIComponent(name);body.append(frame);
+}else{window.addEventListener('hashchange',load);load()}
+</script>
+</html>

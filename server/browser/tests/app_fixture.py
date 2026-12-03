@@ -4,6 +4,8 @@ import os
 from pathlib import Path
 import tempfile
 import uuid
+import threading
+from browser_documents import document_server
 from http.server import ThreadingHTTPServer
 import browser_access
 from server import Handler
@@ -30,5 +32,12 @@ with tempfile.TemporaryDirectory() as folder:
         dispatch(db,'web',dict(action='chat',id=other,space=space,title='다른 대화'))
         dispatch(db,'web',dict(action='send',id=turn,chat=chat,prompt='test'))
         dispatch(db,'web',dict(action='claim',id=turn,chat=chat,runner=runner),True)
+    docdir = Path(folder)/"workspaces"/space
+    docdir.mkdir(parents=True, exist_ok=True)
+    (docdir/"문서.html").write_text('<!doctype html><meta charset=utf-8><link rel="stylesheet" href="theme.css"><h1>같은 화면</h1><script src="test.js"></script>')
+    (docdir/"theme.css").write_text("h1{color:rgb(11, 22, 33)}")
+    (docdir/"test.js").write_text("document.querySelector('h1').dataset.loaded='yes'")
+    documents=document_server(("127.0.0.1",8783),app.db_path)
+    threading.Thread(target=documents.serve_forever,daemon=True).start()
     print(json.dumps(dict(chat=chat,other=other,turn=turn,runner=runner,owner=owner,phone=phone,space=space)),flush=True)
     app.serve_forever()

@@ -132,7 +132,7 @@
     try{await run();}catch(e){if(stillHere())$('fileStatus').textContent=e.message;}
    },group]);
   }
-  if(!isFolder)action('미리보기',()=>activate(path,false));
+  if(!isFolder)action('버전 및 파일 정보',()=>open(path,null,true));
   if(path)action('상대 경로 복사',async()=>{await navigator.clipboard.writeText(relative);if(stillHere())$('fileStatus').textContent='경로를 복사했습니다.';});
   if(isFolder&&chat&&path)action('대화에 폴더 경로 넣기',()=>{if(chat===conversation)insertPath(relative+' ');});
   if(!isFolder){
@@ -260,10 +260,16 @@
   $('fileVersions').onchange=()=>display(versions.find(v=>v.id===$('fileVersions').value));
   const v=versions.find(v=>v.id===id)||versions[0];$('fileVersions').value=v.id;display(v);
  }
- async function open(path,reference){
+ function supportsFileTab(path){return /\.(txt|md|markdown|json|xml|ya?ml|toml|log|ini|py|java|kt|js|ts|jsx|tsx|css|rs|go|sh|c|cpp|h|sql|properties|diff|patch|pdf|docx|xlsx|pptx|hwpx?|csv|tsv|png|jpe?g|jfif|webp|gif|avif|bmp|html?)$/i.test(path);}
+ async function open(path,reference,detail=false){
+  const chat=conversation;
   show();reset();$('fileList').hidden=true;$('treeTools').hidden=true;$('toggleFiles').focus();const ticket=serial;$('fileStatus').textContent='버전을 확인하는 중…';
   try{
    const result=await api('file_versions',{space:workspace,path,id:reference?.id});
+   if(ticket!==serial||chat!==conversation)return;
+   const version=result.versions.find(v=>v.id===reference?.id)||result.versions[0];
+   if(!detail && supportsFileTab(path) &&
+      await window.openBrowserFile?.(chat,version.id))return;
    if(ticket===serial)versionMenu(result.versions,reference?.id);
   }catch(e){if(ticket===serial){await list();if(ticket+1===serial)$('fileStatus').textContent=e.message;}}
  }
@@ -288,6 +294,8 @@
  function display(v){
   $('treeTools').hidden=true;$('detailTools').hidden=false;
   if(!selected)$('backFiles').focus();
+  $('openFileTab').hidden=!conversation || $('toggleBrowser').hidden || !supportsFileTab(v.path);
+  $('openFileTab').onclick=()=>window.openBrowserFile?.(conversation,v.id);
   selected=v;sizePanel();page=1;source=false;$('fileList').hidden=true;$('fileDetail').hidden=false;
   $('fileName').textContent=v.path;$('downloadFile').href=url('file');$('downloadFile').download=v.path.split('/').pop();
   load();

@@ -14,6 +14,7 @@ import library
 from store import Error, digest, ident, require, transaction
 
 TOKEN = Path('/run/browser-control/token')
+FRAME_INTERVAL = 1 / 60
 OPS = {'inputs','tabs','copySelection','open','frame','release','watch','park','resume','resize','down','pointerMove','up','take','back','forward','reload','select','new','closeTab','navigate','click','drag','move','key','text','scroll','download','region'}
 FIELDS = {'events','lease','tab','target','url','mode','x','y','toX','toY','dy','text','key','clip','width','height','frameId','after'}
 
@@ -108,21 +109,24 @@ def stream_frames(handler, data):
     handler.end_headers()
     handler.close_connection = True
     end = time.monotonic() + 45
+    next_frame_at = 0.0
     # Reopening acknowledges consumption and bounds stale frames on slower connections.
     frames = sent = 0
     try:
         while True:
-            started = time.monotonic()
             payload = b'data:'+json.dumps(frame, separators=(',', ':')).encode()+b'\n\n'
+            if frame.get('image'):
+                # Capture and encoding count toward the interval. Idle watches wait for Chrome.
+                delay = next_frame_at - time.monotonic()
+                if delay > 0:
+                    time.sleep(delay)
+                next_frame_at = time.monotonic() + FRAME_INTERVAL
             handler.wfile.write(payload)
             sent += len(payload)
             frames += int(bool(frame.get('image')))
             handler.wfile.flush()
-            if started >= end or frames >= 10 or sent >= 384 * 1024:
+            if time.monotonic() >= end or frames >= 10 or sent >= 384 * 1024:
                 return
-            if frame.get('image'):
-                # Bound animated pages. No extra wait after an input-only/idle notification.
-                time.sleep(max(0, 1/30 - (time.monotonic()-started)))
             data = dict(data, after=frame['after'], frameId=frame['frameId'])
             try:
                 frame = handle(handler, data, False)

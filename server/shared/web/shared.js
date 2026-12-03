@@ -10,7 +10,27 @@ function layoutFor(id){
  return layoutRules.get(id);
 }
 const query=new URLSearchParams(location.search);
-const nativeSettings=query.get('client')==='android33';
+const phoneApp=query.get('client')==='android84';
+const quickComposer=phoneApp&&query.get('entryMode')==='compose';
+document.documentElement.classList.toggle('quickComposer',quickComposer);
+const nativeSettings=phoneApp||query.get('client')==='android33';
+const phoneSelections=new Map(),phoneCalls=new Map();
+let phonePort;
+window.addEventListener('message',event=>{
+ if(!phoneApp||event.data!=='android-agent-settings'||!event.ports[0]||event.source!==null&&event.source!==window)return;
+ phonePort?.close();phonePort=event.ports[0];
+ phonePort.onmessage=({data})=>{
+  const reply=JSON.parse(data),call=phoneCalls.get(reply.id);
+  if(call){phoneCalls.delete(reply.id);clearTimeout(call.timer);if(reply.error)call.reject(Error(reply.error));else call.resolve(reply.result);}
+ };
+});
+function phoneSetting(action,fields={}){
+ if(!phonePort)return Promise.reject(Error('휴대폰 설정을 준비하고 있습니다. 다시 시도하세요.'));
+ return new Promise((resolve,reject)=>{
+  const id=crypto.randomUUID(),timer=setTimeout(()=>{phoneCalls.delete(id);reject(Error('휴대폰 응답을 기다리는 시간이 초과되었습니다.'));},action==='pick_folder'?600000:60000);
+  phoneCalls.set(id,{resolve,reject,timer});phonePort.postMessage(JSON.stringify({id,action,fields}));
+ });
+}
 const nativeUrl=(page,id)=>'native-settings?'+new URLSearchParams({page,space:id});
 if(query.has('login')){
  el('loginMessage').textContent=query.get('login')==='unavailable'?'GitHub에 연결할 수 없습니다. 잠시 후 다시 시도해 주세요.':'이 서비스의 소유자 계정으로 다시 로그인해 주세요.';
@@ -28,6 +48,11 @@ const connectionMessage='서버에 연결할 수 없어요. 잠시 후 다시 �
 let signedOut=false,refreshTimer,failures=0,refreshQueued=false;
 function showLogin(){
  window.browserPanelSync?.('', '');
+ if(phoneApp){
+  el('login').querySelector('h1').textContent='휴대폰 연결';
+  const link=el('login').querySelector('a');link.href='reconnect-device';link.textContent='휴대폰 다시 연결';
+  el('loginMessage').textContent='웹 설정에서 6자리 연결 코드를 발급해 주세요.';
+ }
  signedOut=true;role='';clearTimeout(refreshTimer);
  for(const dialog of document.querySelectorAll('dialog[open]'))dialog.close();
  el('app').hidden=true;el('settings').hidden=true;el('login').hidden=false;el('status').textContent='';
@@ -45,6 +70,7 @@ async function readJson(response){
  try{return await response.json();}catch{throw Error(connectionMessage);}
 }
 async function api(action,fields={}){
+ if(phoneApp&&role==='phone'&&(action.startsWith('credential_')||action==='remove_space'))return phoneSetting(action,fields);
  return readJson(await request(action.startsWith('credential_')?'credentials':'api',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,...fields})}));
 }
 const expandedSpaces=new Set();
@@ -97,7 +123,7 @@ function navigationMenu(e){
  if(!button||e.type==='keydown'&&e.key!=='ContextMenu'&&!(e.shiftKey&&e.key==='F10'))return;
  e.preventDefault();
  const box=button.getBoundingClientRect(),isSpace=Boolean(button.dataset.space);
- if(isSpace&&role!=='web')return;
+ if(isSpace&&role!=='web'&&!phoneApp)return;
  const actions=isSpace?[['작업 공간 삭제',()=>deleteSpace(button.dataset.space,button.title)]]
                     :[['대화 삭제',()=>deleteChat(button.dataset.id,button.title,el('status'))]];
  openMenu(button,button.title+' 작업',e.clientX||box.left,e.clientY||box.bottom,actions);
@@ -113,7 +139,7 @@ function renderNavigation(spaces,chats){
  for(const item of spaces){
   const entry=el('spaceRow').content.firstElementChild.cloneNode(true);
   const button=entry.querySelector('button'),current=item.id===space;
-  button.dataset.space=item.id;if(role==='web')button.setAttribute('aria-haspopup','menu');
+  button.dataset.space=item.id;if(role==='web'||phoneApp)button.setAttribute('aria-haspopup','menu');
   button.title=item.title;
   button.querySelector('span').textContent=item.title;
   button.setAttribute('aria-current',String(current));
@@ -159,6 +185,11 @@ function renderNavigation(spaces,chats){
 el('settings').onclick=()=>{
  el('preferences').showModal();
  if(role==='web')refreshAccount();
+ if(role==='phone'&&phoneApp){
+  el('accountState').textContent='확인 중';
+  phoneSetting('phone_account').then(r=>{el('accountState').textContent=r.connected?'연결됨':'미연결';el('accountState').classList.toggle('connected',r.connected);}).catch(()=>{el('accountState').textContent='확인 실패';});
+  const owner=space;if(owner)phoneSetting('phone_model_selection',{space:owner}).then(r=>{phoneSelections.set(owner,r.selection);if(catalog)showCatalog(catalog);}).catch(()=>{});
+ }
 };
 for(const btn of document.querySelectorAll('dialog .close'))btn.onclick=()=>btn.closest('dialog').close();
 const transcript=el('messages'),jumpLatest=el('jumpLatest');
@@ -184,7 +215,7 @@ function choose(id){
  if(chat===id)return;
  if(chat)sessionStorage.setItem(keyFor(chat,'scroll'),String(el('messages').scrollTop));
  chat=id;
- if(role==='web'&&id){
+ if((role==='web'||phoneApp)&&id){
   localStorage.setItem(keyFor('selected','chat'),id);
   query.set('chat',id);query.set('space',space);
   const url=new URL(location.href);url.searchParams.set('chat',id);url.searchParams.set('space',space);
@@ -345,6 +376,8 @@ function draw(changed){
  if(noticeId&&rows.size&&!rows.has(noticeId)){
   el('status').textContent='이 알림의 요청을 찾을 수 없습니다.';
  }
+ el('deviceReview').hidden=!(phoneApp&&pending?.host==='phone'&&pending.state==='approval');
+ el('deviceReview').href='device-review?'+new URLSearchParams({chat});
  const staleNotice=noticeId&&noticeId!==pending?.id;
  if(staleNotice&&rows.has(noticeId))el('status').textContent='이 알림의 요청은 이미 처리되었습니다.';
  const review=el('intentReview');
@@ -377,7 +410,7 @@ function draw(changed){
  }
 }
 function showCatalog(list){
- const wanted=focusChat||sessionStorage.getItem(keyFor('selected','chat'))||(role==='web'&&localStorage.getItem(keyFor('selected','chat')));
+ const wanted=focusChat||sessionStorage.getItem(keyFor('selected','chat'))||((role==='web'||phoneApp)&&localStorage.getItem(keyFor('selected','chat')));
  const initial=list.chats.find(x=>x.id===wanted);
  if(initial&&(focusChat||!space))space=initial.space;
  if(!space)space=sessionStorage.getItem(keyFor('selected','space'))||'';
@@ -407,13 +440,17 @@ function showCatalog(list){
  el('workspaceName').textContent=currentSpace?.title||'';
  el('workspaceModel').hidden=!space;
  el('scopeName').textContent='이 작업 공간 · '+(currentSpace?.title||'');
- const modelName=modelChoices.find(m=>m.id===currentSpace?.model)?.name||currentSpace?.model?.replace(/^gpt-/,'GPT-').replace(/-(astra|sol|terra)$/i,(_,family)=>'-'+family[0].toUpperCase()+family.slice(1))||'기본 모델';
- el('selectedModel').textContent=role==='web'?modelName+' · '+(currentSpace?.effort||'기본 강도'):'휴대폰 모델 설정';
+ const selected=phoneApp?phoneSelections.get(space):currentSpace;
+ const modelName=modelChoices.find(m=>m.id===selected?.model)?.name||selected?.model?.replace(/^gpt-/,'GPT-').replace(/-(astra|sol|terra)$/i,(_,family)=>'-'+family[0].toUpperCase()+family.slice(1))||'기본 모델';
+ el('selectedModel').textContent=role==='web'||phoneApp&&selected?modelName+' · '+(selected?.effort||'기본 강도'):'휴대폰 모델 설정';
  el('title').textContent=chats.find(c=>c.id===chat)?.title||'대화';
  el('settings').hidden=false;
- el('phoneActions').hidden=role!=='phone'||(!nativeSettings&&query.get('client')!=='android31');
- el('nativeTools').hidden=!space||role!=='phone'||!nativeSettings;
- for(const link of el('nativeTools').querySelectorAll('a'))link.href=nativeUrl(link.dataset.nativePage,space);
+ el('phoneActions').hidden=phoneApp||role!=='phone'||(!nativeSettings&&query.get('client')!=='android31');
+ el('nativeTools').hidden=!phoneApp&&!space||role!=='phone'||!nativeSettings;
+ for(const link of el('nativeTools').querySelectorAll('a')){
+  const page=link.dataset.nativePage;link.href=nativeUrl(page,space);
+  link.hidden=page==='permissions'&&!space || (phoneApp?['settings','about','background'].includes(page):!['permissions','apps','settings'].includes(page));
+ }
  el('addChat').disabled=!space||creatingChat;
  focusChat=null;
  window.filePanelSync?.(space,chat);window.browserPanelSync?.(role,chat);
@@ -426,11 +463,13 @@ function showCatalog(list){
 async function refresh(){
  if(busy){refreshQueued=true;return;}busy=true;refreshQueued=false;
  try{
-  const list=await api(role?'list':'bootstrap');if(!list.role){showLogin();return;}signedOut=false;role=list.role;el('credentialSetup').hidden=role!=='web';el('modelSetup').hidden=role!=='web';el('phoneSetup').hidden=role!=='web';el('login').hidden=true;el('app').hidden=false;
+  const list=await api(role?'list':'bootstrap');if(!list.role||phoneApp&&list.role!=='phone'){showLogin();return;}signedOut=false;role=list.role;for(const id of ['credentialSetup','modelSetup','phoneSetup'])el(id).hidden=role!=='web'&&!phoneApp;
+  el('deviceAbout').hidden=el('deviceSettings').hidden=el('phoneAccount').hidden=el('unpairDevice').hidden=!phoneApp;
+  el('issuePhone').hidden=phoneApp;el('login').hidden=true;el('app').hidden=false;
   el('logout').hidden=role!=='web';
   el('pairState').classList.toggle('connected',list.phoneConnected);
   el('pairState').textContent=list.phoneConnected?'연결됨':'미연결';
-  el('disconnectPhone').hidden=!list.phoneConnected;
+  el('disconnectPhone').hidden=phoneApp||!list.phoneConnected;
   el('issuePhone').textContent=list.phoneConnected?'다른 휴대폰 연결':'휴대폰 연결';
   catalog=list;showCatalog(list);
   const current=chat;
@@ -470,23 +509,23 @@ async function chooseModel(){
  el('phoneModelLink').hidden=true;
  el('modelWorkspace').textContent='이 작업 공간 · '+el('workspaceName').textContent;
  dialog.showModal();
- if(role==='phone'){
+ if(role==='phone'&&!phoneApp){
   el('catalogStatus').textContent=nativeSettings?'휴대폰 계정의 모델과 추론 강도를 선택합니다.':'Android 앱에서 해당 작업 공간을 열고 대화 메뉴의 모델 설정을 선택하세요.';
   el('phoneModelLink').href=nativeSettings?nativeUrl('model',modelSpace):'workspaces';
   el('phoneModelLink').textContent=nativeSettings?'이 작업 공간의 모델 선택':'앱 작업 공간 목록 열기';
   el('phoneModelLink').hidden=el('phoneActions').hidden;
   return;
  }
- el('catalogStatus').textContent='Ubuntu에서 모델 목록을 읽는 중…';
+ el('catalogStatus').textContent='모델 목록을 읽는 중…';
  try{
-  const result=await api('web_models',{space:modelSpace});
+  const result=phoneApp?await phoneSetting('phone_models',{space:modelSpace}):await api('web_models',{space:modelSpace});
   if(ticket!==modelRequest||!dialog.open)return;
   modelChoices=result.models;
   el('modelId').replaceChildren(new Option('기본 모델',''),...modelChoices.map(m=>new Option(m.name+(m.default?' · 기본':''),m.id)));
   const available=!result.selection.model||modelChoices.some(m=>m.id===result.selection.model);
   el('modelId').value=available?result.selection.model:'';
   effortOptions(result.selection.effort);
-  el('catalogStatus').textContent=available?'이 작업 공간의 다음 웹 메시지부터 적용됩니다.':'이전 모델을 사용할 수 없습니다. 다시 선택해 주세요.';
+  el('catalogStatus').textContent=available?'이 작업 공간에서 이 기기로 보낼 다음 메시지부터 적용됩니다.':'이전 모델을 사용할 수 없습니다. 다시 선택해 주세요.';
   el('modelForm').hidden=false;el('saveModel').disabled=false;el('modelId').focus();
  }catch(e){if(ticket===modelRequest)el('catalogStatus').textContent=e.message;}
 }
@@ -498,7 +537,9 @@ el('modelForm').onsubmit=async e=>{
  e.preventDefault();const ticket=modelRequest;
  el('saveModel').disabled=true;
  try{
-  await api('save_web_model',{space:modelSpace,model:el('modelId').value,effort:el('modelEffort').value});
+  const fields={space:modelSpace,model:el('modelId').value,effort:el('modelEffort').value};
+  if(phoneApp){const result=await phoneSetting('save_phone_model',fields);phoneSelections.set(fields.space,result.selection);}
+  else await api('save_web_model',fields);
   if(ticket===modelRequest){el('modelDialog').close();await refresh();}
  }catch(error){if(ticket===modelRequest){el('catalogStatus').textContent=error.message;el('saveModel').disabled=false;}}
 };
@@ -652,8 +693,18 @@ function attachFiles(files,owner=chat,workspace=space){
  });
  uploading.set(owner,jobs);updateSend();
 }
+async function pickPhoneFolder(){
+ const picked=await phoneSetting('pick_folder');
+ if(!picked.path)return null;
+ const response=await request(picked.path);
+ return new File([await response.blob()],picked.name,{type:'application/zip'});
+}
 el('addFolder').onclick=async()=>{
  const owner=chat,workspace=space;
+ if(phoneApp){
+  try{const file=await pickPhoneFolder();if(file)attachFiles([file],owner,workspace);}catch(e){el('status').textContent=e.message;}
+  return;
+ }
  if(!window.showDirectoryPicker){el('folderPicker').click();return;}
  try{
   const handle=await window.showDirectoryPicker();
@@ -756,7 +807,7 @@ on('composer','submit',async()=>{
  sessionStorage.setItem(keyFor(current,'attachments'),JSON.stringify(attachments(current).filter(f=>!sent.has(f.id))));
  if(current===chat)drawAttachments();
  if(current===chat&&el('prompt').value.trim()===typed){el('prompt').value='';commandHints();sessionStorage.removeItem(keyFor(current,'draft'));}
- updateSend();
+ updateSend();if(quickComposer)phonePort?.postMessage(JSON.stringify({id:crypto.randomUUID(),action:'widget_done',fields:{}}));
 });
 on('acknowledge','click',async()=>{if(confirm('실행 기기의 기록을 확인했나요? 결과는 미상으로 남고 다음 메시지를 보낼 수 있습니다.'))await api('acknowledge',{chat,id:pending.id});});
 on('cancelTurn','click',()=>api('cancel',{chat,id:pending.id}));
@@ -795,3 +846,33 @@ async function deleteChat(id,title,feedback){
 }
 refresh();
 document.addEventListener('visibilitychange',()=>{clearTimeout(refreshTimer);if(!document.hidden)refresh();});
+
+window.backFromSharedUI=()=>{
+ if(!actionMenu.hidden){dismissMenu();return true;}
+ const dialog=[...document.querySelectorAll('dialog[open]')].at(-1);
+ if(dialog){
+  const menu=dialog.querySelector('.credentialMenu[open]');if(menu)menu.open=false;else dialog.close();
+  return true;
+ }
+ if(window.backFromSharedFiles?.())return true;
+ if(el('app').classList.contains('navOpen')){el('navClose').click();return true;}
+ return false;
+};
+
+async function showDeviceInfo(){
+ if(!phoneApp||!el('preferences').open||(!el('deviceAbout').open&&!el('deviceSettings').open))return;
+ try{
+  const device=await phoneSetting('device_info');
+  el('deviceVersion').textContent='Android Agent '+device.version+' · Android API '+device.sdk+' · Codex '+device.runtime;
+  el('deviceStatus').textContent=(device.running?'에이전트 실행 중':'에이전트 꺼짐')+' · 알림 '+(device.notifications?'허용':'꺼짐')+' · 배터리 '+(device.battery?'제한 없음':'최적화 중');
+  el('deviceService').textContent=device.running?'에이전트 종료':'에이전트 시작';
+ }catch(error){el('deviceVersion').textContent=el('deviceStatus').textContent=error.message;}
+}
+for(const id of ['deviceAbout','deviceSettings'])el(id).ontoggle=showDeviceInfo;
+window.addEventListener('focus',showDeviceInfo);
+
+const widgetSelect=phoneApp&&query.get('entryMode')==='widgetSelect';
+el('chooseWidgetChat').hidden=!widgetSelect;
+el('chooseWidgetChat').onclick=()=>{if(chat)phonePort?.postMessage(JSON.stringify({id:crypto.randomUUID(),action:'choose_widget_chat',fields:{chat}}));};
+el('floatingActions').hidden=!(phoneApp&&query.get('entryMode')==='floating');
+for(const [id,action] of [['foldPanel','collapse'],['disableFloat','disable']])el(id).onclick=()=>phonePort?.postMessage(JSON.stringify({id:crypto.randomUUID(),action,fields:{}}));

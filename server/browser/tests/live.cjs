@@ -43,6 +43,7 @@ async function main(){
   const request=(context,data,headers={})=>context.request.post(base+'browser',{headers:{Origin:origin,...headers},data});
   const client=require('node:crypto').randomUUID();
   if(process.env.PANEL_HEADED)await require('./tab-return.cjs')(chromium.executablePath(),base,k);
+  await require('./phone-ui.cjs')(clientBrowser,base,k);
   const open={op:'open',chat:k.chat,client};
   assert.equal((await request(owner,open)).status(),401);
   assert.equal((await request(owner,open,{Authorization:'Bearer '+k.phone})).status(),403);

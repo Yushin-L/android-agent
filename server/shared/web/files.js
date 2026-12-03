@@ -444,6 +444,16 @@
  },15000);
  function pickUpload(owner,path,folder){
   function chooseFiles(){uploadDirectory={owner,path};$(folder?'uploadFolder':'uploadFile').click();}
+  if(folder&&phoneApp){
+   pickPhoneFolder().then(async archive=>{
+    if(!archive)return;
+    const files=fflate.unzipSync(new Uint8Array(await archive.arrayBuffer()));
+    const entries=Object.entries(files).map(([path,bytes])=>path.endsWith('/')?{path:path.slice(0,-1),folder:true}:
+     fileEntry(new File([bytes],path.split('/').pop()),path));
+    await uploadTree(owner,path,[entries]);
+   }).catch(error=>{$('fileStatus').textContent=error.message;});
+   return;
+  }
   if(folder&&window.showDirectoryPicker){
    window.showDirectoryPicker().then(handle=>uploadTree(owner,path,[pickedFolder(handle)]))
     .catch(error=>{if(error.name==='SecurityError')chooseFiles();else if(error.name!=='AbortError')$('fileStatus').textContent=error.message;});

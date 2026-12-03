@@ -25,8 +25,9 @@
   $('app').classList.toggle('filesOpen',open);
   toggle.setAttribute('aria-expanded',String(open));toggle.setAttribute('aria-label',label);toggle.title=label;
   divider.hidden=!open||small.matches;sizePanel();
-  document.querySelector('.thread').inert=(open&&small.matches)||$('app').classList.contains('navOpen');
-  $('navigation').inert=open&&small.matches;
+  const covered=(open||!$('browserPanel').hidden)&&small.matches;
+  document.querySelector('.thread').inert=covered||$('app').classList.contains('navOpen');
+  $('navigation').inert=covered;
  }
  small.addEventListener('change',controls);window.addEventListener('resize',()=>sizePanel());
  divider.onpointerdown=e=>{
@@ -58,7 +59,7 @@
  function close(){
   reset();$('filePanel').hidden=true;controls();$('toggleFiles').focus();
  }
- function show(){ window.closeSharedBrowser?.();$('filePanel').hidden=false;controls(); }
+ function show(){$('filePanel').hidden=false;controls(); }
  window.filePanelSync=(id,chatId)=>{
   $('toggleFiles').disabled=!id;
   $('attachFile').disabled=!chatId;
@@ -263,14 +264,14 @@
  function supportsFileTab(path){return /\.(txt|md|markdown|json|xml|ya?ml|toml|log|ini|py|java|kt|js|ts|jsx|tsx|css|rs|go|sh|c|cpp|h|sql|properties|diff|patch|pdf|docx|xlsx|pptx|hwpx?|csv|tsv|png|jpe?g|jfif|webp|gif|avif|bmp|html?)$/i.test(path);}
  async function open(path,reference,detail=false){
   const chat=conversation;
-  show();reset();$('fileList').hidden=true;$('treeTools').hidden=true;$('toggleFiles').focus();const ticket=serial;$('fileStatus').textContent='버전을 확인하는 중…';
+  show();const ticket=++serial;$('fileStatus').textContent='버전을 확인하는 중…';
   try{
    const result=await api('file_versions',{space:workspace,path,id:reference?.id});
    if(ticket!==serial||chat!==conversation)return;
    const version=result.versions.find(v=>v.id===reference?.id)||result.versions[0];
    if(!detail && supportsFileTab(path) &&
-      await window.openBrowserFile?.(chat,version.id))return;
-   if(ticket===serial)versionMenu(result.versions,reference?.id);
+      await window.openBrowserFile?.(chat,version.id)){if(ticket===serial)$('fileStatus').textContent='';return;}
+   if(ticket===serial){reset();versionMenu(result.versions,reference?.id);}
   }catch(e){if(ticket===serial){await list();if(ticket+1===serial)$('fileStatus').textContent=e.message;}}
  }
  window.showWorkspaceEntry=async(owner,path)=>{
@@ -355,6 +356,11 @@
   $('fileStatus').textContent='미리보기를 여는 중…';
   try{
    let result;
+   if(!supportsFileTab(selected.path) || /\.html?$/i.test(selected.path)){
+    const message=textNode('div','이 형식은 다운로드해서 열 수 있습니다.');
+    message.className='unsupportedFile';const link=$('downloadFile').cloneNode(true);link.removeAttribute('id');message.append(link);
+    $('filePreview').append(message);$('fileStatus').textContent='';return;
+   }
    const match=selected.path.match(/\.(png|jpe?g|jfif|webp|gif|avif|bmp)$/i);
    if(match){
     const bytes=await (await fetchFile('file')).arrayBuffer();if(ticket!==serial)return;

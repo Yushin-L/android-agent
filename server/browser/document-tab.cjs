@@ -28,7 +28,7 @@ async function installDocument(page, tab, read) {
       if (pathname === '/' && req.isNavigationRequest() && req.frame() === page.mainFrame()) {
         return await route.fulfill({contentType:'text/html; charset=utf-8', headers:{...headers,
           'Content-Security-Policy':"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' blob: data:; connect-src 'self'; frame-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"},
-          body:shell.replaceAll('@@NAME@@', () => escape(name))});
+          body:shell.replace('@@EMPTY@@',String(tab.document.size===0)).replaceAll('@@NAME@@', () => escape(name))});
       }
       const main = req.frame() === page.mainFrame();
       const html = /\.html?$/i.test(name);
@@ -37,6 +37,9 @@ async function installDocument(page, tab, read) {
         extra.page = url.searchParams.get('page') || '1';
       } else if (pathname === filePath && html && !main && req.isNavigationRequest() && req.frame().parentFrame() === page.mainFrame()) {
         // Uploaded HTML runs in an opaque sandbox. It cannot call the reader for other documents.
+      } else if (/\.(md|markdown)$/i.test(name) && main && req.resourceType()==='image' &&
+                 new URL(page.url()).origin===origin && pathname==='/images') {
+        extra.asset=url.searchParams.get('path')||'';
       } else if (html && !main && !req.isNavigationRequest() && pathname.startsWith('/content/') &&
                  new URL(req.frame().url()).origin === origin) {
         extra.asset = decodeURIComponent(pathname.slice('/content/'.length));

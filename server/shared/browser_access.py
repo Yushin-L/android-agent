@@ -68,11 +68,19 @@ def handle(handler,data,internal):
         payload = {k:v for k,v in data.items() if k in FIELDS}
         if op == 'openFile':
             version = library.revision(db, {'space':space, 'id':data.get('id')})
-            payload['document'] = {'id':version['id'], 'name':Path(version['path']).name}
+            payload['document'] = {'id':version['id'], 'name':Path(version['path']).name, 'path':version['path'], 'size':version['size']}
     result=remote(dict(payload, op=op, chat=chat, **authority))
     # Recheck session, deletion and cancellation before returning pixels or saving a file.
     with (transaction(path) if op=="download" else read_access(path)) as db:
         authorize(db,handler,data,internal)
+        # Older persisted tabs have only a version ID and basename.
+        legacy = [t for t in result.get('tabs', ()) if t.get('legacyFile')]
+        if legacy:
+            ids = [t['legacyFile'] for t in legacy]
+            marks = ','.join('?' for _ in ids)
+            paths = dict(db.execute(f'SELECT id,path FROM file_versions WHERE space=? AND id IN ({marks})', [space,*ids]))
+            for tab in legacy:
+                tab['filePath'] = paths.get(tab.pop('legacyFile'), tab.get('title'))
         if op=='download':
             blob=base64.b64decode(result.pop('bytes'),validate=True)
             name=result.pop('filename')

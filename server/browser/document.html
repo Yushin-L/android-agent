@@ -7,7 +7,13 @@
 nav{position:sticky;top:0;display:flex;align-items:center;gap:.5rem;padding:.4rem .75rem;background:Canvas;border-bottom:1px solid GrayText}
 button,select{font:inherit;min-height:44px}button:focus-visible,select:focus-visible{outline:2px solid Highlight}
 main{padding:1rem;overflow-wrap:anywhere}pre{white-space:pre-wrap}table{border-collapse:collapse}td,th{border:1px solid GrayText;padding:.3em .6em}
-img{display:block;max-width:100%;height:auto;margin:auto}img.full{max-width:none}iframe{display:block;border:0;width:100%;height:100vh}
+img{display:block;max-width:100%;height:auto;margin:auto}.raster{width:100%;box-sizing:border-box;outline:1px solid GrayText;background:repeating-conic-gradient(#bbb 0 25%,#ddd 0 50%) 0/16px 16px}
+img.full{width:auto;max-width:none}figcaption{text-align:center;margin:.4rem;color:GrayText}figure{margin:0}
+.source{margin:0;padding:0;counter-reset:row;font:14px/1.55 ui-monospace,monospace;overflow:auto;white-space:pre}
+.line{display:block;counter-increment:row;min-height:1.55em}
+.line::before{content:counter(row);display:inline-block;width:4ch;text-align:right;margin-right:1em;color:GrayText;user-select:none}
+.keyword,.hunk{color:light-dark(#60399c,#ccabff)}.literal,.added{color:light-dark(#176538,#8adaad)}.comment{color:GrayText}.removed{color:light-dark(#9d2f32,#ffaaaa)}
+iframe{display:block;border:0;width:100%;height:100vh}
 main:has(iframe){padding:0}p[role=status]{margin:.5rem 1rem}p:empty,[hidden]{display:none}
 </style>
 <nav aria-label="문서 보기" hidden><button id="prev" type="button">이전</button><span id="number"></span><button id="next" type="button">다음</button>
@@ -17,22 +23,60 @@ main:has(iframe){padding:0}p[role=status]{margin:.5rem 1rem}p:empty,[hidden]{dis
 const name=document.title, body=document.querySelector('main'), statusText=document.querySelector('[role=status]');
 const nav=document.querySelector('nav'), prev=document.querySelector('#prev'), next=document.querySelector('#next');
 const number=document.querySelector('#number'), sheets=document.querySelector('#sheets'), zoom=document.querySelector('#zoom');
-let ticket=0;
+let ticket=0,imageURL;
 function text(tag,value){const node=document.createElement(tag);node.textContent=value;return node}
 function markdown(html){
  const template=document.createElement('template');template.innerHTML=html;
  const allowed=new Set('P H1 H2 H3 H4 H5 H6 EM STRONG CODE PRE UL OL LI BLOCKQUOTE TABLE THEAD TBODY TH TD TR HR BR'.split(' '));
  function copy(node){
   if(node.nodeType===3)return document.createTextNode(node.data);
+  if(node.nodeName==='IMG'){
+   const raw=node.getAttribute('src')||'',alt=node.getAttribute('alt')||'이미지';
+   let parts;
+   try{parts=raw.split('/').filter(p=>p!=='.').map(decodeURIComponent);}catch{return text('span',alt)}
+   if(!parts.length||parts.some(p=>!p||(p.startsWith('.')&&p!=='..')||/[\\/:?#\x00-\x1f]/.test(p))||
+      !/\.(png|jpe?g|jfif|webp|gif|avif|bmp)$/i.test(parts.at(-1)))return text('span',alt);
+   const img=new Image();img.alt=alt;img.src='/images?'+new URLSearchParams({path:parts.join('/')});return img;
+  }
   const clean=allowed.has(node.nodeName)?document.createElement(node.nodeName):document.createDocumentFragment();
   for(const child of node.childNodes)clean.append(copy(child));
   return clean;
  }
  return copy(template.content);
 }
-function image(src){
- const img=new Image();img.alt=name;img.src=src;body.append(img);zoom.hidden=false;
- zoom.textContent='확대';zoom.onclick=()=>{zoom.textContent=img.classList.toggle('full')?'너비에 맞추기':'확대'};
+function image(src,raster){
+ const img=new Image(),figure=document.createElement('figure'),caption=document.createElement('figcaption');
+ img.alt=name;
+ if(raster){img.className='raster';figure.append(img,caption)}else figure.append(img);
+ img.onload=()=>{if(raster)caption.textContent=img.naturalWidth+' × '+img.naturalHeight+' px'};
+ img.onerror=()=>{figure.replaceChildren(text('p','이미지를 읽을 수 없습니다. 파일 형식을 확인해 주세요.'));zoom.hidden=true};
+ zoom.hidden=false;zoom.textContent=raster?'원본 크기':'확대';
+ zoom.onclick=()=>{zoom.textContent=img.classList.toggle('full')?'너비에 맞추기':raster?'원본 크기':'확대'};
+ img.src=src;body.append(figure);
+}
+function sourceCode(value){
+ const pre=document.createElement('pre');pre.className='source';
+ const diff=/\.(diff|patch)$/i.test(name),hash=/\.(py|sh)$/i.test(name),sql=/\.sql$/i.test(name);
+ const lex=/(?:\/\/|#|--).*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\b(?:class|struct|interface|enum|import|from|export|package|public|private|function|def|fn|func|if|else|elif|for|while|return|let|var|const|val|new|async|await|int|void|char|true|false|null|None|select|insert|update|from|where|create|table|as|join|into|echo)\b|\b\d+(?:\.\d+)?\b/gi;
+ let nodes=0;
+ const lines=value.split('\n'),limit=12000;
+ for(const line of lines.slice(0,limit)){
+  const row=text('span','');row.className='line';pre.append(row);
+  if(diff){row.classList.add(line.startsWith('+')?'added':line.startsWith('-')?'removed':line.startsWith('@@')?'hunk':'context');row.textContent=line;continue}
+  if(nodes>24000||line.length>16000){row.textContent=line;continue}
+  let last=0;
+  for(const m of line.matchAll(lex)){
+   const token=m[0],prefix=token.slice(0,2);
+   const comment=token.startsWith('#')?hash:prefix==='--'?sql:prefix==='//';
+   if(!comment && (token.startsWith('#')||prefix==='--'))continue;
+   row.append(line.slice(last,m.index));const span=text('span',token);
+   span.className=comment?'comment':/^[0-9"']/.test(token)?'literal':'keyword';
+   row.append(span);last=m.index+token.length;nodes++;
+  }
+  row.append(line.slice(last));
+ }
+ if(lines.length>limit)pre.append(lines.slice(limit).join('\n'));
+ return pre;
 }
 function selectPage(n){location.hash='page='+n}
 async function load(){
@@ -44,8 +88,10 @@ async function load(){
   const raster=response.headers.get('content-type').startsWith('image/');
   const data=raster?await response.blob():await response.json();
   if(current!==ticket)return;
+  if(imageURL){URL.revokeObjectURL(imageURL);imageURL=null}
   body.replaceChildren();statusText.textContent=data.clipped?'미리보기 한도까지 표시했습니다.':'';
-  if(raster){image(URL.createObjectURL(data))}
+  if(data.kind==='empty' || data.kind==='text' && !data.text){nav.hidden=true;statusText.textContent='내용이 없는 파일입니다.';return}
+  if(raster){imageURL=URL.createObjectURL(data);image(imageURL,true)}
   else if(data.kind==='page'){image('data:image/png;base64,'+data.image)}
   else if(data.kind==='table'){
    const table=document.createElement('table');
@@ -54,9 +100,10 @@ async function load(){
   }else if(data.markdown!==undefined){
    if(data.metadata){const details=document.createElement('details');details.append(text('summary','문서 속성'),text('pre',data.metadata));body.append(details)}
    body.append(markdown(data.markdown));
-  }else body.append(text('pre',data.text));
+  }else if(/\.(py|java|kt|js|ts|jsx|tsx|css|rs|go|sh|c|cpp|h|sql|diff|patch)$/i.test(name))body.append(sourceCode(data.text));
+  else body.append(text('pre',data.text));
   const count=data.pages||data.sheets?.length||1;
-  nav.hidden=count===1&&zoom.hidden;prev.hidden=next.hidden=number.hidden=count<=1;
+  nav.hidden=count===1&&zoom.hidden&&!data.sheets?.length;prev.hidden=next.hidden=number.hidden=count<=1||Boolean(data.sheets?.length);
   number.textContent=page+' / '+count;prev.disabled=page<=1;next.disabled=page>=count;
   prev.onclick=()=>selectPage(page-1);next.onclick=()=>selectPage(page+1);
   sheets.hidden=!data.sheets?.length;
@@ -64,7 +111,8 @@ async function load(){
   window.scrollTo(0,0);
  }catch(error){if(current===ticket){body.replaceChildren();statusText.textContent=error.message}}
 }
-if(/\.html?$/i.test(name)){
+if(@@EMPTY@@){statusText.textContent='내용이 없는 파일입니다.'}
+else if(/\.html?$/i.test(name)){
  const frame=document.createElement('iframe');frame.title=name;frame.setAttribute('sandbox','allow-scripts');frame.src='/content/'+encodeURIComponent(name);body.append(frame);
 }else{window.addEventListener('hashchange',load);load()}
 </script>

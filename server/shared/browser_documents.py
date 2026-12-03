@@ -29,11 +29,26 @@ def read_document(path, query):
     blob = library.objects(path.parent) / version["hash"]
     ext = name.suffix.lower()
     if "asset" in query:
-        require(ext in HTML, "HTML 리소스가 아닙니다.", 404)
-        *parents, leaf = library.parts(query["asset"])
-        mime = ASSETS.get(Path(leaf).suffix.lower())
+        require(ext in HTML or ext in {".md", ".markdown"}, "문서 리소스가 아닙니다.", 404)
+        asset = query["asset"]
+        parents = list(name.parts[:-1])
+        if ext not in HTML:
+            # Markdown images resolve relative to the document, within its workspace.
+            segments = asset.split("/")
+            require(len(asset) <= 1024, "이미지 경로 오류")
+            for segment in segments[:-1]:
+                if segment == "..":
+                    require(parents, "작업 공간 밖의 이미지입니다.", 404)
+                    parents.pop()
+                else:
+                    parents.extend(library.parts(segment))
+            leaf, = library.parts(segments[-1])
+        else:
+            *folders, leaf = library.parts(asset)
+            parents.extend(folders)
+        mime = (ASSETS if ext in HTML else IMAGES).get(Path(leaf).suffix.lower())
         require(mime, "지원하지 않는 리소스입니다.", 415)
-        with library.folder_fd(path.parent, row["space"], [*name.parts[:-1], *parents]) as fd:
+        with library.folder_fd(path.parent, row["space"], parents) as fd:
             raw = os.open(leaf, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
             with os.fdopen(raw, "rb") as stream:
                 meta = os.fstat(raw)
@@ -42,6 +57,10 @@ def read_document(path, query):
                 data = stream.read(library.LIMIT + 1)
                 require(len(data) <= library.LIMIT, "리소스가 너무 큽니다.", 413)
                 return mime, data
+    if not version['size'] and ext in HTML:
+        return "text/html; charset=utf-8", "<p>내용이 없는 파일입니다.</p>".encode()
+    if not version['size']:
+        return "application/json", b'{"kind":"empty"}'
     if ext in HTML or ext in IMAGES:
         return IMAGES.get(ext, "text/html; charset=utf-8"), blob.read_bytes()
     result = preview(blob, version["path"], int(query.get("page", 1)))

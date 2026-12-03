@@ -49,8 +49,7 @@ async function selectedText(page) {
         return text.length > 262144 ? {tooLong:true} : {text};
       });
       check(!result.tooLong,'한 번에 262,144자까지 복사할 수 있습니다.',413);
-      check(result.text,'먼저 복사할 텍스트를 선택하세요.',422);
-      return result.text;
+      return result.text || '';
     } finally { await focus.dispose(); }
   }
 }
@@ -143,7 +142,7 @@ class Room {
     fs.renameSync(this.file + '.tmp', this.file);
   }
   add(group, document) {
-    check(group.tabs.length < 20, '이 대화의 탭 20개가 모두 열려 있습니다.');
+    check(group.tabs.length < 20, '탭이 20개라 더 열 수 없어요. 탭 하나를 닫아 주세요.', 429);
     const tab = {id: randomUUID(), url:'about:blank'};
     if (document) {tab.document=document;tab.title=document.name;tab.url=documentURL(tab);}
     group.tabs.push(tab);
@@ -293,12 +292,19 @@ class Room {
       check(Number.isInteger(r.width)&&Number.isInteger(r.height)&&r.width>=160&&r.width<=2560&&r.height>=120&&r.height<=2160,'화면 크기 오류',400);
       current.size={width:r.width,height:r.height};
     }
-    if (['new','openFile','select','closeTab'].includes(r.op)) { current.lease = randomUUID(); current.region=null; current.pointer=null; }
     if (r.op === 'openFile') {
       check(r.viewer && !r.turn && this.readDocument && r.document?.id && r.document.name,'문서 열기 권한 필요',403);
       const existing = group.tabs.find(t => t.document?.id===r.document.id && t.url.split('#')[0]===documentURL(t));
-      if (existing) {group.selected=existing.id;this.persist();}
-      else this.add(group,{chat:r.chat,id:r.document.id,name:r.document.name});
+      if (existing) {
+        existing.document.path=r.document.path;group.selected=existing.id;this.persist();
+      } else {
+        if (group.tabs.length>=20) {
+          // Keep interactive web pages and the currently visible tab.
+          const older=group.tabs.find(t=>t.id!==group.selected && t.document && t.url.split('#')[0]===documentURL(t));
+          if (older) {group.tabs.splice(group.tabs.indexOf(older),1);await this.drop(older);}
+        }
+        this.add(group,{chat:r.chat,id:r.document.id,name:r.document.name,path:r.document.path,size:r.document.size});
+      }
     }
     if (r.op === 'new') this.add(group);
     if (r.op === 'select' || r.op === 'closeTab') {
@@ -313,10 +319,13 @@ class Room {
       }
       this.persist();
     }
+    if (['new','openFile','select','closeTab'].includes(r.op)) { current.lease = randomUUID(); current.region=null; current.pointer=null; }
     const tab = group.tabs.find(t => t.id === group.selected);
     const describe=t=>{
       if(r.turn && t.url.startsWith('https://accounts.google.com/'))return {id:t.id,url:'https://accounts.google.com/',title:'Google 계정'};
-      return {id:t.id,url:r.turn?displayURL(t.url):t.url,title:t.title};
+      const doc=t.document && t.url.split('#')[0]===documentURL(t) ? t.document : null;
+      return {id:t.id,url:r.turn?displayURL(t.url):t.url,title:t.title,
+        filePath:doc?.path,legacyFile:doc&&!doc.path?doc.id:undefined};
     };
     if(r.op==='tabs')return {lease:current.lease,tab:tab.id,tabs:group.tabs.map(describe)};
     const page = await this.page(tab);
@@ -393,6 +402,7 @@ class Room {
         if(native)await native.key(page,r.key);else await page.keyboard.press(r.key); break;
       case 'region': {
         const b=r.clip;
+        if(b===null){current.region=null;break;}
         check(b && Number.isInteger(b.width)&&b.width>0&&Number.isInteger(b.height)&&b.height>0,'영역 크기 오류',400);
         point(b.x,b.y); point(b.x+b.width-1,b.y+b.height-1);
         current.region=b;break;

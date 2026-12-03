@@ -176,6 +176,29 @@ function choose(id){
  el('prompt').value=sessionStorage.getItem(keyFor(id,'draft'))||'';commandHints();drawAttachments();updateUploadStatus();
 }
 const markdown=window.markdownit({html:false,breaks:true}).disable('image');
+// CommonMark sees punctuation before a Korean particle as an intraword delimiter.
+markdown.inline.ruler.before('emphasis','korean_quote_end',state=>{
+ if(state.src.startsWith('**',state.pos) && /['"’”」』]/u.test(state.src.charAt(state.pos-1)) &&
+    /[가-힣]/u.test(state.src.charAt(state.pos+2))){
+  const scan=state.scanDelims;
+  state.scanDelims=function(start,split){
+   this.scanDelims=scan;
+   const flags=scan.call(this,start,split);
+   if(flags.length===2)flags.can_close=true;
+   return flags;
+  };
+ }
+ return false;
+});
+// markdown-it emits alignment as a style attribute. Use classes under the app CSP.
+for(const rule of ['th_open','td_open']){
+ markdown.renderer.rules[rule]=(tokens,i,options,env,self)=>{
+  const token=tokens[i],at=token.attrIndex('style');
+  if(at>=0){const align=/^text-align:(left|right|center)$/.exec(token.attrs[at][1]);
+   token.attrs.splice(at,1);if(align)token.attrJoin('class','align-'+align[1]);}
+  return self.renderToken(tokens,i,options);
+ };
+}
 function answerFilePath(url,owner){
  if(!owner||/[?#]/.test(url)||/^[a-z][a-z0-9+.-]*:/i.test(url))return null;
  const prefix='/state/data/workspaces/'+owner+'/';
@@ -279,7 +302,7 @@ function draw(changed){
     answer.setAttribute('role','group');answer.setAttribute('aria-label','답변');renderAnswer(answer,block.text);
     fragment.append(answer);
    }
-   if(row.state==='cancelled'||row.answer){
+   if(!active.has(row.state)&&(row.state==='cancelled'||row.answer)){
     const actions=document.createElement('div');actions.className='answerActions';
     if(row.state==='cancelled'){
      const note=document.createElement('span');note.textContent=row.answer?'중단됨':'요청 취소됨';actions.append(note);

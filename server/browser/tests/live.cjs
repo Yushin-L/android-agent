@@ -26,6 +26,7 @@ async function main(){
     <textarea aria-label="메모"></textarea><button>저장</button><article>캔버스</article>
     <script>document.querySelector('article').onpointerup=e=>document.title='drag-'+e.clientX;
     document.querySelector('button').onclick=()=>{const a=document.createElement('a');a.download='메모.txt';a.href=URL.createObjectURL(new Blob([document.querySelector('textarea').value]));a.click();}</script>`}));
+  await require('./tab-capacity.cjs')(engine);
   const dir=mkdtempSync('/tmp/chat-browser-');
   let room=new Room(engine,dir,null,documentReader('isolated-test','http://127.0.0.1:8783/document'));
   server=http.createServer(async(req,res)=>{
@@ -86,9 +87,11 @@ async function main(){
   assert.equal(documentFrame.tab,fileId);assert.ok(documentFrame.image.length>100);
   await room.run({op:'finish',turn:k.turn});
   assert.equal((await fetch('http://127.0.0.1:8783/document')).status,403);
-  await page.click('#toggleFiles');await page.locator('#fileList').getByText('문서.html',{exact:true}).click();
+  assert.ok(await page.locator('#filePanel').isVisible());
+  const viewer=room.current.viewer;await page.locator('#fileList').getByText('문서.html',{exact:true}).click();
   await fileTab.waitFor();assert.equal(await fileTab.getAttribute('data-id'),fileId);
   assert.equal(await page.locator('#browserTabs [role=tab]').count(),2);
+  assert.equal(room.current.viewer,viewer);await page.click('#toggleFiles');
   await page.locator('#browserTabs .tabClose[data-id="'+fileId+'"]').click();
   await fileTab.waitFor({state:'detached'});
   await page.click('#toggleBrowser');
@@ -164,6 +167,12 @@ async function main(){
   }
   const saved=JSON.parse((await call('download'))[0].text);
   assert.ok(saved.path.endsWith('/메모.txt'));
+  await call('move',{x:90,y:85});
+  await page.waitForFunction(()=>!document.querySelector('#browserPointer').hidden);
+  const duration=()=>page.locator('#browserPointer').evaluate(p=>getComputedStyle(p).transitionDuration);
+  assert.equal(await duration(),'0.16s, 0.16s');
+  await page.emulateMedia({reducedMotion:'reduce'});assert.equal(await duration(),'0s');
+  await page.emulateMedia({reducedMotion:'no-preference'});
   const clip=await call('frame',{clip:{x:1,y:1,width:200,height:100}});
   assert.ok(clip[1].data.length>100);
   await page.mouse.click(bounds.x+70,bounds.y+50);
@@ -212,6 +221,9 @@ async function main(){
   assert.equal((await owner.request.post(origin+'/internal/browser',{data:{op:'copySelection',turn:k.turn,runner:k.runner}})).status(),400);
   await call('frame',{},true);
   await call('click',{x:50,y:45},true);
+  await page.locator('#browserClear').click();
+  await page.waitForFunction(()=>document.querySelector('#browserSelection').hidden);
+  assert.equal(room.current.region,null);
   const fresh=await room.run({chat:k.chat,turn:require('node:crypto').randomUUID(),op:'claim'});
   assert.ok(fresh.lease);
   const files=await owner.request.post(base+'api',{headers:{Origin:origin},data:{action:'file_versions',space:k.space,path:saved.path}});
@@ -222,11 +234,10 @@ async function main(){
   assert.equal(room.current,null);
   await page.setViewportSize({width:375,height:740});
   await page.click('#toggleBrowser');await page.waitForSelector('#browserFrame:not([hidden])');
-  await page.click('#toggleFiles');assert.equal(await page.locator('#browserPanel').isHidden(),true);
+  await page.click('#toggleFiles');assert.equal(await page.locator('#browserPanel').isVisible(),true);
   assert.equal(await page.locator('#filePanel').isVisible(),true);
-  await page.click('#toggleBrowser');await page.waitForSelector('#browserFrame:not([hidden])');
-  assert.equal(await page.locator('#filePanel').isHidden(),true);
-  await page.click('#toggleBrowser');
+  await page.click('#toggleFiles');assert.equal(await page.locator('#filePanel').isHidden(),true);
+  await page.click('#browserReturn');assert.equal(await page.locator('#browserPanel').isHidden(),true);
   const deleted=await other.request.post(base+'api',{headers:{Origin:origin},data:{action:'delete',chat:k.other}});
   assert.equal(deleted.status(),200);
   assert.equal((await request(other,{op:'open',chat:k.other,client:otherClient})).status(),404);

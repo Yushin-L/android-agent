@@ -34,3 +34,32 @@
 @media(pointer:coarse){#browserPanel .chromeButton,#browserPanel .tabClose{min-height:40px;min-width:34px}}
 
 #browserCopyText{display:block;width:100%;margin-block:10px}
+
+#browserTabs{flex:1;overscroll-behavior-x:contain;scrollbar-width:thin}
+.browserTab{flex:0 0 138px;min-width:108px}
+#browserPanel .browserTab [role=tab]{flex:1;min-width:0}
+#browserPanel .tabClose{flex:none}
+#browserReturn{display:none}
+#browserLoading{position:absolute;inset:0;display:grid;place-items:center;color:var(--muted);background:var(--paper);pointer-events:none}
+#browserPanel #browserClear{font-size:.8rem;white-space:nowrap;padding-inline:6px}
+#browserPointer{transition:left 160ms ease-out,top 160ms ease-out}
+@media(prefers-reduced-motion:reduce){#browserPointer{transition:none}}
+#app.filesOpen.browserOpen #fileDivider{display:none}
+#app.filesOpen.browserOpen #filePanel{border-inline:1px solid var(--line)}
+@media(min-width:1100px){
+ #app.filesOpen.browserOpen{grid-template-columns:minmax(12rem,15%) minmax(0,1fr) clamp(220px,19vw,300px) minmax(340px,37%);}
+ #app.filesOpen.browserOpen #filePanel{grid-column:3;grid-row:1}
+ #app.filesOpen.browserOpen #browserPanel{grid-column:4;grid-row:1}
+ #app.filesOpen.browserOpen .panelToolbar{padding-inline-end:.5rem}
+}
+@media(max-width:1099px){
+ #app.filesOpen.browserOpen #filePanel{position:absolute;inset:calc(var(--toolbar-top) + var(--toolbar-button-size) + 5px) .5rem auto auto;width:min(320px,calc(100% - 1rem));max-height:52%;z-index:6;border:1px solid var(--line);border-radius:10px;box-shadow:0 4px 18px #0003}
+ #app.filesOpen.browserOpen .panelToolbar{padding:.35rem .75rem;min-height:44px}
+}
+@media(max-width:799px){
+ #browserPanel #browserReturn{display:block;flex:none;padding-inline:5px}
+ .browserTab{flex-basis:112px}
+}
+#filePreview .unsupportedFile{display:grid;justify-items:center;gap:.75rem;text-align:center;padding:2rem .75rem}
+.agent .align-center{text-align:center}.agent .align-right{text-align:right}.agent .align-left{text-align:left}
+.regionNotice:has(~.browserNotice:not([hidden])){bottom:3.4rem}

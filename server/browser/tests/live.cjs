@@ -45,6 +45,28 @@ async function main(){
   await owner.addCookies([{url:base,name:'web_session',value:k.owner}]);
   assert.equal((await request(owner,open,{Origin:'https://other.test'})).status(),403);
   await page.goto(base+'?chat='+k.chat);
+  async function toolbarPositions(){
+   return page.evaluate(()=>['toggleBrowser','toggleFiles'].map(id=>{
+    const button=document.getElementById(id),box=button.getBoundingClientRect();
+    const svg=button.querySelector('svg').getBoundingClientRect();
+    return [box.x,box.y,box.width,box.height,svg.y+svg.height/2];
+   }));
+  }
+  for(const width of [1280,375]){
+   await page.setViewportSize({width,height:800});
+   await page.getByRole('button',{name:'브라우저 열기'}).waitFor();
+   const closed=await toolbarPositions();
+   await page.click('#toggleFiles');await page.waitForSelector('#filePanel:not([hidden])');
+   const files=await toolbarPositions();
+   await page.click('#toggleBrowser');await page.waitForSelector('#browserFrame:not([hidden])');
+   const browserOpen=await toolbarPositions();
+   assert.deepEqual(files,closed,'File panel moved toolbar icons at '+width+'px');
+   assert.deepEqual(browserOpen,closed,'Browser panel moved toolbar icons at '+width+'px');
+   const strip=await page.locator('.browserTabStrip').boundingBox();
+   assert.ok(browserOpen.every(([,y,,h])=>y+h<=strip.y+strip.height),'Toolbar extends into address bar');
+   await page.click('#toggleBrowser');await page.waitForSelector('#browserPanel',{state:'hidden'});
+  }
+  await page.setViewportSize({width:1280,height:800});
   await page.getByRole('button',{name:'브라우저 열기'}).click();
   const toggle=page.locator('#toggleBrowser'),file=page.locator('#toggleFiles');
   const [a,b]=await Promise.all([toggle.boundingBox(),file.boundingBox()]);

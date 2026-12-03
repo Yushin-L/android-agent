@@ -7,8 +7,7 @@
 
 #browserPanel{grid-column:3;position:relative;display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden;border-inline-start:1px solid var(--line);background:var(--paper)}
 .browserTabStrip,.browserToolbar,#browserTabs,.browserTab{display:flex;align-items:center;min-width:0}
-.browserTabStrip{height:49px;flex:none;gap:3px;padding:4px calc(var(--toggle-space) + var(--toolbar-button-size) + .45rem) 3px 8px;background:var(--side);border-bottom:1px solid var(--line)}
-#app.browserOpen #toggleBrowser,#app.browserOpen #toggleFiles{inset-block-start:3px}
+.browserTabStrip{min-height:calc(var(--toolbar-top) + var(--toolbar-button-size) + 4px);flex:none;gap:3px;padding:var(--toolbar-top) calc(var(--toggle-space) + var(--toolbar-button-size) + .45rem) 3px 8px;background:var(--side);border-bottom:1px solid var(--line)}
 #browserTabs{overflow-x:auto;scrollbar-width:none;gap:4px}
 .browserTab{max-width:180px;border-radius:9px;color:var(--muted);padding-inline-end:2px}
 .browserTab:has([aria-selected=true]){background:var(--paper);color:var(--ink);box-shadow:0 1px 3px #0001}

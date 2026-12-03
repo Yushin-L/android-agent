@@ -13,6 +13,17 @@ function webUrl(value) {
   return url.href;
 }
 
+function displayURL(value) {
+  if (value.startsWith('https://accounts.google.com/')) return 'https://accounts.google.com/';
+  const url=new URL(value);
+  // Authorization codes belong to the live redirect, not to a restored tab or tool result.
+  const fields=[...url.searchParams.keys(), ...new URLSearchParams(url.hash.slice(1)).keys()];
+  if (fields.some(k=>['code','access_token','id_token','refresh_token','SAMLResponse'].includes(k))){
+    url.search='';url.hash='';
+  }
+  return url.href;
+}
+
 // Follow the focused iframe, including cross-origin frames, just as keyboard input does.
 async function selectedText(page) {
   let frame = page.mainFrame();
@@ -44,7 +55,8 @@ async function selectedText(page) {
 }
 
 class Room {
-  constructor(context, dir) {
+  constructor(context, dir, nativeInput=null) {
+    this.nativeInput=nativeInput;
     this.context = context;
     this.file = path.join(dir, 'browser-tabs.json');
     this.chats = fs.existsSync(this.file) ? JSON.parse(fs.readFileSync(this.file)) : {};
@@ -61,7 +73,7 @@ class Room {
     if (request.op !== 'watch') {
       return this.enqueue(async () => {
         const result = await this.handle(request);
-        if (!['frame','prune'].includes(request.op)) this.changed();
+        if (!['frame','tabs','prune'].includes(request.op)) this.changed();
         return {...result,revision:this.version};
       });
     }
@@ -109,7 +121,7 @@ class Room {
     return job;
   }
   persist() {
-    fs.writeFileSync(this.file + '.tmp', JSON.stringify(this.chats), {mode: 0o600});
+    fs.writeFileSync(this.file + '.tmp', JSON.stringify(this.chats,(key,value)=>key==='url'?displayURL(value):value), {mode: 0o600});
     fs.renameSync(this.file + '.tmp', this.file);
   }
   add(group) {
@@ -141,7 +153,7 @@ class Room {
       if (popup.url().startsWith('https:')) child.url=popup.url();
       if (selected!==tab.id) group.selected=selected;
       this.track(child,popup);
-      this.persist();
+      this.persist();this.changed();
     }).catch(()=>{}));
     page.on('close', () => this.enqueue(() => {
       if (this.pages.get(tab.id)!==page || !tab.opener || !this.context.browser()?.isConnected()) return;
@@ -151,7 +163,7 @@ class Room {
       group.tabs=group.tabs.filter(t=>t!==tab);
       if (!group.tabs.length) this.add(group);
       else if (group.selected===tab.id) group.selected=(group.tabs.find(t=>t.id===tab.opener)||group.tabs.at(-1)).id;
-      this.persist();
+      this.persist();this.changed();
     }).catch(()=>{}));
     page.on('download', async download => {
       try {
@@ -178,7 +190,7 @@ class Room {
   async endPointer() {
     if (!this.pressed) return;
     const {page}=this.pressed;this.pressed=null;
-    await page.mouse.up().catch(()=>{});
+    await (this.nativeInput ? this.nativeInput.up() : page.mouse.up()).catch(()=>{});
   }
   revoke() {
     if (this.current?.turn) this.deniedTurns.add(this.current.turn);
@@ -250,7 +262,7 @@ class Room {
     if (!r.turn && !['open','resume','release'].includes(r.op)) check(!current.parked,'브라우저 연결을 다시 엽니다.',409);
     if (!r.turn) current.until = Date.now()+30000;
     if (r.op === 'release' && !r.turn) { this.revoke(); return {}; }
-    if (!['open','resume','frame','watch','resize'].includes(r.op)) {
+    if (!['open','resume','frame','tabs','watch','resize'].includes(r.op)) {
       check(r.tab === group.selected, '활성 탭이 변경되었습니다.');
       if (!r.turn) {
         if (current.turn) this.deniedTurns.add(current.turn);
@@ -276,15 +288,23 @@ class Room {
       this.persist();
     }
     const tab = group.tabs.find(t => t.id === group.selected);
+    const describe=t=>{
+      if(r.turn && t.url.startsWith('https://accounts.google.com/'))return {id:t.id,url:'https://accounts.google.com/',title:'Google 계정'};
+      return {id:t.id,url:r.turn?displayURL(t.url):t.url,title:t.title};
+    };
+    if(r.op==='tabs')return {lease:current.lease,tab:tab.id,tabs:group.tabs.map(describe)};
     const page = await this.page(tab);
+    if(r.turn && !['select','new','closeTab'].includes(r.op) && page.url().startsWith('https://accounts.google.com/')) check(false,'Google 계정 로그인은 우측 패널에서 직접 완료해 주세요.',403);
     const {width,height}=current.size || {width:1280,height:720};
     const viewport=page.viewportSize();
-    if (viewport.width!==width || viewport.height!==height) {
+    if (viewport?.width!==width || viewport.height!==height) {
       await this.endPointer();this.stopCast();current.region=null;
       if (r.op==='resize') current.lease=randomUUID();
       await page.setViewportSize({width,height});
     }
     const point = (x,y) => check(Number.isInteger(x) && x>=0 && x<width && Number.isInteger(y) && y>=0 && y<height,'화면 좌표가 범위를 벗어났습니다.',400);
+    const native = !r.turn && this.nativeInput;
+    if (native && ['open','resume','select','new','closeTab','down','key','text','scroll'].includes(r.op)) await native.focus(page);
     let extra = {};
     switch (r.op) {
       case 'open': case 'resume': case 'resize': case 'take': case 'new': case 'select': case 'closeTab': break;
@@ -304,12 +324,14 @@ class Room {
       case 'reload': await page.reload({waitUntil:'commit',timeout:6000});break;
       case 'navigate': current.region=null; await page.goto(webUrl(r.url),{waitUntil:'commit',timeout:6000}); break;
       case 'down':
-        point(r.x,r.y);await this.endPointer();await page.mouse.move(r.x,r.y);
-        await page.mouse.down();this.pressed={page,viewer:r.viewer};break;
+        point(r.x,r.y);await this.endPointer();
+        if(native){await native.move(r.x,r.y);await native.down();}
+        else{await page.mouse.move(r.x,r.y);await page.mouse.down();}
+        this.pressed={page,viewer:r.viewer};break;
       case 'pointerMove': case 'up':
         point(r.x,r.y);
         if (this.pressed?.page===page && this.pressed.viewer===r.viewer) {
-          await page.mouse.move(r.x,r.y);
+          if(native)await native.move(r.x,r.y);else await page.mouse.move(r.x,r.y);
           if (r.op==='up') await this.endPointer();
         }
         break;
@@ -328,14 +350,16 @@ class Room {
       case 'scroll':
         point(r.x,r.y);
         check(Number.isFinite(r.dy) && Math.abs(r.dy)<=3000,'스크롤 범위 오류',400);
-        await page.mouse.move(r.x,r.y); await page.mouse.wheel(0,r.dy); break;
+        if(native)await native.scroll(r.x,r.y,r.dy);
+        else {await page.mouse.move(r.x,r.y);await page.mouse.wheel(0,r.dy);}
+        break;
       case 'copySelection': extra.text=await selectedText(page);break;
       case 'text':
         check(typeof r.text==='string' && r.text.length<=8000,'입력 길이 오류',400);
-        await page.keyboard.insertText(r.text); break;
+        if(native)await native.text(page,r.text);else await page.keyboard.insertText(r.text); break;
       case 'key':
         check(/^(?:(?:Control|Shift|Alt)\+){0,2}(?:[a-zA-Z0-9]|Enter|Backspace|Tab|Escape|Delete|Home|End|Arrow(?:Up|Down|Left|Right)|Page(?:Up|Down)|Space)$/.test(r.key),'지원하지 않는 키입니다.',400);
-        await page.keyboard.press(r.key); break;
+        if(native)await native.key(page,r.key);else await page.keyboard.press(r.key); break;
       case 'region': {
         const b=r.clip;
         check(b && Number.isInteger(b.width)&&b.width>0&&Number.isInteger(b.height)&&b.height>0,'영역 크기 오류',400);
@@ -367,8 +391,8 @@ class Room {
     if (['watch','open','resume','navigate','select','back','forward','reload'].includes(r.op)) {
       tab.title=(await page.title().catch(()=>'' )).slice(0,160);
     }
-    return {...extra,revision:this.version,lease:current.lease,mode:current.mode,tab:tab.id,url:tab.url,width,height,region:current.region,pointer:current.pointer,
-      tabs:group.tabs.map(t=>({id:t.id,url:t.url,title:t.title})),download:this.downloads.get(tab.id)?.suggestedFilename()};
+    return {...extra,revision:this.version,lease:current.lease,mode:current.mode,tab:tab.id,url:describe(tab).url,width,height,region:current.region,pointer:current.pointer,
+      tabs:group.tabs.map(describe),download:this.downloads.get(tab.id)?.suggestedFilename()};
   }
 }
 module.exports = {Room, check};

@@ -13,7 +13,7 @@ import library
 from store import Error, digest, ident, require, transaction
 
 TOKEN = Path('/run/browser-control/token')
-OPS = {'copySelection','open','frame','release','watch','park','resume','resize','down','pointerMove','up','take','back','forward','reload','select','new','closeTab','navigate','click','drag','move','key','text','scroll','download','region'}
+OPS = {'tabs','copySelection','open','frame','release','watch','park','resume','resize','down','pointerMove','up','take','back','forward','reload','select','new','closeTab','navigate','click','drag','move','key','text','scroll','download','region'}
 FIELDS = {'lease','tab','target','url','mode','x','y','toX','toY','dy','text','key','clip','width','height','frameId','after'}
 
 

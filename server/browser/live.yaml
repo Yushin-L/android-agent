@@ -1,5 +1,12 @@
 apiVersion: v1
 kind: PersistentVolumeClaim
+metadata: {name: manual-chrome, namespace: android-agent-browser}
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: {requests: {storage: 1Gi}}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
 metadata: {name: web-profile, namespace: android-agent-browser}
 spec:
   accessModes: [ReadWriteOnce]
@@ -15,7 +22,7 @@ spec:
   template:
     metadata: {labels: {app: web-browser}}
     spec:
-      hostname: web-browser
+      hostname: manual-chrome
       automountServiceAccountToken: false
       enableServiceLinks: false
       nodeSelector: {kubernetes.io/hostname: anxious-lookout}
@@ -27,9 +34,8 @@ spec:
         seccompProfile: {type: Localhost, localhostProfile: profiles/anxious-runner-userns-v1.json}
       containers:
         - name: chromium
-          image: docker.io/android-agent/browser:m10.5
+          image: docker.io/android-agent/browser:m10.6-panel
           imagePullPolicy: Never
-          env: [{name: EGRESS_PROXY, value: "browser-egress:8792"}]
           securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
           startupProbe:
             exec: {command: [curl, -fsS, --max-time, "2", "http://127.0.0.1:8791/health"]}
@@ -41,11 +47,15 @@ spec:
             limits: {cpu: "2", memory: 1536Mi}
           volumeMounts:
             - {name: profile, mountPath: /profile}
+            - {name: mapping, mountPath: /room-state}
+            - {name: home, mountPath: /home/neko}
             - {name: auth, mountPath: /run/browser-auth, readOnly: true}
             - {name: tmp, mountPath: /tmp}
             - {name: shm, mountPath: /dev/shm}
       volumes:
-        - {name: profile, persistentVolumeClaim: {claimName: web-profile}}
+        - {name: profile, persistentVolumeClaim: {claimName: manual-chrome}}
+        - {name: mapping, persistentVolumeClaim: {claimName: web-profile}}
+        - {name: home, emptyDir: {sizeLimit: 100Mi}}
         - {name: auth, secret: {secretName: browser-control}}
         - {name: tmp, emptyDir: {sizeLimit: 256Mi}}
         - {name: shm, emptyDir: {medium: Memory, sizeLimit: 256Mi}}

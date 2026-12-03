@@ -126,6 +126,9 @@ async function main(){
    assert.equal(Boolean(r.isError),denied,JSON.stringify(r.content[0]).slice(0,250));
    return r.content;
   }
+  const listed=JSON.parse((await call('tabs'))[0].text);
+  assert.equal(listed.tabs.length,2);
+  assert.ok(listed.tabs.some(tab=>tab.id===first)&&listed.tabs.some(tab=>tab.id===last));
   const frame=await call('frame');assert.equal(frame[1].mimeType,'image/jpeg');
   assert.ok(JSON.parse(frame[0].text).elements.includes('메모'));
   assert.ok(JSON.parse(frame[0].text).region.width>50);
@@ -184,19 +187,6 @@ async function main(){
   await page.keyboard.press('Control+a');await page.keyboard.press('Control+v');
   await remote.waitForFunction(()=>document.querySelector('textarea').value==='다른 출처의 메모');
   assert.equal((await owner.request.post(origin+'/internal/browser',{data:{op:'copySelection',turn:k.turn,runner:k.runner}})).status(),400);
-  await remote.route('https://accounts.google.com/**', route=>route.fulfill({body:'Google sign-in fixture'}));
-  await page.locator('#browserURL').fill('https://accounts.google.com/signin');await page.locator('#browserURL').press('Enter');
-  await page.locator('#googleSignInHelp').waitFor();
-  assert.equal(await page.locator('#googleSignInHelp a').getAttribute('target'),'_blank');
-  await page.route(origin+'/shared/manual-chrome/', route=>route.fulfill({contentType:'text/html',body:'<p>수동 화면</p>'}));
-  await page.click('#manualChromeOpen');
-  await page.frameLocator('#manualChromeFrame').getByText('수동 화면').waitFor();
-  assert.ok(await page.locator('#browserScreen').isHidden());
-  await page.click('#manualChromeBack');
-  assert.ok(await page.locator('#manualChromePanel').isHidden());
-  assert.equal(await page.locator('#manualChromeFrame').getAttribute('src'),null);
-  await page.click('#browserBack');
-  await page.locator('#googleSignInHelp').waitFor({state:'hidden'});
   await call('frame',{},true);
   await call('click',{x:50,y:45},true);
   const fresh=await room.run({chat:k.chat,turn:require('node:crypto').randomUUID(),op:'claim'});
@@ -217,7 +207,7 @@ async function main(){
   const deleted=await other.request.post(base+'api',{headers:{Origin:origin},data:{action:'delete',chat:k.other}});
   assert.equal(deleted.status(),200);
   assert.equal((await request(other,{op:'open',chat:k.other,client:otherClient})).status(),404);
-  console.log('PASS: text clipboard (separate Chromium processes, Korean, cross-origin frame, native paste, password and empty selection, denied OS permission), Google sign-in guidance, globe placement, owner/phone/anonymous, second viewer, restored tabs, deletion, real MCP image/region/Korean/drag/download, revoke and close');
+  console.log('PASS: text clipboard (separate Chromium processes, Korean, cross-origin frame, native paste, password and empty selection, denied OS permission), globe placement, owner/phone/anonymous, second viewer, restored tabs, deletion, real MCP image/region/Korean/drag/download, revoke and close');
  } finally{mcp?.kill();proc.kill();server?.close();await clientBrowser?.close();await browser?.close();}
 }
 main().catch(e=>{console.error(e);process.exitCode=1;});

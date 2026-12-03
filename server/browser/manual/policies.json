@@ -1,8 +1,0 @@
-{
-  "ProxySettings": {"ProxyMode":"fixed_servers","ProxyServer":"http://browser-egress:8792","ProxyBypassList":"<-loopback>"},
-  "SyncDisabled": true,
-  "BrowserSignin": 0,
-  "PasswordManagerEnabled": false,
-  "ExtensionInstallBlocklist": ["*"],
-  "URLBlocklist": ["file://*", "devtools://*", "chrome-extension://*", "view-source:*", "ftp://*"]
-}

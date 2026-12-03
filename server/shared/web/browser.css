@@ -33,14 +33,4 @@
 @media(max-width:799px){#browserPanel{position:absolute;inset:0;z-index:4}#app.browserOpen{grid-template-columns:1fr}}
 @media(pointer:coarse){#browserPanel .chromeButton,#browserPanel .tabClose{min-height:40px;min-width:34px}}
 
-#googleSignInHelp{flex:none;padding:6px 10px;background:var(--tint);color:var(--ink);font-size:.85rem;line-height:1.45}
-#googleSignInHelp a{color:var(--accent)}
 #browserCopyText{display:block;width:100%;margin-block:10px}
-
-#googleSignInHelp button{color:var(--accent);text-decoration:underline;padding-inline:4px}
-#browserPanel.manualActive>:not(#manualChromePanel){display:none}
-#manualChromePanel{display:flex;flex-direction:column;height:100%;min-height:0}
-.manualChromeBar{display:flex;align-items:center;gap:.5rem;flex:none;min-height:calc(var(--toolbar-top) + var(--toolbar-button-size) + 4px);padding:var(--toolbar-top) calc(var(--toggle-space) + var(--toolbar-button-size) + .4rem) 3px 6px;font-size:.82rem;background:var(--side)}
-.manualChromeBar strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.manualChromeBar a{color:var(--accent);white-space:nowrap}
-#manualChromeFrame{width:100%;flex:1;min-height:0;border:0}

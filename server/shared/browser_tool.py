@@ -4,9 +4,9 @@ import sys
 from http.client import HTTPConnection
 from contextlib import closing
 
-ACTIONS=['frame','navigate','new','select','closeTab','move','click','drag','scroll','text','key','download']
+ACTIONS=['tabs','frame','navigate','new','select','closeTab','move','click','drag','scroll','text','key','download']
 TOOL={'name':'browser','description':(
-    'Work in the current conversation’s Chromium tab. Use frame first and after an action to inspect the live pixels, '
+    'Use tabs to list every tab shared in this conversation and select a tab by its ID. Other conversations have separate tabs. Use frame before and after input to inspect the visible page, '
     'accessible elements, active tab, and any feedback region selected by the owner. Coordinates are viewport pixels. '
     'Use the optional clip to inspect a region in detail. move shows the pointer, drag moves from x,y to toX,toY. '
     'Use text for Unicode. download saves the latest completed download in the shared workspace.'),

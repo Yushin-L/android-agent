@@ -2,25 +2,28 @@
 const http = require('node:http');
 const fs = require('node:fs');
 const {chromium} = require('playwright');
+const {NativeInput} = require('./native-input.cjs');
 const {Room, check} = require('./room.cjs');
 
 async function main() {
   const token = fs.readFileSync('/run/browser-auth/token','utf8').trim();
-  const context = await chromium.launchPersistentContext('/profile/chromium', {
-    executablePath:'/usr/bin/chromium', chromiumSandbox:true, headless:true, viewport:{width:1280,height:720},
-    args:['--disable-background-networking','--disable-quic','--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
-      '--proxy-server=http://' + process.env.EGRESS_PROXY, '--proxy-bypass-list=<-loopback>'],
-    env:{HOME:'/tmp',PATH:'/usr/bin:/bin',LANG:'C.UTF-8'}, acceptDownloads:true
-  });
+  // Chrome starts as the desktop user. Only this pod-local broker can attach.
+  const until=Date.now()+30000;
+  let browser;
+  while(!browser){
+    try {browser=await chromium.connectOverCDP('http://127.0.0.1:9222',{timeout:2000});}
+    catch(error){if(Date.now()>=until)throw error;await new Promise(resolve=>setTimeout(resolve,200));}
+  }
+  const context=browser.contexts()[0];
   // Verify Chromium actually enabled the renderer protections before serving.
-  const probe = context.pages()[0] || await context.newPage();
+  const probe = await context.newPage();
   await probe.goto('chrome://sandbox');
   const report = await probe.locator('body').innerText();
   if (!/Seccomp-BPF sandbox\s+Yes/i.test(report) || !/(?:Namespace Sandbox|PID namespaces)\s+Yes/i.test(report)) {
     throw Error('Chromium renderer sandbox unavailable');
   }
-  await probe.goto('about:blank');
-  const room = new Room(context,'/profile');
+  await probe.close();
+  const room = new Room(context,'/room-state',new NativeInput(context));
   const server = http.createServer(async (req,res) => {
     function send(status,data) {res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store'}); res.end(JSON.stringify(data));}
     try {
@@ -34,8 +37,8 @@ async function main() {
       send(200,await room.run(r));
     } catch (error) { send(error.status || 502,{error:error.status ? error.message : '브라우저 작업을 완료하지 못했습니다.'}); }
   });
-  context.on('close',()=>process.exit(1));
-  process.on('SIGTERM',async()=>{await context.close();});
+  browser.on('disconnected',()=>process.exit(1));
+  process.on('SIGTERM',()=>process.exit(0));
   server.listen(8791,'0.0.0.0');
 }
 main().catch(error=>{console.error(error.message);process.exit(1);});

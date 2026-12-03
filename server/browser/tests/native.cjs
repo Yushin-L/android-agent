@@ -1,0 +1,64 @@
+// Only run inside the disposable, network-isolated desktop-check pod with an empty profile.
+'use strict';
+const assert=require('node:assert/strict');
+const crypto=require('node:crypto');
+const {chromium}=require('playwright');
+async function main(){
+ assert.equal(require('os').hostname(),'desktop-check');
+ const token=require('fs').readFileSync('/run/browser-auth/token','utf8').trim();
+ assert.equal(token,'isolated-fixture');
+ const chat=crypto.randomUUID(),otherChat=crypto.randomUUID(),turn=crypto.randomUUID();
+ const browser=await chromium.connectOverCDP('http://127.0.0.1:9222');
+ const ctx=browser.contexts()[0];
+ async function rpc(scope,op,fields={},status=200){
+  const response=await fetch('http://localhost:8791/',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({...scope,...fields,op})});
+  const data=await response.json(); assert.equal(response.status,status,op+': '+(data.error||''));return data;
+ }
+ const human={viewer:'test-owner',chat},agent={turn,chat};
+ const opening=ctx.waitForEvent('page');
+ const first=await rpc(human,'open',{width:480,height:650});Object.assign(human,{tab:first.tab,lease:first.lease});
+ const page=await opening;
+ await page.setContent('<meta charset=utf-8><style>*{margin:0}textarea{position:absolute;left:35px;top:105px;width:200px;height:70px}</style><textarea aria-label="메모"></textarea><a href="about:blank" target="_blank" style="position:absolute;top:260px">popup</a>');
+ await page.evaluate(()=>document.addEventListener('pointerdown',e=>{document.title=e.clientX+','+e.clientY;}));
+ for(const width of [480,352]){
+  const size=await rpc(human,'resize',{width,height:650});human.lease=size.lease;
+  await rpc(human,'down',{x:54,y:125});await rpc(human,'up',{x:54,y:125});
+  assert.equal(await page.title(),'54,125','desktop coordinates at '+width+'px');
+  let cast=await rpc(human,'watch',{after:-1,frameId:0});
+  if(!cast.image)cast=await rpc(human,'watch',{after:cast.after,frameId:0});
+  assert.ok(cast.image,'visible panel frame');
+  const jpeg=Buffer.from(cast.image,'base64'),sof=jpeg.indexOf(Buffer.from([255,192]));
+  assert.ok(sof>0);assert.equal(jpeg.readUInt16BE(sof+7),width);assert.equal(jpeg.readUInt16BE(sof+5),650);
+  await rpc(human,'key',{key:'Control+a'});
+  await rpc(human,'text',{text:'서울 메모 42'});
+  assert.equal(await page.locator('textarea').inputValue(),'서울 메모 42','native Korean input');
+ }
+ const popupEvent=page.waitForEvent('popup');
+ await rpc(human,'down',{x:20,y:269});await rpc(human,'up',{x:20,y:269});
+ await popupEvent;
+ let tabs;
+ for(let i=0;i<30;i++){
+  tabs=await rpc(human,'tabs');if(tabs.tabs.length===2)break;
+  await new Promise(resolve=>setTimeout(resolve,100));
+ }
+ assert.equal(tabs.tabs.length,2);
+ Object.assign(agent,await rpc(agent,'claim'));
+ const original=await rpc(agent,'select',{target:first.tab});
+ Object.assign(agent,{tab:original.tab,lease:original.lease});
+ const frame=await rpc(agent,'frame');assert.ok(frame.elements.includes('서울 메모 42'));assert.ok(frame.image.length>1000);
+ await rpc(agent,'click',{x:60,y:125});await rpc(agent,'key',{key:'Control+a'});await rpc(agent,'text',{text:'에이전트 수정'});
+ assert.equal(await page.locator('textarea').inputValue(),'에이전트 수정');
+ Object.assign(human,{tab:original.tab,lease:original.lease});
+ await rpc(human,'down',{x:70,y:125});await rpc(human,'up',{x:70,y:125});
+ await rpc(agent,'text',{text:'stale'},403);
+ const other=await rpc({...human,chat:otherChat},'open',{width:480,height:650});
+ assert.equal(other.tabs.length,1);
+ const secondAgent={chat:otherChat,turn:crypto.randomUUID()};
+ Object.assign(secondAgent,await rpc(secondAgent,'claim'));
+ await rpc(secondAgent,'select',{target:first.tab},404);
+ const old=await rpc(human,'open',{width:480,height:650});
+ assert.equal(old.tabs.length,2);assert.equal(old.tab,first.tab);
+ console.log('PASS: desktop pixel coordinates, Korean native input, popup, same-tab agent read/write, human takeover and chat isolation');
+ await browser.close();
+}
+main().catch(e=>{console.error(e);process.exit(1);});

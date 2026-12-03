@@ -3,6 +3,7 @@
  const $=id=>document.getElementById(id);
  const toggle=$('toggleBrowser'),panel=$('browserPanel'),screen=$('browserScreen'),frame=$('browserFrame'),keyboard=$('browserKeyboard');
  const narrow=matchMedia('(max-width:799px)');
+ let openFromLink=new URL(location.href).searchParams.get('browser')==='1';
  let selected='',session=null,drag=null,selecting=false,resizeTimer,wheel=null;
  function status(text,reconnect=false){
   $('browserStatus').textContent=text;$('browserReconnect').hidden=!reconnect;
@@ -58,9 +59,8 @@
   const switched=s.tab!==r.tab;
   Object.assign(s,{tab:r.tab,lease:r.lease,width:r.width,height:r.height});
   if(switched){clearManualCopy();frame.hidden=true;s.frameId=0;}
-  drawTabs(s,r);
+  s.tabs=r.tabs;drawTabs(s,r);
   if(document.activeElement!==$('browserURL')||switched)$('browserURL').value=r.url==='about:blank'?'':r.url;
-  $('googleSignInHelp').hidden=new URL(r.url).origin!=='https://accounts.google.com';
   if(r.image){frame.src='data:image/jpeg;base64,'+r.image;frame.hidden=false;}
   if(r.frameId!==undefined)s.frameId=r.frameId;
   const pointer=$('browserPointer');pointer.hidden=!(r.mode==='agent'&&r.pointer);
@@ -107,25 +107,12 @@
   };
   const result=s.queue.then(task,task);s.queue=result.then(()=>{});return result;
  }
- function closeManualChrome(){
-  $('manualChromePanel').hidden=true;
-  $('manualChromeFrame').removeAttribute('src');
-  panel.classList.remove('manualActive');
- }
- $('manualChromeOpen').onclick=()=>{
-  panel.classList.add('manualActive');
-  $('manualChromePanel').hidden=false;
-  $('manualChromeFrame').src='/shared/manual-chrome/';
-  $('manualChromeBack').focus();
- };
- $('manualChromeBack').onclick=()=>{closeManualChrome();$('manualChromeOpen').focus();};
  function close(remember=false){
-  closeManualChrome();
   const s=session;session=null;s?.controller?.abort();clearTimeout(resizeTimer);drag=null;wheel=null;selecting=false;
   $('browserRegion').setAttribute('aria-pressed','false');$('browserSelection').hidden=true;
   panel.hidden=true;toggle.setAttribute('aria-expanded','false');toggle.title=toggle.ariaLabel='브라우저 열기';
   $('app').classList.remove('browserOpen');focusBoundary();frame.removeAttribute('src');frame.hidden=true;
-  $('googleSignInHelp').hidden=true;clearManualCopy();
+  clearManualCopy();
   keyboard.value='';$('browserURL').value='';$('browserPointer').hidden=true;status('');
   if(!remember)sessionStorage.removeItem('shared.openBrowser');
   if(s?.lease)call(s,'release',{}, {keepalive:true}).catch(()=>{});
@@ -145,7 +132,11 @@
   const reopen=!!session&&changed;
   if(changed&&session)close();
   selected=next;toggle.hidden=role!=='web';toggle.disabled=!selected;
-  if(!session&&next&&(reopen||restore))open(reopen?'open':'resume');
+  if(!session&&next&&(reopen||restore||openFromLink)){
+   const fromLink=openFromLink;openFromLink=false;
+   if(fromLink){const url=new URL(location.href);url.searchParams.delete('browser');history.replaceState(history.state,'',url);}
+   open(reopen||fromLink?'open':'resume');
+  }
   if(!role)sessionStorage.removeItem('shared.openBrowser');
  };
  toggle.onclick=()=>session?close():open();
@@ -235,6 +226,22 @@
  keyboard.oncompositionend=()=>queueMicrotask(commitText);
  keyboard.onkeydown=e=>{
   if(e.isComposing||e.keyCode===229||['Meta','Shift','Alt','Control'].includes(e.key))return;
+  if(e.ctrlKey||e.metaKey){
+   const k=e.key.toLowerCase(),s=session;
+   if(s?.tab&&!e.altKey&&!e.shiftKey&&['t','w','l','r'].includes(k)){
+    e.preventDefault();
+    if(k==='l'){$('browserURL').focus();$('browserURL').select();}
+    if(k==='t')$('browserNew').click();
+    if(k==='w')run('closeTab',{target:s.tab});
+    if(k==='r')run('reload');
+    return;
+   }
+   if(s?.tabs?.length&&k==='tab'){
+    e.preventDefault();
+    const index=s.tabs.findIndex(tab=>tab.id===s.tab);
+    run('select',{target:s.tabs[(index+(e.shiftKey?-1:1)+s.tabs.length)%s.tabs.length].id});return;
+   }
+  }
   if((e.ctrlKey||e.metaKey)&&!e.altKey&&!e.shiftKey&&e.key.toLowerCase()==='c'){
    e.preventDefault();if(!e.repeat)copySelection();return;
   }

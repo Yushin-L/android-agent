@@ -60,18 +60,39 @@ async function main(){
     return [box.x,box.y,box.width,box.height,svg.y+svg.height/2];
    }));
   }
-  for(const width of [1280,375]){
+  async function assertPanelButtons(browserOpen,filesOpen){
+   for(const [id,expanded] of [['toggleBrowser',browserOpen],['toggleFiles',filesOpen]]){
+    const button=page.locator('#'+id);
+    assert.equal(await button.getAttribute('aria-expanded'),String(expanded));
+    const ring=await button.evaluate(b=>getComputedStyle(b).boxShadow);
+    if(expanded)assert.match(ring,/inset/);else assert.equal(ring,'none');
+   }
+   assert.ok(await page.locator('#toggleFiles svg path').isVisible());
+  }
+  for(const width of [1280,970,375]){
+   await page.emulateMedia({colorScheme:width===375?'dark':'light'});
    await page.setViewportSize({width,height:800});
    await page.getByRole('button',{name:'브라우저 열기'}).waitFor();
-   const closed=await toolbarPositions();
+   const closed=await toolbarPositions();await assertPanelButtons(false,false);
    await page.click('#toggleFiles');await page.waitForSelector('#filePanel:not([hidden])');
-   const files=await toolbarPositions();
+   const files=await toolbarPositions();await assertPanelButtons(false,true);
    await page.click('#toggleBrowser');await page.waitForSelector('#browserFrame:not([hidden])');
-   const browserOpen=await toolbarPositions();
+   const browserOpen=await toolbarPositions();await assertPanelButtons(true,false);
    assert.deepEqual(files,closed,'File panel moved toolbar icons at '+width+'px');
    assert.deepEqual(browserOpen,closed,'Browser panel moved toolbar icons at '+width+'px');
    const strip=await page.locator('.browserTabStrip').boundingBox();
-   assert.ok(browserOpen.every(([,y,,h])=>y+h<=strip.y+strip.height),'Toolbar extends into address bar');
+   const center=strip.y+strip.height/2;
+   for(const selector of ['#toggleFiles svg','#toggleBrowser svg','#browserNew','#browserTabs [aria-selected=true]']){
+    const box=await page.locator(selector).boundingBox();
+    assert.ok(Math.abs(box.y+box.height/2-center)<=0.5,selector+' is off center at '+width+'px');
+   }
+   await page.click('#toggleFiles');await assertPanelButtons(true,true);
+   const tools=await page.locator('.panelToolbar').boundingBox();
+   const reload=await page.locator('#reloadFiles').boundingBox();
+   assert.ok(Math.abs(tools.y+tools.height/2-reload.y-reload.height/2)<=0.5);
+   if(width>=1100){assert.equal(tools.y,strip.y);assert.equal(tools.height,strip.height);}
+   else assert.ok(tools.y>=strip.y+strip.height);
+   await page.click('#toggleFiles');
    await page.click('#toggleBrowser');await page.waitForSelector('#browserPanel',{state:'hidden'});
   }
   await page.setViewportSize({width:1280,height:800});

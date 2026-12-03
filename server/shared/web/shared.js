@@ -61,7 +61,7 @@ el('navShade').onclick=()=>el('navClose').click();
 el('toggleNav').onclick=()=>navigation(true);
 el('navClose').onclick=()=>{navigation(false);el('toggleNav').focus();};
 mobile.addEventListener('change',()=>navigation(false));
-document.addEventListener('keydown',event=>{if(event.key==='Escape'&&el('app').classList.contains('navOpen'))el('navClose').click();});
+document.addEventListener('keydown',event=>{if(event.key==='Escape'&&!document.querySelector('dialog[open]')&&!event.defaultPrevented&&el('app').classList.contains('navOpen'))el('navClose').click();});
 const actionMenu=el('fileMenu');
 let menuReturn=null;
 function dismissMenu(restore=true){
@@ -156,7 +156,7 @@ function renderNavigation(spaces,chats){
   (replacement||list.querySelector('.spaceRow[aria-current=true]')||el('addSpace')).focus({preventScroll:true});
  }
 }
-el('settings').onclick=()=>{el('deleteStatus').textContent='';el('preferences').showModal();};
+el('settings').onclick=()=>el('preferences').showModal();
 for(const btn of document.querySelectorAll('dialog .close'))btn.onclick=()=>btn.closest('dialog').close();
 const transcript=el('messages'),jumpLatest=el('jumpLatest');
 let following=true,unread=false;
@@ -259,21 +259,23 @@ function showSteps(block,key,opened){
  const details=document.createElement('details');details.className='steps';details.dataset.key=key;details.open=opened.has(key);
  const summary=document.createElement('summary');summary.textContent=block.summary;details.append(summary);
  const list=document.createElement('ol');details.append(list);
- for(const step of block.steps){
+ function appendStep(label,result,suffix){
   const item=document.createElement('li');
-  const state=({completed:'완료',succeeded:'완료',failed:'실패',inProgress:'실행 중',started:'시작',returned:'반환',declined:'거절'})[step.state]||step.state;
-  item.append([step.label,state].filter(Boolean).join(' · '));
-  if(step.result){const output=document.createElement('pre');output.textContent=step.result;item.append(output);}
+  if(result){
+   const entry=document.createElement('details');entry.dataset.key=key+'-'+suffix;entry.open=opened.has(entry.dataset.key);
+   const title=document.createElement('summary');title.textContent=label;
+   const output=document.createElement('pre');output.textContent=result;
+   entry.append(title,output);item.append(entry);
+  }else item.textContent=label;
   list.append(item);
  }
+ for(const [index,step] of block.steps.entries()){
+  const state=({completed:'완료',succeeded:'완료',failed:'실패',inProgress:'실행 중',started:'시작',returned:'반환',declined:'거절'})[step.state]||step.state;
+  appendStep([step.label,state].filter(Boolean).join(' · '),step.result,index);
+ }
  if(block.shared){
-  const item=document.createElement('li');item.textContent='작업 공간에 파일 '+block.shared+'개 저장';
-  if(block.paths?.length){
-   const paths=document.createElement('pre');
-   paths.textContent=block.paths.join('\n')+(block.shared>block.paths.length?'\n…':'');
-   item.append(paths);
-  }
-  list.append(item);
+  const paths=block.paths?.length?block.paths.join('\n')+(block.shared>block.paths.length?'\n…':''):'';
+  appendStep('작업 공간에 파일 '+block.shared+'개 저장',paths,'files');
  }
  return details;
 }
@@ -291,7 +293,7 @@ function draw(changed){
  const box=transcript,oldTop=box.scrollTop,first=changed&&!box.childElementCount;
  if(changed){
   const opened=new Set(Array.from(box.querySelectorAll('details[open]'),d=>d.dataset.key));
-  const focused=document.activeElement?.closest('.steps')?.dataset.key;
+  const focused=document.activeElement?.closest('#messages details[data-key]')?.dataset.key;
   const fragment=document.createDocumentFragment();
   for(const row of rows.values()){
    const request=document.createElement('div');request.className='request';
@@ -328,7 +330,7 @@ function draw(changed){
    }
   }
   box.replaceChildren(fragment);
-  if(focused)box.querySelector('.steps[data-key="'+CSS.escape(focused)+'"] summary')?.focus({preventScroll:true});
+  if(focused)box.querySelector('details[data-key="'+CSS.escape(focused)+'"] > summary')?.focus({preventScroll:true});
 
  }
  const last=Array.from(rows.values()).pop();
@@ -399,7 +401,6 @@ function showCatalog(list){
  renderNavigation(list.spaces,allChats);
  const currentSpace=list.spaces.find(s=>s.id===space);
  el('workspaceName').textContent=currentSpace?.title||'';
- el('removeSpace').hidden=role!=='web'||!space;
  el('chooseModel').hidden=!space;
  el('chooseModel').textContent=role==='web'?'모델·추론 강도 · '+(currentSpace?.model||'Codex 기본값')+(currentSpace?.effort?' · '+currentSpace.effort:''):'휴대폰 모델 설정';
  el('title').textContent=chats.find(c=>c.id===chat)?.title||'대화';
@@ -408,7 +409,6 @@ function showCatalog(list){
  el('nativeTools').hidden=!space||role!=='phone'||!nativeSettings;
  for(const link of el('nativeTools').querySelectorAll('a'))link.href=nativeUrl(link.dataset.nativePage,space);
  el('addChat').disabled=!space||creatingChat;
- el('remove').disabled=!chat;
  focusChat=null;
  window.filePanelSync?.(space,chat);window.browserPanelSync?.(role,chat);
  if(query.has('entry')&&window.showWorkspaceEntry){
@@ -736,9 +736,7 @@ async function deleteSpace(id,title){
   await api('remove_space',{space:id});await refresh();
  }
 }
-on('removeSpace','click',()=>deleteSpace(space,el('workspaceName').textContent));
 let deleteToastTimer;
-el('preferences').addEventListener('close',()=>document.body.append(el('undoToast')));
 async function deleteChat(id,title,feedback){
  if(!id||!confirm('“'+title+'” 대화의 공유 기록을 웹과 폰에서 삭제할까요?'))return;
  let result;
@@ -751,7 +749,6 @@ async function deleteChat(id,title,feedback){
  }
  feedback.textContent='';
  const toast=el('undoToast');
- (document.querySelector('dialog[open]')||document.body).append(toast);
  toast.hidden=false;
  clearTimeout(deleteToastTimer);
  deleteToastTimer=setTimeout(()=>{toast.hidden=true;},Math.max(0,(result.expires*1000)-Date.now()));
@@ -766,6 +763,5 @@ async function deleteChat(id,title,feedback){
  };
  await refresh();
 }
-el('remove').onclick=()=>deleteChat(chat,el('title').textContent,el('deleteStatus'));
 refresh();
 document.addEventListener('visibilitychange',()=>{clearTimeout(refreshTimer);if(!document.hidden)refresh();});

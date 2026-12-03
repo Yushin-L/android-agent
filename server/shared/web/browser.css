@@ -1,3 +1,9 @@
+@media(min-width:701px){#navigation{display:flex}}
+#app.navOpen #navigation{display:flex}
+#navigation{flex-direction:column;overflow:hidden}
+#navigation>.workspaceNav{min-height:0;overflow-y:auto}
+#navigation>.brand,#navigation>#addChat{flex:none}
+#navigation #settings{margin:auto 0 0;align-self:flex-start}
 #app{--panel-toolbar-height:calc(var(--toolbar-top) + var(--toolbar-button-size) + 4px);--panel-toolbar-inset:calc((var(--panel-toolbar-height) - var(--toolbar-button-size)) / 2)}
 #app .threadhead{padding-block:var(--panel-toolbar-inset)}
 #app:not(.filesOpen) .threadhead{min-height:var(--panel-toolbar-height)}

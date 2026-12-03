@@ -75,7 +75,7 @@ spec:
       securityContext: {runAsNonRoot: true, runAsUser: 1000, seccompProfile: {type: RuntimeDefault}}
       containers:
         - name: proxy
-          image: docker.io/android-agent/browser:m10.4
+          image: docker.io/android-agent/browser:m10.11-site-egress
           imagePullPolicy: Never
           command: [python3, /opt/room/egress.py]
           securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
@@ -150,3 +150,15 @@ spec:
             cidr: 0.0.0.0/0
             except: [0.0.0.0/8,10.0.0.0/8,100.64.0.0/10,127.0.0.0/8,169.254.0.0/16,172.16.0.0/12,192.168.0.0/16,224.0.0.0/4,240.0.0.0/4,168.107.63.17/32,140.245.79.96/32]
       ports: [{port: 443, protocol: TCP}]
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata: {name: browser-egress-anxious-site, namespace: android-agent-browser}
+spec:
+  endpointSelector:
+    matchLabels: {app: browser-egress}
+  egress:
+    - toCIDR: [168.107.63.17/32]
+      toPorts:
+        - ports: [{port: "443", protocol: TCP}]
+          serverNames: [anxious.pseudo-lab.com]

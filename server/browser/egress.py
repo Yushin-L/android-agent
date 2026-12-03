@@ -6,6 +6,20 @@ import socket
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
+# Local public ingress addresses excluded from the general browser egress rule.
+# The one exception also requires the matching TLS SNI in live.yaml.
+SITE_HOST = "anxious.pseudo-lab.com"
+SITE_IP = "168.107.63.17"
+LOCAL_PUBLIC_IPS = {SITE_IP, "140.245.79.96"}
+
+
+def permitted(host, ip):
+    address = ipaddress.ip_address(ip)
+    if ip in LOCAL_PUBLIC_IPS:
+        return ip == SITE_IP and host.lower() == SITE_HOST
+    return address.is_global and not address.is_multicast
+
+
 class Proxy(BaseHTTPRequestHandler):
     timeout = 8
     def log_message(self, *args):
@@ -18,7 +32,7 @@ class Proxy(BaseHTTPRequestHandler):
         try:
             addresses = socket.getaddrinfo(match[1], 443, socket.AF_INET, socket.SOCK_STREAM)
             ips = [entry[4][0] for entry in addresses]
-            if not ips or any(not ipaddress.ip_address(ip).is_global or ipaddress.ip_address(ip).is_multicast for ip in ips):
+            if not ips or any(not permitted(match[1], ip) for ip in ips):
                 return self.send_error(403)
             remote = socket.create_connection((ips[0], 443), timeout=8)
         except OSError:

@@ -49,3 +49,18 @@ docker run --rm --network none -e NODE_PATH=/opt/driver/node_modules -v "$PWD/se
 ```sh
 docker run --rm --network none -e PANEL_HEADED=1 -e NODE_PATH=/opt/driver/node_modules -v "$PWD/server:/suite:ro" --entrypoint timeout android-agent-browser-test:1.56.1 70 xvfb-run -a node /suite/browser/tests/live.cjs
 ```
+
+## 수동 Google 로그인 비교 시험
+
+[시험 패널](https://168.107.63.17/shared/manual-chrome/)은 공유 웹의 GitHub 소유자 세션으로 연다. 기존 패널에서 Google 계정 페이지를 열면 **직접 로그인용 Chrome 열기**로 같은 화면에 진입할 수 있다. **기존 탭으로**를 누르면 원래 대화 브라우저로 돌아간다. 시험 프로필은 단일 사용자용이고 대화별로 나뉘지 않는다.
+
+전용 Pod가 n.eko의 ARM64 Google Chrome 이미지에서 정식 Chrome을 일반 데스크톱 프로세스로 실행한다. 화면과 입력은 TigerVNC와 noVNC를 통해 같은 HTTPS 주소로 전달한다. 기존 공개 HTTPS 릴레이와 전용 프로필 PVC를 사용한다. Codex 브라우저 도구는 기존 대화 브라우저에만 연결된다. 사용자 세션을 확인하는 웹, 뷰어, 데스크톱 배포와 네트워크 정책은 [시험 이슈 #88](https://github.com/Yushin-L/android-agent/issues/88)에서 추적한다.
+
+프로젝트 루트에서 두 이미지를 빌드해 k3s에 가져온 뒤 매니페스트를 적용한다. 같은 릴리스의 공유 웹에 소유자 확인 경로가 있어야 뷰어가 연결된다.
+
+```sh
+docker build --target desktop -t android-agent/manual-chrome:trial1 server/browser/manual
+docker build --target viewer -t android-agent/manual-viewer:trial1 server/browser/manual
+docker save android-agent/manual-chrome:trial1 android-agent/manual-viewer:trial1 | sudo k3s ctr images import -
+kubectl apply -f server/browser/manual/kubernetes.yaml
+```

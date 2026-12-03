@@ -116,6 +116,12 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path=urlsplit(self.path).path
+        if path=="/shared/manual-owner":
+            cookies=SimpleCookie(self.headers.get("Cookie",""))
+            session=cookies.get("web_session")
+            with browser_access.read_access(self.server.db_path) as db:
+                ok=session and not self.headers.get("Authorization") and web_authenticated(db,session.value)
+            return self.reply(204 if ok else 401,b"")
         if path in ("/shared/file","/shared/preview"):
             return self.file_request(path.rsplit("/",1)[1])
         if path in ("/shared/auth/github/start",CALLBACK):

@@ -188,6 +188,13 @@ async function main(){
   await page.locator('#browserURL').fill('https://accounts.google.com/signin');await page.locator('#browserURL').press('Enter');
   await page.locator('#googleSignInHelp').waitFor();
   assert.equal(await page.locator('#googleSignInHelp a').getAttribute('target'),'_blank');
+  await page.route(origin+'/shared/manual-chrome/', route=>route.fulfill({contentType:'text/html',body:'<p>수동 화면</p>'}));
+  await page.click('#manualChromeOpen');
+  await page.frameLocator('#manualChromeFrame').getByText('수동 화면').waitFor();
+  assert.ok(await page.locator('#browserScreen').isHidden());
+  await page.click('#manualChromeBack');
+  assert.ok(await page.locator('#manualChromePanel').isHidden());
+  assert.equal(await page.locator('#manualChromeFrame').getAttribute('src'),null);
   await page.click('#browserBack');
   await page.locator('#googleSignInHelp').waitFor({state:'hidden'});
   await call('frame',{},true);

@@ -107,7 +107,20 @@
   };
   const result=s.queue.then(task,task);s.queue=result.then(()=>{});return result;
  }
+ function closeManualChrome(){
+  $('manualChromePanel').hidden=true;
+  $('manualChromeFrame').removeAttribute('src');
+  panel.classList.remove('manualActive');
+ }
+ $('manualChromeOpen').onclick=()=>{
+  panel.classList.add('manualActive');
+  $('manualChromePanel').hidden=false;
+  $('manualChromeFrame').src='/shared/manual-chrome/';
+  $('manualChromeBack').focus();
+ };
+ $('manualChromeBack').onclick=()=>{closeManualChrome();$('manualChromeOpen').focus();};
  function close(remember=false){
+  closeManualChrome();
   const s=session;session=null;s?.controller?.abort();clearTimeout(resizeTimer);drag=null;wheel=null;selecting=false;
   $('browserRegion').setAttribute('aria-pressed','false');$('browserSelection').hidden=true;
   panel.hidden=true;toggle.setAttribute('aria-expanded','false');toggle.title=toggle.ariaLabel='브라우저 열기';

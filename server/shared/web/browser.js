@@ -11,8 +11,10 @@
  }
  function size(){return {width:Math.min(2560,Math.max(160,screen.clientWidth)),height:Math.min(2160,Math.max(120,screen.clientHeight))};}
  async function call(s,op,fields={},options={}){
-  const response=await fetch('browser',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},
+  const stream=op==='watch';
+  const response=await fetch('browser',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json',Accept:stream?'text/event-stream':'application/json'},
    body:JSON.stringify({chat:s.chat,client:s.client,op,lease:s.lease,tab:s.tab,...fields}),...options});
+  if(stream && response.ok && response.headers.get('content-type')?.startsWith('text/event-stream'))return response;
   const r=await response.json().catch(()=>({}));
   if(!response.ok){const e=Error(r.error||connectionMessage);e.status=response.status;throw e;}
   return r;
@@ -54,7 +56,12 @@
   if(focused)(focused.className==='tabClose'?list.querySelector('.tabClose[data-id="'+focused.dataset.id+'"]'):active)?.focus({preventScroll:true});
  }
  function render(s,r){
-  if(r.revision<s.revision)return;
+  if(r.revision<s.revision){
+   if(r.tab===s.tab && r.lease===s.lease && r.image && r.frameId>s.frameId){
+    frame.src='data:image/jpeg;base64,'+r.image;frame.hidden=false;s.frameId=r.frameId;
+   }
+   return;
+  }
   s.revision=r.revision;
   const switched=s.tab!==r.tab;
   Object.assign(s,{tab:r.tab,lease:r.lease,width:r.width,height:r.height});
@@ -80,11 +87,27 @@
   const controller=new AbortController();s.controller=controller;
   try{
    while(s===session&&!s.paused&&!s.displaced&&!controller.signal.aborted){
-    const r=await call(s,'watch',{after:s.after,frameId:s.frameId},{signal:controller.signal});
-    if(s!==session||controller.signal.aborted)break;
-    s.after=r.after;render(s,r);
-    // Bound decoding on animated pages; static pages wait for the next paint on the server.
-    await new Promise(resolve=>setTimeout(resolve,32));
+    const response=await call(s,'watch',{after:s.after,frameId:s.frameId},{signal:controller.signal});
+    const display=r=>{
+     if(s!==session||controller.signal.aborted)return;
+     if(r.error)throw Object.assign(Error(r.error),{status:r.status});
+     s.after=r.after;render(s,r);
+    };
+    if(!(response instanceof Response)){display(response);continue;}
+    const reader=response.body.getReader(),decoder=new TextDecoder();
+    let pending='';
+    try{
+     while(!controller.signal.aborted){
+      const {value,done}=await reader.read();
+      if(done)break;
+      pending+=decoder.decode(value,{stream:true});
+      let end;
+      while((end=pending.indexOf('\n\n'))!==-1){
+       const event=pending.slice(0,end);pending=pending.slice(end+2);
+       if(event.startsWith('data:'))display(JSON.parse(event.slice(5)));
+      }
+     }
+    }finally{await reader.cancel().catch(()=>{});}
    }
   }catch(e){if(!controller.signal.aborted)fail(s,e);}
   finally{
@@ -95,17 +118,32 @@
  function run(op,fields={}){
   const s=session;if(!s)return Promise.resolve();
   const tab=s.tab,lease=s.lease;
+  const input=['down','pointerMove','up','scroll','text','key'].includes(op);
+  const event=input?{op,...fields}:null;
+  const cost=input?(fields.text?.length||0)*6+96:0;
+  const pending=s.pendingInputs;
+  if(input && pending && pending.tab===tab && pending.lease===lease && pending.events.length<32 && pending.size+cost<46000){
+   const last=pending.events.at(-1);
+   if(op==='scroll' && last.op==='scroll' && last.x===event.x && last.y===event.y &&
+       Math.sign(last.dy)===Math.sign(event.dy) && Math.abs(last.dy+event.dy)<=3000)last.dy+=event.dy;
+   else pending.events.push(event);
+   pending.size+=cost;return pending.result;
+  }
+  const batch=input?{tab,lease,events:[event],size:cost}:null;
+  s.pendingInputs=batch;
   const task=async()=>{
+   if(batch && s.pendingInputs===batch)s.pendingInputs=null;
    if(s!==session||s.paused||s.displaced)return;
    if(!['open','resume','resize'].includes(op)&&(tab!==s.tab||lease!==s.lease))return;
    try{
-    const r=await call(s,op,fields);
+    const r=batch && batch.events.length>1?await call(s,'inputs',{events:batch.events}):await call(s,op,fields);
     if(s!==session){if(['open','resume'].includes(op))call({...s,lease:r.lease},'release',{}, {keepalive:true}).catch(()=>{});return;}
     render(s,r);status(r.path?'저장됨 · '+r.path:'');watch(s);
     if(op==='copySelection' && s.tab===tab && s.lease===lease)return r.text;
    }catch(e){fail(s,e);}
   };
-  const result=s.queue.then(task,task);s.queue=result.then(()=>{});return result;
+  const result=s.queue.then(task,task);if(batch)batch.result=result;
+  s.queue=result.then(()=>{});return result;
  }
  function close(remember=false){
   const s=session;session=null;s?.controller?.abort();clearTimeout(resizeTimer);drag=null;wheel=null;selecting=false;

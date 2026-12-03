@@ -207,6 +207,26 @@ async function main(){
   const deleted=await other.request.post(base+'api',{headers:{Origin:origin},data:{action:'delete',chat:k.other}});
   assert.equal(deleted.status(),200);
   assert.equal((await request(other,{op:'open',chat:k.other,client:otherClient})).status(),404);
+  const freshOpen=await request(owner,{op:'open',chat:k.chat,client});
+  const access=await freshOpen.json();
+  const inputScope={op:'inputs',chat:k.chat,client,lease:access.lease,tab:access.tab};
+  assert.equal((await request(owner,{...inputScope,events:[{op:'key',key:'Tab',chat:k.other}]})).status(),400);
+  assert.equal((await request(owner,{...inputScope,events:[{op:'navigate',url:fixtureURL}]})).status(),400);
+  const edit=room.pages.get(access.tab);
+  await edit.setContent('<textarea autofocus></textarea>');
+  await edit.locator('textarea').focus();
+  const edits=[{op:'text',text:'문서X'},{op:'key',key:'Backspace'},{op:'text',text:' A'}];
+  assert.equal((await request(owner,{...inputScope,events:edits})).status(),200);
+  assert.equal(await edit.locator('textarea').inputValue(),'문서 A');
+  const stream=await fetch(base+'browser',{method:'POST',headers:{Origin:origin,Cookie:'web_session='+k.owner,Accept:'text/event-stream','Content-Type':'application/json'},
+    body:JSON.stringify({...inputScope,op:'watch',after:-1,frameId:0})});
+  assert.equal(stream.headers.get('content-type'),'text/event-stream');
+  const reader=stream.body.getReader(),decoder=new TextDecoder();
+  assert.ok(!(await reader.read()).done);
+  assert.equal((await owner.request.post(base+'api',{headers:{Origin:origin},data:{action:'logout'}})).status(),200);
+  let endOfStream='';
+  while(true){const chunk=await reader.read();if(chunk.done)break;endOfStream+=decoder.decode(chunk.value);}
+  assert.ok(endOfStream.includes('"status": 401'),'logout revokes an open frame stream');
   console.log('PASS: text clipboard (separate Chromium processes, Korean, cross-origin frame, native paste, password and empty selection, denied OS permission), globe placement, owner/phone/anonymous, second viewer, restored tabs, deletion, real MCP image/region/Korean/drag/download, revoke and close');
  } finally{mcp?.kill();proc.kill();server?.close();await clientBrowser?.close();await browser?.close();}
 }

@@ -70,10 +70,26 @@ class Room {
     this.cast = null;
   }
   async run(request) {
+    if (request.op==='inputs') {
+      check(request.viewer && !request.turn,'뷰어 권한 필요',403);
+      const events=request.events;
+      const allowed=['down','pointerMove','up','scroll','text','key'];
+      check(Array.isArray(events) && events.length>0 && events.length<=32 && events.every(e=>
+        e && allowed.includes(e.op) && Object.keys(e).every(k=>['op','x','y','dy','text','key'].includes(k))
+      ),'입력 묶음 오류',400);
+      let last;
+      for (const event of events) {
+        // Re-enter the queue so a popup, tab switch or takeover can invalidate the remaining inputs.
+        last=await this.run({...event,viewer:request.viewer,chat:request.chat,tab:request.tab,lease:request.lease});
+      }
+      return last;
+    }
     if (request.op !== 'watch') {
       return this.enqueue(async () => {
+        const mode=this.current?.mode;
         const result = await this.handle(request);
-        if (!['frame','tabs','prune'].includes(request.op)) this.changed();
+        const plainInput=['down','pointerMove','up','scroll','text','key'].includes(request.op);
+        if ((!plainInput || mode!==this.current?.mode) && !['frame','tabs','prune'].includes(request.op)) this.changed();
         return {...result,revision:this.version};
       });
     }
@@ -102,11 +118,11 @@ class Room {
     this.stopCast();
     await page.bringToFront();
     const cdp = await this.context.newCDPSession(page);
-    const cast = this.cast = {page,cdp,id:0,image:null};
+    const cast = this.cast = {page,cdp,id:0,image:null,acks:[]};
     cdp.on('Page.screencastFrame', frame => {
-      cdp.send('Page.screencastFrameAck',{sessionId:frame.sessionId}).catch(()=>{});
       if (this.cast !== cast) return;
       if (!this.current?.viewer || this.current.until<Date.now()) {this.stopCast();return;}
+      cast.acks.push(frame.sessionId);
       cast.image=frame.data;
       this.changed();
       cast.id=this.version;
@@ -311,6 +327,11 @@ class Room {
       case 'watch': {
         check(!r.turn,'뷰어 권한 필요',403);
         const cast=await this.startCast(page);
+        // Chrome has a small in-flight frame window. Free it when the last image
+        // was consumed, so a slow viewer doesn't continually encode discarded JPEGs.
+        if(r.frameId===cast.id){
+          for(const sessionId of cast.acks.splice(0))cast.cdp.send('Page.screencastFrameAck',{sessionId}).catch(()=>{});
+        }
         if (!cast.history) {
           const h=await cast.cdp.send('Page.getNavigationHistory');
           cast.history={canBack:h.currentIndex>0,canForward:h.currentIndex<h.entries.length-1};
@@ -388,7 +409,9 @@ class Room {
       }
       default: check(false,'지원하지 않는 작업입니다.',400);
     }
-    if (['watch','open','resume','navigate','select','back','forward','reload'].includes(r.op)) {
+    const titleDue=r.op==='watch' && Date.now()>=(this.cast?.nextTitle||0);
+    if (titleDue || ['open','resume','navigate','select','back','forward','reload'].includes(r.op)) {
+      if(this.cast?.page===page)this.cast.nextTitle=Date.now()+1000;
       tab.title=(await page.title().catch(()=>'' )).slice(0,160);
     }
     return {...extra,revision:this.version,lease:current.lease,mode:current.mode,tab:tab.id,url:describe(tab).url,width,height,region:current.region,pointer:current.pointer,

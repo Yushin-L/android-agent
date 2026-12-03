@@ -4,6 +4,7 @@ import io
 import json
 import os
 import sqlite3
+import time
 from contextlib import closing, contextmanager
 from pathlib import Path
 from urllib.error import HTTPError, URLError
@@ -13,8 +14,8 @@ import library
 from store import Error, digest, ident, require, transaction
 
 TOKEN = Path('/run/browser-control/token')
-OPS = {'tabs','copySelection','open','frame','release','watch','park','resume','resize','down','pointerMove','up','take','back','forward','reload','select','new','closeTab','navigate','click','drag','move','key','text','scroll','download','region'}
-FIELDS = {'lease','tab','target','url','mode','x','y','toX','toY','dy','text','key','clip','width','height','frameId','after'}
+OPS = {'inputs','tabs','copySelection','open','frame','release','watch','park','resume','resize','down','pointerMove','up','take','back','forward','reload','select','new','closeTab','navigate','click','drag','move','key','text','scroll','download','region'}
+FIELDS = {'events','lease','tab','target','url','mode','x','y','toX','toY','dy','text','key','clip','width','height','frameId','after'}
 
 
 def remote(payload):
@@ -59,7 +60,7 @@ def authorize(db, handler, data, internal):
 
 def handle(handler,data,internal):
     op=data.get('op')
-    require(op in (OPS-{'copySelection','open','release','watch','park','resume','resize','down','pointerMove','up','take'}|{'claim'} if internal else OPS),'브라우저 작업 오류')
+    require(op in (OPS-{'inputs','copySelection','open','release','watch','park','resume','resize','down','pointerMove','up','take'}|{'claim'} if internal else OPS),'브라우저 작업 오류')
     path=handler.server.db_path
     with read_access(path) as db:
         chat,space,authority=authorize(db,handler,data,internal)
@@ -94,6 +95,42 @@ def handle(handler,data,internal):
             result['path']=relative
     return result
 
+
+
+def stream_frames(handler, data):
+    # handle() checks the owner, conversation and Origin both before and after every watch.
+    frame = handle(handler, data, False)
+    handler.send_response(200)
+    handler.send_header('Content-Type', 'text/event-stream')
+    handler.send_header('Cache-Control', 'no-store, no-transform')
+    handler.send_header('X-Accel-Buffering', 'no')
+    handler.send_header('Connection', 'close')
+    handler.end_headers()
+    handler.close_connection = True
+    end = time.monotonic() + 45
+    # Reopening acknowledges consumption and bounds stale frames on slower connections.
+    frames = sent = 0
+    try:
+        while True:
+            started = time.monotonic()
+            payload = b'data:'+json.dumps(frame, separators=(',', ':')).encode()+b'\n\n'
+            handler.wfile.write(payload)
+            sent += len(payload)
+            frames += int(bool(frame.get('image')))
+            handler.wfile.flush()
+            if started >= end or frames >= 10 or sent >= 384 * 1024:
+                return
+            if frame.get('image'):
+                # Bound animated pages. No extra wait after an input-only/idle notification.
+                time.sleep(max(0, 1/30 - (time.monotonic()-started)))
+            data = dict(data, after=frame['after'], frameId=frame['frameId'])
+            try:
+                frame = handle(handler, data, False)
+            except Error as error:
+                handler.wfile.write(b'data:'+json.dumps({'status':error.status,'error':str(error)}).encode()+b'\n\n')
+                return
+    except (BrokenPipeError, ConnectionResetError, TimeoutError):
+        return
 
 def clean_removed(path,stop):
     while not stop.wait(30):

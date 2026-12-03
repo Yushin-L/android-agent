@@ -34,7 +34,7 @@ spec:
         seccompProfile: {type: Localhost, localhostProfile: profiles/anxious-runner-userns-v1.json}
       containers:
         - name: chromium
-          image: docker.io/android-agent/browser:m10.6-panel
+          image: docker.io/android-agent/browser:m10.7-latency
           imagePullPolicy: Never
           securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
           startupProbe:
@@ -43,8 +43,8 @@ spec:
             failureThreshold: 30
           readinessProbe: {exec: {command: [curl, -fsS, --max-time, "2", "http://127.0.0.1:8791/health"]}}
           resources:
-            requests: {cpu: 150m, memory: 384Mi}
-            limits: {cpu: "2", memory: 1536Mi}
+            requests: {cpu: 250m, memory: 768Mi}
+            limits: {cpu: "2", memory: 3Gi}
           volumeMounts:
             - {name: profile, mountPath: /profile}
             - {name: mapping, mountPath: /room-state}

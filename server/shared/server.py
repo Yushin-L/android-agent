@@ -142,6 +142,8 @@ class Handler(BaseHTTPRequestHandler):
                 require(0<length<=48000,"요청 크기 초과",413)
                 data=json.loads(self.rfile.read(length))
                 require(isinstance(data,dict),"요청 형식 오류")
+                if self.path=="/shared/browser" and data.get("op")=="watch" and self.headers.get("Accept")=="text/event-stream":
+                    return browser_access.stream_frames(self,data)
                 result=browser_access.handle(self,data,self.path=="/internal/browser")
                 self.reply(200,json.dumps(result).encode())
                 return

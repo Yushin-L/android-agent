@@ -1,0 +1,18 @@
+# Compatibility route for previously shared trial links.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: manual-chrome
+  namespace: android-agent-download
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+    traefik.ingress.kubernetes.io/router.tls: "true"
+spec:
+  ingressClassName: traefik
+  tls: [{secretName: connection-ip-tls}]
+  rules:
+    - http:
+        paths:
+          - path: /shared/manual-chrome
+            pathType: Prefix
+            backend: {service: {name: shared-codex, port: {number: 8781}}}

@@ -29,3 +29,31 @@ docker build --platform linux/arm64 -f server/browser/Dockerfile.smoke -t androi
 docker save android-agent-browser-test:1.56.1 | sudo /usr/local/bin/k3s ctr images import -
 server/browser/smoke.sh
 ```
+
+## 웹 대화에서 사용
+
+[공유 웹](https://168.107.63.17/shared/)에서 대화를 선택하고 파일 옆 지구본을 누른다. 주소창에 주소나 검색어를 입력하고 페이지 안에서 클릭·한글 입력·드래그한다. 같은 대화의 새 웹 턴이 브라우저 도구를 호출하면 Codex가 조작한다. 사용자가 화면을 클릭하면 해당 턴은 입력을 멈춘다. 다른 브라우저 탭으로 이동하는 동안 화면 전송은 쉬고 돌아오면 이전 탭을 복원한다. 다른 창이 이미 사용 중이면 ‘이 창에서 계속’으로 돌아올 수 있다.
+
+운영 경로는 위의 n.eko 방 시험과 별도로 `live.yaml`이 관리한다. n.eko 정식 Google Chrome 기반 이미지에서 샌드박스를 켜고 단일 영속 프로필과 대화별 탭을 사용한다. 웹 패널은 활성 탭의 Chromium screencast에서 새로 그린 프레임을 받는다. 변화가 없으면 다음 프레임을 기다리는 동안 입력을 별도로 처리한다. 조작권과 예전 탭에서 지연된 요청을 검사한 뒤 그 탭에만 입력을 전달한다. 전용 릴레이가 공개 HTTPS 목적지로 연결한다. 외부에서 접근하는 주소는 기존 GitHub 소유자 로그인이 적용되는 공유 웹이다.
+
+배포에는 #80의 전용 네임스페이스·기본 차단 정책, 노드의 userns seccomp 프로필, 두 네임스페이스에 같은 값으로 생성한 `browser-control` Secret의 `token` 키가 필요하다. 노드의 기존 ARM64 Playwright 시험 이미지로 `server/browser/Dockerfile`을 빌드한다. 웹은 기존 배포 이미지 위에 `server/browser/Dockerfile.shared`를 프로젝트 루트 컨텍스트로 빌드한다. 두 이미지를 k3s에 가져온 후 `live.yaml`과 공유 웹 Deployment의 브라우저 Secret 마운트를 적용한다.
+
+통합 시험은 기존 공유 서버 소스가 있는 체크아웃에서 다음 명령으로 실행한다. 시험이 임시 DB와 프로필을 생성하고, 두 브라우저 클라이언트와 실제 stdio MCP를 거쳐 화면·탭 복원·권한 회수·한글 입력·드래그·다운로드를 확인한다.
+
+```sh
+docker run --rm --network none -e NODE_PATH=/opt/driver/node_modules -v "$PWD/server:/suite:ro" --entrypoint node android-agent-browser-test:1.56.1 /suite/browser/tests/live.cjs
+```
+
+실제 창의 백그라운드 탭 전환까지 시험하려면 같은 이미지에서 다음 명령을 실행한다. Xvfb에서 실행한 별도의 Chromium이 탭을 전환하여 실제 문서 가시성 이벤트를 발생시킨다.
+
+```sh
+docker run --rm --network none -e PANEL_HEADED=1 -e NODE_PATH=/opt/driver/node_modules -v "$PWD/server:/suite:ro" --entrypoint timeout android-agent-browser-test:1.56.1 70 xvfb-run -a node /suite/browser/tests/live.cjs
+```
+
+## 우측 패널의 데스크톱 Chrome
+
+웹 대화에서 지구본을 누르면 해당 대화의 실제 Google Chrome 탭을 연다. 사용자는 같은 패널에서 로그인하며, 기본 프로필은 수동 시험에 사용한 `manual-chrome` PVC의 `/profile/chrome`이다. `web-profile` PVC에는 기존 대화별 탭 매핑을 유지한다. 소유자가 대화에서 브라우저 작업을 요청하면 그 턴은 현재 대화의 모든 탭을 나열하고 선택할 수 있다. 팝업은 연 탭의 대화에 귀속된다. 이전 시험 주소는 일반 공유 웹의 브라우저 패널로 이동한다.
+
+Chrome은 X11 데스크톱에서 직접 실행한다. 서버 컨트롤러가 같은 Pod의 루프백에서 Chrome에 연결한다. 우측 패널은 선택한 탭의 화면을 표시하며 사용자의 클릭과 키 입력은 해당 탭에 전달된다. 한글 조합과 붙여넣기는 텍스트 편집 한 번으로 전달한다. 별도 데스크톱 뷰어는 필요하지 않다. 네임스페이스, 인증 토큰 및 빌드 전제 조건은 위와 같다.
+
+기존 수동 시험 배포에서 옮길 때는 시험 Chrome과 뷰어를 먼저 0개로 축소하고 Chrome Pod 종료를 기다린다. 같은 프로필 디렉터리를 동시에 열면 안 된다. 운영용 이미지를 빌드하고 가져온 후 `live.yaml`과 이전 주소용 `manual/kubernetes.yaml`, 공유 웹 Deployment를 적용한다. [기본 패널 연결 #89](https://github.com/Yushin-L/android-agent/issues/89)

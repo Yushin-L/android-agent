@@ -42,7 +42,7 @@
   return r;
  }
  function focusBoundary(){
-  const covered=(!panel.hidden||!$('filePanel').hidden)&&narrow.matches;
+  const covered=(!panel.hidden||!$('filePanel').hidden||!$('terminalPanel').hidden)&&narrow.matches;
   document.querySelector('.thread').inert=covered||$('app').classList.contains('navOpen');
   $('navigation').inert=covered;
  }
@@ -258,6 +258,7 @@
  window.closeSharedBrowser=()=>close();
  function open(op='open',keepFiles=false){
   if(!selected)return;
+  window.closeSharedTerminal?.();
   if(!keepFiles&&!$('filePanel').hidden)$('toggleFiles').click();
   session={chat:selected,connection:crypto.randomUUID(),queue:Promise.resolve(),revision:-1,after:-1,frameId:0};
   sessionStorage.setItem('shared.openBrowser',selected);
@@ -276,6 +277,7 @@
   return true;
  };
  window.browserPanelSync=(role,chat)=>{
+  window.terminalPanelSync?.(role,chat);
   const next=role==='web'?chat:'';
   const changed=next!==selected,restore=next&&sessionStorage.getItem('shared.openBrowser')===next;
   const reopen=!!session&&changed;

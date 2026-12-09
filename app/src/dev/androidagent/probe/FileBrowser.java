@@ -73,6 +73,7 @@ final class FileBrowser {
         dialog.setContentView(root);dialog.setOnDismissListener(d->{closed=true;generation++;if(folderDialog!=null)folderDialog.dismiss();});
         dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE|WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
     }
+    void syncPending(){if(showing())summary.setText("서버 파일 동기화 대기 중 · 다시 연결되면 갱신합니다");}
     void reload(String workspace){if(owner.equals(workspace)&&showing())load(false);}
     void show(){dialog.show();Window window=dialog.getWindow();window.setBackgroundDrawable(new ColorDrawable(activity.fileColor("background")));window.setLayout(-1,-1);load(true);}
     boolean showing(){return !closed&&dialog.isShowing();}
@@ -123,7 +124,7 @@ final class FileBrowser {
         create.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{String value=name.getText().toString().trim();
             if(value.isEmpty()||value.equals(".")||value.equals("..")||!WorkspaceFiles.safeName(value).equals(value)){name.setError("경로 구분자 없이 짧은 폴더 이름을 입력하세요");return;}
             create.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);String path=parent.isEmpty()?value:parent+"/"+value;
-            service.submit(()->{service.store.get(owner);java.nio.file.Files.createDirectory(service.files.resolve(owner,path));},error->{
+            service.submit(()->{service.store.get(owner);java.nio.file.Files.createDirectory(service.files.resolve(owner,path));service.sharedPhone.syncAfterEdit(owner);},error->{
                 if(closed||activity.isDestroyed()||!create.isShowing()){create.dismiss();return;}if(error!=null){name.setError("같은 이름이 있거나 폴더를 만들 수 없습니다");create.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(true);}else{create.dismiss();if(directory.equals(parent))load(false);}
             });
         });

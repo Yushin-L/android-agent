@@ -1,5 +1,5 @@
 """Private, device-scoped feedback conversations. No GitHub credentials or API calls."""
-import socket, ssl, hashlib, hmac, json, os, secrets, sqlite3, time
+import socket, ssl, hashlib, hmac, json, os, secrets, sqlite3, time, uuid
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 PREFIX='/android-agent-feedback'
@@ -12,9 +12,15 @@ class Backend:
   self.root=Path(root);self.root.mkdir(parents=True,exist_ok=True)
   self.db=sqlite3.connect(self.root/'feedback.sqlite');self.db.row_factory=sqlite3.Row
   self.db.executescript('''CREATE TABLE IF NOT EXISTS devices(token TEXT PRIMARY KEY);
+  CREATE TABLE IF NOT EXISTS device_owners(device TEXT PRIMARY KEY, ownerId TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS feedback(id INTEGER PRIMARY KEY AUTOINCREMENT, device TEXT NOT NULL, title TEXT NOT NULL, category TEXT NOT NULL, appVersion TEXT NOT NULL, androidVersion TEXT NOT NULL, status TEXT NOT NULL, created REAL NOT NULL, updated REAL NOT NULL);
   CREATE TABLE IF NOT EXISTS messages(id INTEGER PRIMARY KEY AUTOINCREMENT, feedback INTEGER NOT NULL, author TEXT NOT NULL, body TEXT NOT NULL, version TEXT, downloadUrl TEXT, created REAL NOT NULL);
-  CREATE TABLE IF NOT EXISTS mutations(device TEXT NOT NULL, request TEXT NOT NULL, payload TEXT NOT NULL, result TEXT NOT NULL, created REAL NOT NULL, PRIMARY KEY(device,request));''');self.db.commit();self.attempts=[]
+  CREATE TABLE IF NOT EXISTS mutations(device TEXT NOT NULL, request TEXT NOT NULL, payload TEXT NOT NULL, result TEXT NOT NULL, created REAL NOT NULL, PRIMARY KEY(device,request));''')
+  # Stable owner identity survives credential rotation and revoke/recovery. No token leaves this DB.
+  with self.db:
+   for row in self.db.execute('SELECT token FROM devices UNION SELECT device FROM feedback').fetchall():
+    self.db.execute('INSERT OR IGNORE INTO device_owners VALUES (?,?)',(row[0],str(uuid.uuid4())))
+  self.attempts=[]
  def own(self,device,number):
   if type(number)!=int or not self.db.execute('SELECT 1 FROM feedback WHERE id=? AND device=?',(number,device)).fetchone():raise Error(404,'FEEDBACK_NOT_FOUND')
  def handle(self,path,auth,data):
@@ -29,7 +35,10 @@ class Backend:
    token=secrets.token_urlsafe(32);device=pair.get('device',digest(token))
    # A recovery code can migrate this owner's existing conversations to a new token.
    with self.db:
+    prior=self.db.execute('SELECT ownerId FROM device_owners WHERE device=?',(device,)).fetchone()
+    owner=prior[0] if prior else str(uuid.uuid4())
     self.db.execute('INSERT INTO devices VALUES (?)',(digest(token),))
+    self.db.execute('INSERT INTO device_owners VALUES (?,?)',(digest(token),owner))
     if device!=digest(token):
      self.db.execute('UPDATE feedback SET device=? WHERE device=?',(digest(token),device))
      self.db.execute('UPDATE mutations SET device=? WHERE device=?',(digest(token),device))
@@ -37,6 +46,11 @@ class Backend:
    (self.root/'pair.json').unlink();return {'token':token}
   device=digest(auth.removeprefix('Bearer '))
   if not auth.startswith('Bearer ') or not self.db.execute('SELECT 1 FROM devices WHERE token=?',(device,)).fetchone():raise Error(401,'DEVICE_NOT_REGISTERED')
+  if path==PREFIX+'/identity':
+   if data:raise Error(400,'INVALID_FIELDS')
+   owner=self.db.execute('SELECT ownerId FROM device_owners WHERE device=?',(device,)).fetchone()
+   if not owner:raise Error(503,'OWNER_UNAVAILABLE')
+   return {'ownerId':owner[0],'scopes':['feedback','skills'],'schemaVersion':1}
   if path==PREFIX+'/revoke':
    with self.db:self.db.execute('DELETE FROM devices WHERE token=?',(device,))
    return {'revoked':True}
@@ -91,7 +105,9 @@ class Handler(BaseHTTPRequestHandler):
   except Exception:self.reply(500,{'error':'SERVER_ERROR'})
  def reply(self,status,data):
   raw=json.dumps(data).encode();self.send_response(status);self.send_header('Content-Type','application/json');self.send_header('Content-Length',str(len(raw)));self.send_header('Cache-Control','no-store');self.end_headers();self.wfile.write(raw)
-if __name__=='__main__':
+def serve():
  socket.setdefaulttimeout(10)
- server=HTTPServer(('0.0.0.0',8080),Handler);server.backend=Backend(os.environ['STATE_DIR'])
+ server=HTTPServer(('0.0.0.0',int(os.environ.get('PORT','8080'))),Handler);server.backend=Backend(os.environ['STATE_DIR'])
  tls=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);tls.minimum_version=ssl.TLSVersion.TLSv1_2;tls.load_cert_chain('/secrets/tls.crt','/secrets/tls.key');server.socket=tls.wrap_socket(server.socket,server_side=True);server.serve_forever()
+
+if __name__=='__main__':serve()

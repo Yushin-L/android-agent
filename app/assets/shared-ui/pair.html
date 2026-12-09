@@ -1,0 +1,14 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'none'; base-uri 'none'"><title>휴대폰 연결</title>
+<style>
+:root{color-scheme:light dark;--bg:#f8faf9;--paper:#fff;--ink:#18221d;--muted:#53665a;--line:#dce6df;--accent:#087f5b;--on:#fff;font:100%/1.59 system-ui,sans-serif;color:var(--ink);background:var(--bg)}
+@media(prefers-color-scheme:dark){:root{--bg:#151d19;--paper:#1c2620;--ink:#e3ede6;--muted:#b0c1b5;--line:#394a3f;--accent:#80d9af;--on:#122c1e}}
+*{box-sizing:border-box}body{margin:0}main{max-width:28rem;min-height:100vh;margin:auto;padding:clamp(1rem,6vh,3rem) 1.25rem;background:var(--paper)}h1{font-size:1.4rem;margin:.6rem 0}p{color:var(--muted);margin:.5rem 0 1.5rem}label,button,input{display:block;width:100%}input,button{font:inherit;color:inherit;padding:.6rem .8rem;border-radius:.65rem}input{margin:.35rem 0 1rem;border:1px solid var(--line);background:var(--bg)}button{background:var(--accent);color:var(--on);border:0;font-weight:600}button:disabled{opacity:.5}input:focus-visible,button:focus-visible{outline:2px solid var(--accent)}#status{margin-top:1rem}
+</style></head><body><main><strong>Android Agent</strong><h1>휴대폰 연결</h1><p>웹의 설정에서 휴대폰 연결을 열고 6자리 코드를 발급하세요.</p><form><label>공유 서버 주소<input id="origin" required type="url" value="https://168.107.63.17" autocapitalize="none" spellcheck="false"></label><label>연결 코드<input id="code" required inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code"></label><button disabled>연결</button></form><p id="status" role="status"></p></main><script>
+const form=document.querySelector('form'),button=form.querySelector('button'),statusLabel=document.querySelector('#status');
+addEventListener('message',event=>{
+ if(event.data!=='pair-phone'||!event.ports[0])return;
+ const port=event.ports[0];button.disabled=false;
+ port.onmessage=event=>{button.disabled=false;statusLabel.textContent=event.data;};
+ form.onsubmit=event=>{event.preventDefault();button.disabled=true;statusLabel.textContent='연결 중…';port.postMessage(JSON.stringify({origin:form.querySelector('#origin').value.trim(),code:form.querySelector('#code').value}));};
+});
+</script></body></html>

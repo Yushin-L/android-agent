@@ -1,30 +1,59 @@
 #!/usr/bin/env python3
-"""Prepare pinned Android runtime without executing npm install scripts."""
-import base64, hashlib, json, sys, tarfile
+"""Prepare APK-native executables from pinned Termux aarch64 packages."""
+import hashlib
+import json
+import subprocess
+import sys
+import tarfile
 from pathlib import Path
-ROOT=Path(__file__).resolve().parent
-VERSION='0.156.1-termux.1'
-SRI='sha512-LU0f2T4XqbA9XAZ2jR9aDAtdQ37iJguSrTrcBsEfFe761vFxVJdumkSoJzIYlpBZ/v6oO3IaHvdau3wgkEXDGw=='
-archive=Path(sys.argv[1])
-assert 'sha512-'+base64.b64encode(hashlib.sha512(archive.read_bytes()).digest()).decode()==SRI,'archive integrity mismatch'
-mapping={'package/bin/codex.bin':'payload/libcodex.so','package/bin/codex-code-mode-host':'payload/libcodex-codehost.so','package/bin/libc++_shared.so':'payload/libc++_shared.so','package/LICENSE':'assets/CODEX-LICENSE','package/NOTICE':'assets/CODEX-NOTICE'}
-original={}
-with tarfile.open(archive) as tar:
- for member,path in mapping.items():
-  data=tar.extractfile(member).read();original[path]=hashlib.sha256(data).hexdigest()
-  (ROOT/path).parent.mkdir(parents=True,exist_ok=True);(ROOT/path).write_bytes(data)
-  if path.startswith('payload/'):(ROOT/path).chmod(0o755)
-# APK installation extracts lib*.so only; match the helper basename, as AGENTCODI does.
-# Pin both the archive and an unambiguous nearby constant. Do not patch diagnostics.
-p=ROOT/'payload/libcodex.so';data=p.read_bytes()
-needle=b'codex-package.jsoncodex-code-mode-hostzshbincodex-resources'
-assert data.count(needle)==1,'unexpected runtime layout'
-offset=data.index(needle)+len(b'codex-package.json')
-old=b'codex-code-mode-host';new=b'libcodex-codehost.so';assert len(old)==len(new)
-data=data[:offset]+new+data[offset+len(old):];p.write_bytes(data)
-legacy=ROOT/'payload/libcodex-code-mode-host.so'
-if legacy.exists():legacy.unlink()
-record={'package':'@mmmbuto/codex-cli-termux','version':VERSION,'source':'https://github.com/DioNanos/codex-termux','tarball':f'https://registry.npmjs.org/@mmmbuto/codex-cli-termux/-/codex-cli-termux-{VERSION}.tgz','integrity':SRI,'unmodifiedBinaries':False,'originalSha256':original,'patch':{'purpose':'APK-installed helper basename','offset':offset,'from':old.decode(),'to':new.decode()},'files':{v:hashlib.sha256((ROOT/v).read_bytes()).hexdigest() for v in mapping.values()}}
-(ROOT/'assets/runtime-provenance.json').write_text(json.dumps(record,indent=2)+'\n')
-(ROOT/'assets/ANDROID-INTEGRATION-NOTICE').write_text('Android Agent diagnostic integration: Codex Termux '+VERSION+'.\nThe app-server executable has one equal-length helper basename change from codex-code-mode-host to libcodex-codehost.so for APK nativeLibraryDir extraction. See runtime-provenance.json for exact archive integrity, byte offset, and original/modified SHA-256 hashes. No other executable bytes were changed.\n')
-print('Verified archive and prepared Android payload; helper basename offset',offset)
+
+ROOT = Path(__file__).resolve().parent
+downloads = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "downloads"
+version = "0.172.0"
+packages = [
+    ("c/codex/codex_0.172.0_aarch64.deb", "5998bb3ec96eef82c29c4f9a17f996dc5736d784d286b94df0f0ba9cf7d364c1", {
+        "bin/codex": "payload/libcodex.so", "bin/codex-code-mode-host": "payload/libcodex-codehost.so",
+        "share/doc/codex/LICENSE": "assets/CODEX-LICENSE", "share/doc/codex/NOTICE": "assets/CODEX-NOTICE"}),
+    ("o/openssl/openssl_1:3.6.5_aarch64.deb", "a2fb7856875e63ef6b90442752e05974813372c3ca86d2513a78ea43c67a0f8b", {
+        "lib/libssl.so.3": "payload/libssl_3.so", "lib/libcrypto.so.3": "payload/libcrypto_3.so"}),
+]
+files = {}
+sources = []
+for path, checksum, members in packages:
+    deb = downloads / Path(path).name
+    if hashlib.sha256(deb.read_bytes()).hexdigest() != checksum:
+        raise ValueError(f"{deb.name}: archive SHA-256 mismatch")
+    sources.append(dict(url="https://packages.termux.dev/apt/termux-main/pool/main/" + path, sha256=checksum))
+    with subprocess.Popen(["ar", "p", str(deb), "data.tar.xz"], stdout=subprocess.PIPE) as ar:
+        with tarfile.open(fileobj=ar.stdout, mode="r|xz") as tar:
+            for entry in tar:
+                relative = entry.name.removeprefix("./data/data/com.termux/files/usr/")
+                if relative in members and entry.isfile():
+                    files[members[relative]] = tar.extractfile(entry).read()
+        if ar.wait() or not set(members.values()) <= files.keys():
+            raise ValueError(f"{deb.name}: incomplete package")
+original = {path: hashlib.sha256(data).hexdigest() for path, data in files.items()}
+# Android extracts lib*.so from the APK. Keep all ELF string lengths and offsets stable.
+for path, data in files.items():
+    if path.startswith("payload/"):
+        for old, new in [(b"libssl.so.3", b"libssl_3.so"), (b"libcrypto.so.3", b"libcrypto_3.so")]:
+            if old == b"libssl.so.3" and path.endswith("libcrypto_3.so"):
+                continue
+            assert data.count(old + b"\0") == 1 and len(old) == len(new)
+            data = data.replace(old + b"\0", new + b"\0")
+    if path == "payload/libcodex.so":
+        for context in [b"androidaarch64codex-code-mode-hostcodex-package.json",
+                        b"codex-code-mode-host/opt/homebrew/usr/local"]:
+            assert data.count(context) == 1
+            data = data.replace(context, context.replace(b"codex-code-mode-host", b"libcodex-codehost.so"))
+    dest = ROOT / path
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_bytes(data)
+    if path.startswith("payload/"):
+        dest.chmod(0o755)
+record = dict(package="termux-main/codex", version=version, sources=sources, originalSha256=original,
+              files={p: hashlib.sha256((ROOT / p).read_bytes()).hexdigest() for p in files})
+(ROOT / "assets/runtime-provenance.json").write_text(json.dumps(record, indent=2) + "\n")
+(ROOT / "assets/ANDROID-INTEGRATION-NOTICE").write_text(
+    f"Termux Codex {version} and OpenSSL 3.6.5 (Apache-2.0). Helper and shared-library basenames adapted "
+    "for APK extraction. Sources and original/packaged SHA-256 hashes are in runtime-provenance.json.\n")

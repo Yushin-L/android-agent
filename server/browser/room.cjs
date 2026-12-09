@@ -1,6 +1,7 @@
 'use strict';
 const {randomUUID} = require('node:crypto');
 const {installDocument, documentURL} = require('./document-tab.cjs');
+const {ElementRefs,readPage} = require('./page-tools.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 
@@ -102,6 +103,7 @@ class Room {
     this.pages = new Map();
     this.downloads = new Map();
     this.current = null;
+    this.refs = new ElementRefs();
     this.deniedTurns = new Set();
     this.queue = Promise.resolve();
     this.version = 0;
@@ -134,7 +136,7 @@ class Room {
         const mode=this.current?.mode;
         const result = await this.handle(request);
         const plainInput=['down','pointerMove','up','scroll','text','key'].includes(request.op);
-        if ((!plainInput || mode!==this.current?.mode) && !['frame','tabs','prune','hover'].includes(request.op)) this.changed();
+        if ((!plainInput || mode!==this.current?.mode) && !['frame','tabs','read_page','find','prune','hover'].includes(request.op)) this.changed();
         return {...result,revision:this.version};
       });
     }
@@ -237,6 +239,7 @@ class Room {
       this.downloads.set(tab.id, download);
     });
     page.on('framenavigated', frame => {
+      if (frame === page.mainFrame() && this.current && this.chats[this.current.chat]?.selected===tab.id) this.refs.clear();
       if (frame !== page.mainFrame() || !(frame.url().startsWith('https:') || frame.url()==='about:blank')) return;
       if (this.cast?.page===page) this.cast.history=null;
       if(this.pages.get(tab.id)!==page)return;
@@ -273,12 +276,16 @@ class Room {
   }
   revoke() {
     if (this.current?.turn) this.deniedTurns.add(this.current.turn);
+    this.refs.clear();
     this.current = null; this.stopCast();
   }
   async handle(r) {
+    if (['read_page','find'].includes(r.op) || r.ref!==undefined) check(r.turn && !r.viewer,'웹 턴 권한 필요',403);
+    if (r.ref!==undefined) check(r.op==='click' && typeof r.ref==='string' && r.x===undefined && r.y===undefined,'요소 참조 입력 오류',400);
     if (r.op === 'copySelection') check(r.viewer && !r.turn,'웹 소유자 권한 필요',403);
     if (r.op === 'finish') {
       if (this.current?.turn === r.turn) {
+        this.refs.clear();
         if (this.current.viewer) { this.current.turn = null; this.current.mode = 'view'; }
         else this.revoke();
       }
@@ -425,6 +432,7 @@ class Room {
       await page.setViewportSize({width,height});
     }
     const point = (x,y) => check(Number.isInteger(x) && x>=0 && x<width && Number.isInteger(y) && y>=0 && y<height,'화면 좌표가 범위를 벗어났습니다.',400);
+    const refScope=r.turn+'|'+current.lease+'|'+tab.id;
     const native = !r.turn && this.nativeInput;
     if (native && ['open','resume','select','new','openFile','closeTab','down','key','text','scroll'].includes(r.op)) await native.focus(page);
     let extra = {};
@@ -468,7 +476,10 @@ class Room {
           if (r.op==='up') await this.endPointer(r.cancel?null:group);
         }
         break;
+      case 'read_page': extra=await readPage(page,r.max_chars); break;
+      case 'find': extra=await this.refs.find(page,refScope,r.query,r.role,r.limit); break;
       case 'click': case 'move': case 'drag':
+        if (r.ref!==undefined){await this.refs.click(page,refScope,r.ref);break;}
         point(r.x,r.y);
         if (r.op === 'drag') point(r.toX,r.toY);
         await page.mouse.move(r.x,r.y);
@@ -509,7 +520,7 @@ class Room {
           clip = {x,y,width:w,height:h};
         }
         extra.image = (await page.screenshot({type:'jpeg',quality:65,clip,timeout:4000})).toString('base64');
-        if (r.turn) extra.elements = (await page.locator('body').ariaSnapshot({timeout:1000}).catch(()=> '')).slice(0,4500);
+        if (r.turn) extra.elements = await readPage(page,4500).then(result=>result.text).catch(()=> '');
         break;
       }
       case 'download': {
@@ -522,6 +533,7 @@ class Room {
       }
       default: check(false,'지원하지 않는 작업입니다.',400);
     }
+    if (['read_page','find'].includes(r.op)) return {...extra,lease:current.lease,tab:tab.id};
     const titleDue=r.op==='watch' && Date.now()>=(this.cast?.nextTitle||0);
     if (titleDue || ['open','resume','navigate','select','back','forward','reload'].includes(r.op)) {
       if(this.cast?.page===page)this.cast.nextTitle=Date.now()+1000;

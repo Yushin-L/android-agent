@@ -1,0 +1,6 @@
+FROM ubuntu:24.04
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends python3-cryptography ca-certificates tzdata && rm -rf /var/lib/apt/lists/*
+WORKDIR /opt/credentials
+COPY calendar_events.py calendar_oauth.py calendar_web.py credential_broker.py ./
+ENV PYTHONDONTWRITEBYTECODE=1
+ENTRYPOINT ["python3","credential_broker.py"]

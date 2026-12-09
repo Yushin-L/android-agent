@@ -1,0 +1,8 @@
+[Unit]
+Description=Twice daily IP certificate renewal check
+[Timer]
+OnCalendar=*-*-* 00,12:15:00
+RandomizedDelaySec=1800
+Persistent=true
+[Install]
+WantedBy=timers.target

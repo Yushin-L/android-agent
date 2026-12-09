@@ -27,6 +27,11 @@ public class DocumentFeaturesTest {
   check(files.linkedFile(a,"",files.resolve(a,"dir/nested/file.md").toString()).equals("dir/nested/file.md"));
   check(files.linkedFile(a,"",files.resolve(a,"dir/nested/file.md").toUri().toString()).equals("dir/nested/file.md"));
   check(files.linkedFile(a,"","dir/nested/file.md#heading").equals("dir/nested/file.md"));
+  String serverBase="/state/data/workspaces/"+b+"/";
+  check(files.linkedEntry(a,"",serverBase+"dir/nested/",b).equals("dir/nested"));
+  check(files.linkedEntry(a,"",serverBase+"dir/nested/file.md",b).equals("dir/nested/file.md"));
+  reject(()->files.linkedEntry(a,"",serverBase+"dir",a));
+  reject(()->files.linkedEntry(a,"",serverBase+"%2e%2e/dir",b));
   check(files.linkedFile(a,"dir/index.md","nested/file.md").equals("dir/nested/file.md"));
   check(files.linkedFile(a,"dir/nested/file.md","#heading").equals("dir/nested/file.md"));
   files.write(a,"한 글.md","text",false);check(files.linkedFile(a,"",files.resolve(a,"한 글.md").toUri().toASCIIString()).equals("한 글.md"));

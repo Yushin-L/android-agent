@@ -71,9 +71,17 @@ async function readJson(response){
 }
 async function api(action,fields={}){
  if(phoneApp&&role==='phone'&&(action.startsWith('credential_')||action==='remove_space'))return phoneSetting(action,fields);
- return readJson(await request(action.startsWith('credential_')?'credentials':'api',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,...fields})}));
+ const options={method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,...fields})};
+ // A stalled status poll must release the refresh loop so subsequent polls can reconnect.
+ const controller=['bootstrap','list','read'].includes(action)?new AbortController():null;
+ let timeout;
+ if(controller){options.signal=controller.signal;timeout=setTimeout(()=>controller.abort(),12000);}
+ try{return await readJson(await request(action.startsWith('credential_')?'credentials':'api',options));}
+ finally{clearTimeout(timeout);}
 }
 const expandedSpaces=new Set();
+const chatPageSize=10;
+const chatLimits=new Map();
 let activeSpace='',creatingChat=false,catalog=null;
 const mobile=matchMedia('(max-width:700px)');
 function navigation(open){
@@ -130,9 +138,9 @@ function navigationMenu(e){
 }
 el('spaceList').oncontextmenu=navigationMenu;
 el('spaceList').onkeydown=navigationMenu;
-function renderNavigation(spaces,chats){
+function renderNavigation(spaces,chats,focusId){
  const list=el('spaceList');
- const signature=JSON.stringify([spaces.map(s=>[s.id,s.title]),chats.map(c=>[c.id,c.space,c.title,c.state]),space,chat,[...expandedSpaces]]);
+ const signature=JSON.stringify([spaces.map(s=>[s.id,s.title]),chats.map(c=>[c.id,c.space,c.title,c.state,c.lastResponseAt!=null]),space,chat,[...expandedSpaces],[...chatLimits]]);
  if(list.dataset.items===signature)return;
  const focused=list.contains(document.activeElement)?document.activeElement:null;
  const fragment=document.createDocumentFragment();
@@ -156,7 +164,15 @@ function renderNavigation(spaces,chats){
    conversations.setAttribute('aria-label',item.title+' 대화 목록');
    button.setAttribute('aria-controls',conversations.id);
    const children=chats.filter(c=>c.space===item.id);
-   for(const c of children){
+   const limit=chatLimits.get(item.id)||chatPageSize;
+   const selected=children.find(c=>c.id===chat);
+   let visible=children.slice(0,limit);
+   if(selected&&selected.lastResponseAt==null){
+    visible=[selected,...children.filter(c=>c!==selected).slice(0,limit-1)];
+   }else if(selected&&!visible.includes(selected)){
+    visible[limit-1]=selected;
+   }
+   for(const c of visible){
     const row=document.createElement('li'),link=document.createElement('button'),title=document.createElement('span');
     link.dataset.id=c.id;link.title=c.title;link.setAttribute('aria-current',String(chat===c.id));
     title.textContent=c.title;link.append(title);
@@ -165,6 +181,20 @@ function renderNavigation(spaces,chats){
     }
     link.onclick=()=>{noticeId=null;space=item.id;choose(c.id);showCatalog(catalog);draw(false);navigation(false);refresh();if(mobile.matches)el('toggleNav').focus();};
     link.setAttribute('aria-haspopup','menu');row.append(link);conversations.append(row);
+   }
+   const remaining=children.length-visible.length;
+   if(remaining>0){
+    const row=document.createElement('li'),more=document.createElement('button');
+    more.type='button';more.dataset.more=item.id;more.className='moreChats';
+    more.textContent='이전 대화 더보기 · '+remaining+'개 남음';
+    more.setAttribute('aria-controls',conversations.id);
+    more.onclick=()=>{
+     chatLimits.set(item.id,limit+chatPageSize);
+     const visibleIds=new Set(visible.map(c=>c.id));
+     const firstNew=children.find(c=>!visibleIds.has(c.id));
+     renderNavigation(spaces,chats,firstNew.id);
+    };
+    row.append(more);conversations.append(row);
    }
    if(!children.length){
     const empty=document.createElement('li');empty.className='noChats';const create=document.createElement('button');create.textContent='첫 대화 만들기';
@@ -176,9 +206,11 @@ function renderNavigation(spaces,chats){
   fragment.append(entry);
  }
  list.replaceChildren(fragment);list.dataset.items=signature;
- if(focused){
-  const buttons=Array.from(list.querySelectorAll('button'));
-  const replacement=buttons.find(b=>focused.dataset.space?b.dataset.space===focused.dataset.space:b.dataset.id===focused.dataset.id);
+ if(focusId){
+  list.querySelector('button[data-id="'+CSS.escape(focusId)+'"]')?.focus();
+ }else if(focused){
+  const key=['id','space','more'].find(k=>focused.dataset[k]);
+  const replacement=key&&Array.from(list.querySelectorAll('button')).find(b=>b.dataset[key]===focused.dataset[key]);
   (replacement||list.querySelector('.spaceRow[aria-current=true]')||el('addSpace')).focus({preventScroll:true});
  }
 }
@@ -323,6 +355,55 @@ setChatSize(localStorage.getItem('chatFontPercent'));
 function saveChatSize(value){setChatSize(value);localStorage.setItem('chatFontPercent',String(value));}
 el('chatSize').oninput=e=>saveChatSize(e.target.value);
 el('resetChatSize').onclick=()=>saveChatSize(100);
+function showTurnProgress(turn,connected=true){
+ let label=turn&&!['completed','record'].includes(turn.state)?labels[turn.state]:'';
+ let moving=false,compacting=false;
+ if(turn?.state==='running'||turn?.state==='approval'){
+  const head=catalog?.chats.find(c=>c.id===turn.chat&&c.lastSeq===turn.seq);
+  if(!connected)label='서버 연결 확인 중';
+  else if(turn.stop)label='중단 요청됨';
+  else if(['requested','notified'].includes(turn.intentState))label='휴대폰에서 앱 실행 승인 대기';
+  else if(turn.intentState==='approved')label='앱 실행 결과 대기';
+  else if(turn.state==='running'){
+   if(head?.runnerAge>=60)label=turn.host==='phone'?'휴대폰 실행 상태 확인 중':'Ubuntu 실행 상태 확인 중';
+   else{
+    moving=true;
+    compacting=turn.compacting||turn.prompt?.trim()==='/compact';
+    if(compacting)label='대화 문맥 압축 중';
+   }
+  }
+ }
+ el('progress').classList.toggle('working',moving);
+ el('progress').classList.toggle('compacting',compacting);
+ const output=el('progressLabel');
+ if(output.textContent!==label)output.textContent=label;
+}
+function appendRequest(fragment,message,running){
+ const request=document.createElement('div');request.className='request';
+ if(message.files?.length){
+  const attachments=document.createElement('div');attachments.className='sentAttachments';
+  attachments.setAttribute('role','group');attachments.setAttribute('aria-label','보낸 첨부 파일');
+  for(const file of message.files){
+   const button=document.createElement('button');button.textContent=file.path.split('/').pop();
+   button.title=file.path+' · v'+file.version;button.onclick=()=>window.showFileVersion?.(file);
+   attachments.append(button);
+  }
+  request.append(attachments);
+ }
+ if(message.prompt){
+  const prompt=document.createElement('div');prompt.className='message user';
+  prompt.setAttribute('role','group');prompt.setAttribute('aria-label','내 메시지');prompt.textContent=message.prompt;
+  request.append(prompt);
+ }
+ if(message.delivery){
+  const status=document.createElement('small');
+  status.className='followupStatus';
+  status.textContent=({waiting:'전송 대기 중',next:'다음 응답 대기 중',sending:running?'현재 응답에 전달 중':'전달 결과 확인 필요',
+                       uncertain:'전달 결과 확인 필요',delivered:'진행 중 응답에 전달됨',cancelled:'전송 취소됨'})[message.delivery];
+  request.append(status);
+ }
+ if(request.childElementCount)fragment.append(request);
+}
 function draw(changed){
  el('composer').closest('.thread').classList.toggle('newConversation',Boolean(chat)&&!rows.size);
  const box=transcript,oldTop=box.scrollTop,first=changed&&!box.childElementCount;
@@ -331,23 +412,8 @@ function draw(changed){
   const focused=document.activeElement?.closest('#messages details[data-key]')?.dataset.key;
   const fragment=document.createDocumentFragment();
   for(const row of rows.values()){
-   const request=document.createElement('div');request.className='request';
-   if(row.files?.length){
-    const attachments=document.createElement('div');attachments.className='sentAttachments';
-    attachments.setAttribute('role','group');attachments.setAttribute('aria-label','보낸 첨부 파일');
-    for(const file of row.files){
-     const button=document.createElement('button');button.textContent=file.path.split('/').pop();
-     button.title=file.path+' · v'+file.version;button.onclick=()=>window.showFileVersion?.(file);
-     attachments.append(button);
-    }
-    request.append(attachments);
-   }
-   if(row.prompt){
-    const prompt=document.createElement('div');prompt.className='message user';
-    prompt.setAttribute('role','group');prompt.setAttribute('aria-label','내 메시지');prompt.textContent=row.prompt;
-    request.append(prompt);
-   }
-   if(request.childElementCount)fragment.append(request);
+   appendRequest(fragment,row);
+   for(const message of row.followups||[])appendRequest(fragment,message,active.has(row.state));
    const blocks=row.blocks?.length?row.blocks:(row.answer?[{text:row.answer}]:[]);
    for(const [index,block] of blocks.entries()){
     if(block.steps){fragment.append(showSteps(block,row.id+'-'+index,opened));continue;}
@@ -370,9 +436,7 @@ function draw(changed){
  }
  const last=Array.from(rows.values()).pop();
  pending=last&&active.has(last.state)?last:null;
- const stale=pending&&['running','approval'].includes(last.state)&&Date.now()/1000-last.stamp>45;
- const showState=last&&!['completed','record'].includes(last.state);
- el('progress').textContent=showState?labels[last.state]+(stale?' · 마지막 확인 '+new Date(last.stamp*1000).toLocaleTimeString():''):'';
+ showTurnProgress(last);
  if(noticeId&&rows.size&&!rows.has(noticeId)){
   el('status').textContent='이 알림의 요청을 찾을 수 없습니다.';
  }
@@ -384,15 +448,10 @@ function draw(changed){
  const intentWaiting=pending&&!pending.stop&&['requested','notified'].includes(pending.intentState);
  review.hidden=!(intentWaiting&&role==='phone'&&!staleNotice);
  if(intentWaiting){
-  el('progress').textContent='휴대폰에서 앱 실행 승인 대기';
   review.href='intent-review?'+new URLSearchParams({chat,id:pending.id,request:pending.intentRequest});
  }else review.removeAttribute('href');
- if(pending?.intentState==='approved')el('progress').textContent='앱 실행 결과 대기';
  el('approval').hidden=!(!staleNotice&&role==='phone'&&pending&&['phone_request','notified'].includes(pending.state));
  el('acknowledge').hidden=pending?.state!=='unknown';
- el('cancelTurn').hidden=!pending||pending.state==='unknown';
- el('cancelTurn').textContent=last?.stop?'중단 요청 전달 중':pending&&['running','approval'].includes(pending.state)?'응답 중단':'대기 요청 취소';
- el('cancelTurn').disabled=Boolean(last?.stop);
  el('empty').hidden=rows.size>0;
  el('emptyTitle').textContent=chat?'무엇을 도와드릴까요?':space?'대화가 없습니다':'작업 공간이 없습니다';
  el('emptyHint').textContent=chat?'':space?'이 작업 공간에서 첫 대화를 시작하세요.':'새 작업 공간을 만들어 대화를 시작하세요.';
@@ -437,6 +496,12 @@ function showCatalog(list){
  if(!chats.some(c=>c.id===chat))choose(chats.find(c=>c.id===wanted)?.id||chats[0]?.id||'');
  renderNavigation(list.spaces,allChats);
  const currentSpace=list.spaces.find(s=>s.id===space);
+ const calendarSettings=el('calendarSettings');
+ if(calendarSettings){
+  calendarSettings.hidden=!currentSpace||role!=='web'||phoneApp;
+  window.syncCalendarStatus?.(calendarSettings.hidden?'':space);
+  calendarSettings.querySelector('a').href='calendar/manage?'+new URLSearchParams({space});
+ }
  el('workspaceName').textContent=currentSpace?.title||'';
  el('workspaceModel').hidden=!space;
  el('scopeName').textContent='이 작업 공간 · '+(currentSpace?.title||'');
@@ -486,7 +551,7 @@ async function refresh(){
   }else draw(false);
   failures=0;
   if(el('status').dataset.network){el('status').textContent='';delete el('status').dataset.network;}
- }catch(e){failures++;if(!signedOut){el('status').textContent=e.message;el('status').dataset.network='1';}}
+ }catch(e){failures++;if(!signedOut){if(pending)showTurnProgress(pending,false);el('status').textContent=e.message;el('status').dataset.network='1';}}
  finally{
   busy=false;clearTimeout(refreshTimer);
   if(!signedOut&&!document.hidden)refreshTimer=setTimeout(refresh,refreshQueued?0:failures?Math.min(30000,2000*2**Math.min(failures-1,4)):pending?.state==='running'?1200:pending&&pending.state!=='unknown'?2500:6000);
@@ -666,7 +731,14 @@ function drawAttachments(){
  }));
 }
 function updateSend(){
- el('send').disabled=!chat||(Boolean(pending)&&el('prompt').value.trim()!=='/status')||uploading.has(chat)||(!el('prompt').value.trim()&&!attachments(chat).length);
+ const text=el('prompt').value.trim(),hasInput=Boolean(text||attachments(chat).length);
+ const stop=el('cancelTurn'),send=el('send');
+ const stopping=Boolean(pending&&pending.state!=='unknown'&&!hasInput);
+ stop.hidden=!stopping;send.hidden=stopping;
+ stop.disabled=Boolean(pending?.stop);
+ stop.title=pending?.stop?'중지 요청됨':pending&&['queued','phone_request','notified'].includes(pending.state)?'대기 요청 취소':'응답 중지';
+ stop.setAttribute('aria-label',stop.title);
+ send.disabled=!chat||!hasInput||uploading.has(chat)||(pending?.state==='unknown'&&text!=='/status');
 }
 function updateUploadStatus(){
  const info=uploadMessages.get(chat);
@@ -778,7 +850,7 @@ on('composer','submit',async()=>{
   el('status').textContent=last?'최근 요청 · '+(labels[last.state]||last.state):'아직 요청이 없습니다.';
   el('prompt').value='';el('prompt').dispatchEvent(new Event('input'));return;
  }
- if(pending||uploading.has(current))return;
+ if(pending?.state==='unknown'||uploading.has(current))return;
  const files=attachments(current);
  const prompt=[typed,...files.map(f=>'['+f.name+' v'+f.version+'](shared-file:'+f.id+')')].filter(Boolean).join('\n');
  if(!prompt)return;
@@ -800,8 +872,8 @@ on('composer','submit',async()=>{
   el('chatList')?.querySelector('[aria-current=true]')?.focus();return;
  }
  const key=keyFor(current,'request');let intent=JSON.parse(sessionStorage.getItem(key)||'null');
- if(!intent||intent.prompt!==prompt||intent.host!==host){intent={id:crypto.randomUUID(),prompt,host};sessionStorage.setItem(key,JSON.stringify(intent));}
- await api('send',{chat:current,...intent});sessionStorage.removeItem(key);
+ if(!intent||intent.prompt!==prompt||intent.host!==host){intent={id:crypto.randomUUID(),prompt,host,parent:pending?.id};sessionStorage.setItem(key,JSON.stringify(intent));}
+ await api(intent.parent?'followup':'send',{chat:current,...intent});sessionStorage.removeItem(key);
  if(current===chat){sessionStorage.removeItem(keyFor(current,'scroll'));followLatest();}
  const sent=new Set(files.map(f=>f.id));
  sessionStorage.setItem(keyFor(current,'attachments'),JSON.stringify(attachments(current).filter(f=>!sent.has(f.id))));

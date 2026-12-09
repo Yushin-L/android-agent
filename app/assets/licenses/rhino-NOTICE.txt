@@ -1,0 +1,4 @@
+Rhino 1.7.15 — Mozilla and contributors, MPL-2.0.
+Unmodified upstream binary: org.mozilla:rhino:1.7.15, interpreted by Android Agent.
+Corresponding source: https://github.com/mozilla/rhino/tree/Rhino1_7_15_Release
+License: rhino-MPL-2.0.txt in this directory.

@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>기기 연결 테스트 · Android Agent</title><link rel="stylesheet" href="style.css"><script src="diagnostics.js" defer></script><script src="signaling.js" defer></script><script src="probe.js" defer></script></head>
+<body><main>
+<header><p class="eyebrow">ANDROID AGENT · 연결 실험</p><h1>다른 기기와 연결하기</h1><p>한쪽에서 만든 6자리 숫자를 다른 기기에 입력하세요. 두 화면을 켜 둔 상태에서 시험합니다.</p></header>
+<section aria-labelledby="setup"><h2 id="setup">1. 연결 방식</h2>
+<label for="mode">시험할 경로</label><select id="mode"><option value="relay" selected>TURN 중계 연결 (기본)</option><option value="direct">직접 연결 시험</option></select>
+<p id="modeHelp" class="muted">우리 서버를 통해 기기를 연결합니다. 중계 인증 정보는 자동으로 가져옵니다.</p>
+<p class="muted">서버는 자동으로 설정됩니다. 중계 연결에 필요한 임시 인증 정보도 자동으로 가져옵니다.</p>
+<p class="muted">연결 정보는 코드 교환 서버에 잠시 보관되며, 교환 완료 또는 2분 뒤 삭제됩니다. 숫자 코드는 연결할 상대에게만 알려 주세요.</p>
+<div class="actions"><button id="create">6자리 코드 만들기</button><button id="reset" class="secondary">연결 종료·초기화</button></div>
+</section>
+<section aria-labelledby="exchange"><h2 id="exchange">2. 숫자 코드로 연결</h2><p id="instructions">한쪽에서 코드를 만들고 다른 기기에서 입력하세요. 응답은 자동으로 전달됩니다.</p>
+<label for="outgoing">이 기기의 연결 코드 · 2분 동안 유효</label><input id="outgoing" type="text" readonly aria-label="이 기기의 6자리 연결 코드" placeholder="아직 생성하지 않음"><button id="copy" class="secondary" disabled>숫자 코드 복사</button>
+<label for="incoming">다른 기기의 6자리 코드</label><input id="incoming" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="off" placeholder="예: 123456" aria-describedby="instructions"><button id="apply">연결하기</button>
+</section>
+<section aria-labelledby="resultTitle"><h2 id="resultTitle">3. 연결 결과</h2><p id="status" role="status" aria-live="polite">연결 전</p><dl><div><dt>실제 경로</dt><dd id="route">확인 전</dd></div><div><dt>데이터 왕복</dt><dd id="roundtrip">확인 전</dd></div><div><dt>연결 확인 번호</dt><dd id="verification">확인 전</dd></div></dl><p class="muted">양쪽 확인 번호가 같은지 확인하세요. 이 시험은 테스트 데이터만 주고받으며 대화·파일·에이전트 명령을 실행하지 않습니다.</p>
+<div class="actions"><button id="ping" disabled>데이터 왕복 시험</button><button id="report" class="secondary" disabled>진단 기록 복사</button></div><label for="reportText">진단 기록 · 주소와 비밀 제외</label><textarea id="reportText" rows="5" readonly></textarea><p class="muted">진단 0.26.0 · 연결 전·실패·종료 후에도 기록을 복사할 수 있습니다. 새 시험을 시작하거나 화면을 나가면 이전 기록이 사라집니다. 서버로 자동 전송하지 않습니다.</p><p id="error" role="alert"></p>
+</section><footer>연결이 끊기면 양쪽을 초기화하고 새 숫자 코드로 다시 연결하세요. 연결 종류 확인과 데이터 왕복을 모두 마쳐야 검증 성공으로 표시합니다.</footer>
+</main></body></html>

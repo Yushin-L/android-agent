@@ -1,0 +1,5 @@
+<resources>
+ <color name="widget_surface">#F8FAF9</color><color name="widget_button">#E2EFE7</color><color name="widget_ink">#18221D</color><color name="widget_muted">#5E6E65</color><color name="widget_accent">#087F5B</color>
+ <style name="WidgetText"><item name="android:fontFamily">@font/pretendard</item><item name="android:textColor">@color/widget_ink</item><item name="android:textSize">17sp</item></style>
+ <style name="WidgetButton" parent="WidgetText"><item name="android:minHeight">48dp</item><item name="android:gravity">center</item><item name="android:padding">8dp</item><item name="android:background">@drawable/widget_button</item><item name="android:textColor">@color/widget_accent</item></style>
+<color name="widget_user_bubble">#DCEFE3</color><color name="widget_input">#EDF3F0</color><color name="widget_outline">#BCCDC2</color><style name="WidgetMuted" parent="WidgetText"><item name="android:textColor">@color/widget_muted</item><item name="android:textSize">14sp</item></style></resources>

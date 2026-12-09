@@ -40,6 +40,9 @@ public final class WorkspaceStore {
             JSONArray old=data.getJSONArray("workspaces"), remaining=new JSONArray();
             for(int i=0;i<old.length();i++)if(!id.equals(old.getJSONObject(i).getString("id")))remaining.put(old.getJSONObject(i));
             data.put("workspaces",remaining);
+            JSONArray deleted=data.optJSONArray("deletedWorkspaces");
+            if(deleted==null){deleted=new JSONArray();data.put("deletedWorkspaces",deleted);}
+            deleted.put(id);
         });
     }
     public synchronized void attach(String workspace, String session) throws Exception {
@@ -73,6 +76,12 @@ public final class WorkspaceStore {
         if(draft.length()>8000) throw new IOException("DRAFT_TOO_LONG");
         mutate(() -> s.put("draft",draft).put("scrollY",Math.max(0,scrollY)));
     }
+    /** Reject stale editors after another surface has changed this session's draft. */
+    public synchronized boolean compareAndSaveUi(String workspace,String id,String expected,String draft,int scrollY)throws Exception{
+        JSONObject value=session(find(workspace),id);if(value==null)throw new IOException("SESSION_NOT_IN_WORKSPACE");
+        String current=value.optString("draft");if(!current.equals(expected)&&!current.equals(draft))return false;
+        saveUi(workspace,id,draft,scrollY);return true;
+    }
     public synchronized JSONArray attachments(String workspace,String id) throws Exception {
         JSONObject s=session(find(workspace),id);if(s==null)throw new IOException("SESSION_NOT_IN_WORKSPACE");
         return new JSONArray(s.optJSONArray("attachments")==null?"[]":s.getJSONArray("attachments").toString());
@@ -101,6 +110,18 @@ public final class WorkspaceStore {
     public synchronized void consumeAttachments(String workspace,String id,JSONArray sent)throws Exception{
         java.util.Set<String> paths=new java.util.HashSet<>();for(int i=0;i<sent.length();i++)paths.add(sent.getJSONObject(i).getString("path"));
         JSONArray current=attachments(workspace,id),remaining=new JSONArray();for(int i=0;i<current.length();i++)if(!paths.contains(current.getJSONObject(i).getString("path")))remaining.put(current.getJSONObject(i));attachments(workspace,id,remaining);
+    }
+    public synchronized java.util.Set<String> deletedIds()throws Exception{
+        java.util.Set<String> ids=new java.util.HashSet<>();
+        JSONArray deleted=data.optJSONArray("deletedWorkspaces");
+        if(deleted!=null)for(int i=0;i<deleted.length();i++)ids.add(deleted.getString(i));
+        return ids;
+    }
+    public synchronized boolean hasSession(String id)throws Exception{
+        if(id.isEmpty())return false;
+        JSONArray all=data.getJSONArray("workspaces");
+        for(int i=0;i<all.length();i++)if(session(all.getJSONObject(i),id)!=null)return true;
+        return false;
     }
     public synchronized String owner(String id)throws Exception{
         JSONArray all=data.getJSONArray("workspaces");for(int i=0;i<all.length();i++){JSONObject w=all.getJSONObject(i);if(session(w,id)!=null)return w.getString("id");}throw new IOException("SESSION_NOT_IN_WORKSPACE");

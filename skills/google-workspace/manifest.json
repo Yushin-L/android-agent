@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "name": "google-workspace",
+  "description": "공유 웹 채팅에서 캘린더 연결을 요청하고 Google 승인 후 현재 작업 공간에 등록된 연결을 확인한다.",
+  "tags": [
+    "Google",
+    "구글",
+    "캘린더",
+    "캘린더 연결",
+    "OAuth",
+    "재연결"
+  ]
+}

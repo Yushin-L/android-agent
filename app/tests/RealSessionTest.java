@@ -9,7 +9,7 @@ public class RealSessionTest {
  static class Runtime implements AutoCloseable {
   AppServerConnection connection;SessionController controller;Process process;
   Runtime(Path root,Path home,String binary)throws Exception{
-   ProcessBuilder builder=new ProcessBuilder(binary,"app-server","--listen","stdio://").directory(root.toFile());
+   ProcessBuilder builder=new ProcessBuilder(binary,"app-server","--listen","stdio://","-c","features.plugins=false","-c","features.remote_plugin=false","-c","features.apps=false","-c","features.skill_mcp_dependency_install=false","-c","web_search=\"live\"").directory(root.toFile());
    builder.environment().clear();builder.environment().put("HOME",root.toString());builder.environment().put("CODEX_HOME",home.toString());builder.environment().put("PATH","/usr/bin:/bin");
    AtomicReference<SessionController> state=new AtomicReference<>();
    process=builder.start();connection=new AppServerConnection(process,new AppServerConnection.Listener(){
@@ -31,6 +31,9 @@ public class RealSessionTest {
   Path photo=workspace.resolve("pixel.png");Files.write(photo,java.util.Base64.getDecoder().decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9ZQmcAAAAASUVORK5CYII="));
   try(Runtime runtime=new Runtime(root,home,binary)){
    if(!runtime.connection.call("account/read",new JSONObject(),10000).isNull("account"))throw new AssertionError("account not isolated");
+   if(!runtime.connection.call("config/read",new JSONObject(),10000).getJSONObject("config").getString("web_search").equals("live"))throw new AssertionError("web search override not applied");
+   JSONObject features=runtime.connection.call("config/read",new JSONObject(),10000).getJSONObject("config").getJSONObject("features");
+   for(String feature:new String[]{"plugins","remote_plugin","apps","skill_mcp_dependency_install"})if(features.getBoolean(feature))throw new AssertionError("feature remained enabled: "+feature);
    JSONObject command=runtime.connection.call("command/exec",new JSONObject().put("command",new JSONArray().put("/bin/sh").put("-c").put("printf binary-test > original; cp original copied; mv copied moved; cat moved"))
     .put("cwd",workspace.toString()).put("timeoutMs",5000).put("sandboxPolicy",new JSONObject().put("type","externalSandbox").put("networkAccess","restricted")),10000);
    if(command.getInt("exitCode")!=0||!new String(Files.readAllBytes(workspace.resolve("moved")),StandardCharsets.UTF_8).equals("binary-test"))throw new AssertionError("shell round trip failed");
@@ -51,6 +54,6 @@ public class RealSessionTest {
    if(!items.toString().contains("offline test message"))throw new AssertionError("Codex history not hydrated: "+items);
    if(runtime.controller.busy(id))throw new AssertionError("history became active turn");if(!items.toString().contains("pixel.png"))throw new AssertionError("attachment missing from history");
   }
-  System.out.println("PASS actual Linux app-server create, interrupted offline turn, routed user item, restart/resume and transcript hydration; no Android or inference claim");
+  System.out.println("PASS actual Linux app-server plugin/apps flags disabled, create, interrupted offline turn, routed user item, restart/resume and transcript hydration; no Android or inference claim");
  }
 }

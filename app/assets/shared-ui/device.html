@@ -1,0 +1,51 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'none'; base-uri 'none'"><title>기기 설정</title>
+<style>
+:root{color-scheme:light dark;--paper:#fff;--side:#edf3f0;--ink:#18221d;--muted:#53665a;--line:#dce6df;--accent:#087f5b;--danger:#922f29;font:100%/1.59 system-ui,sans-serif;color:var(--ink);background:var(--paper)}@media(prefers-color-scheme:dark){:root{--paper:#1c2620;--side:#19231d;--ink:#e3ede6;--muted:#b0c1b5;--line:#394a3f;--accent:#80d9af;--danger:#ffb4a8}}
+*{box-sizing:border-box}[hidden]{display:none!important}body{margin:0}main{max-width:30rem;margin:auto;padding:0 1rem 1rem}header,.row,.actions{display:flex;align-items:center;gap:.6rem}header{position:sticky;top:0;background:var(--paper);padding:.6rem 0;border-bottom:1px solid var(--line);z-index:1}h1{font-size:1.16rem;margin:0}p{color:var(--muted)}button,select,input{font:inherit;color:inherit;background:var(--side);border:0;border-radius:.65rem;min-height:44px;padding:.45rem .75rem}input,select{display:block;width:100%;border:1px solid var(--line);margin:.2rem 0 .75rem}button{cursor:pointer}header button,summary{background:transparent}button:focus-visible,summary:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--accent)}.actions{flex-wrap:wrap}.danger{color:var(--danger)}.row{justify-content:space-between;border-bottom:1px solid var(--line);padding:.5rem 0}.row p{margin:0;min-width:0}.row strong,.row span{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.row strong{color:var(--ink)}summary{min-width:44px;min-height:44px;text-align:center;cursor:pointer;padding:.55rem}.row details{position:relative}.menu{position:absolute;right:0;z-index:1;min-width:8rem;background:var(--paper);border:1px solid var(--line);border-radius:.65rem;padding:.25rem}.menu button{width:100%;background:transparent}#note{white-space:pre-line}
+</style></head><body><main><header><button id="back" aria-label="설정으로 돌아가기">←</button><h1>기기 설정</h1></header><p id="note" role="status"></p>
+<section id="account" hidden><div class="actions"><button data-call="login">ChatGPT 로그인</button><button data-call="deviceLogin">기기 코드로 로그인</button><button data-call="read">새로고침</button><button class="danger" data-call="logout">로그아웃</button></div></section>
+<section id="servers" hidden><form id="feedback"><label>스킬·피드백 연결 코드<input name="code" type="password" required autocomplete="off"></label><button>연결</button></form><button class="danger" data-call="disconnect" hidden>연결 해제</button></section>
+<section id="permissions" hidden><form id="policy"><label>이 작업 공간의 승인 방식<select name="mode"><option value="manual">수동 승인</option><option value="auto_review">자동 심사</option><option value="full">전체 허용</option></select></label><p>전체 허용은 일반 승인 확인 없이 작업을 실행합니다. 변경은 다음 턴부터 적용됩니다.</p><button>저장</button></form><details><summary>기억한 허용 범위</summary><p id="scopes"></p><button class="danger" data-call="revoke">모두 철회</button></details></section>
+<section id="credentials" hidden><div id="rows"></div><button id="add">+ 인증정보 추가</button><form id="editor" autocomplete="off" hidden><label>참조 이름<input name="name" required maxlength="64"></label><label>허용할 HTTPS 서버<input name="origin" type="url" required></label><label>인증 방식<select name="scheme"><option value="bearer">Bearer 토큰</option><option value="header">헤더에 직접 전송</option></select></label><label>인증 헤더<input name="header" required></label><label>새 토큰<input name="token" type="password" minlength="8" maxlength="8192" required></label><div class="actions"><button>저장</button><button type="button" id="cancel">취소</button></div></form></section>
+</main><script>
+'use strict';
+const by=id=>document.getElementById(id),note=by('note'),form=by('editor'),field=k=>form.elements.namedItem(k);
+const titles={account:'에이전트 계정',servers:'스킬 저장소와 피드백',permissions:'작업 공간 승인 방식',credentials:'기기 인증정보'};
+let port,page,editing,pending=false;
+function call(action,fields={}){if(pending)return;pending=true;port.postMessage(JSON.stringify({action,fields}));}
+function edit(item){
+ editing=item;form.reset();form.hidden=false;by('add').hidden=true;
+ for(const key of ['name','origin','scheme'])field(key).disabled=Boolean(item);
+ field('name').value=item?.name||'';field('origin').value=item?.origin||'';field('scheme').value=item&&!item.bearer?'header':'bearer';
+ field('header').value=item?.header||'Authorization';field('header').disabled=Boolean(item)||field('scheme').value==='bearer';field(item?'token':'name').focus();
+}
+function closeForm(){form.reset();form.hidden=true;editing=null;by('add').hidden=false;}
+function render(data){
+ note.textContent=data.message||'';
+ if(page==='servers'){by('feedback').hidden=data.connected;by('feedback').reset();by('servers').querySelector('[data-call=disconnect]').hidden=!data.connected;}
+ if(page==='permissions'){by('policy').elements.mode.value=data.mode;by('scopes').textContent=data.scopes.join('\n')||'기억한 범위가 없습니다.';}
+ if(page==='account'){for(const b of by('account').querySelectorAll('button'))b.hidden=b.dataset.call==='logout'?!data.connected:['login','deviceLogin'].includes(b.dataset.call)&&data.connected;}
+ if(page==='credentials'){
+  closeForm();by('rows').replaceChildren();
+  for(const item of data.rows){
+   const row=document.createElement('div'),label=document.createElement('p'),name=document.createElement('strong'),url=document.createElement('span'),menu=document.createElement('details'),more=document.createElement('summary'),actions=document.createElement('div');
+   row.className='row';name.textContent=item.name;url.textContent=url.title=item.origin;label.append(name,url);more.textContent='⋯';more.setAttribute('aria-label',item.name+' 작업');actions.className='menu';
+   for(const [text,run] of [['토큰 교체',()=>edit(item)],['삭제',()=>{if(confirm(item.name+' 인증정보를 이 기기에서 삭제할까요?'))call('delete',{name:item.name,revision:item.updatedAt});}]]){
+    const b=document.createElement('button');b.textContent=text;if(text==='삭제')b.className='danger';b.onclick=()=>{menu.open=false;run();};actions.append(b);
+   }
+   menu.append(more,actions);row.append(label,menu);by('rows').append(row);
+  }
+ }
+}
+addEventListener('message',event=>{
+ if(!event.ports[0]||!Object.hasOwn(titles,event.data))return;
+ page=event.data;port=event.ports[0];document.querySelector('h1').textContent=titles[page];by(page).hidden=false;
+ port.onmessage=({data})=>{pending=false;const state=JSON.parse(data);if(state.error)note.textContent=state.error;else render(state);};call('read');
+});
+by('back').onclick=()=>port?.postMessage(JSON.stringify({action:'back'}));by('add').onclick=()=>edit(null);by('cancel').onclick=closeForm;
+field('scheme').onchange=()=>{field('header').disabled=field('scheme').value==='bearer';field('header').value=field('header').disabled?'Authorization':'X-API-Key';};
+form.onsubmit=e=>{e.preventDefault();call(editing?'replace':'create',{name:field('name').value,origin:field('origin').value,header:field('header').value,bearer:field('scheme').value==='bearer',token:field('token').value,revision:editing?.updatedAt});};
+by('feedback').onsubmit=e=>{e.preventDefault();call('pair',{code:e.target.elements.code.value});};
+by('policy').onsubmit=e=>{e.preventDefault();const mode=e.target.elements.mode.value;if(mode!=='full'||confirm('이 작업 공간에서 전체 허용을 사용할까요?'))call('set',{mode});};
+for(const b of document.querySelectorAll('[data-call]'))b.onclick=()=>{const a=b.dataset.call;if((!['revoke','disconnect','logout'].includes(a)||confirm(b.textContent+'할까요?')))call(a);};
+</script></body></html>

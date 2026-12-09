@@ -1,0 +1,101 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: connection-signal
+  namespace: android-agent-download
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: connection-signal
+  template:
+    metadata:
+      labels:
+        app: connection-signal
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+      containers:
+        - name: signal
+          image: python:3.13-slim-bookworm
+          command: [python3, -B, /app/signaling.py]
+          env:
+            - name: TURN_HOST
+              value: "168.107.63.17"
+            - name: TURN_SECRET_FILE
+              value: /run/turn/turn-secret
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          ports:
+            - containerPort: 8080
+          resources:
+            requests:
+              cpu: 10m
+              memory: 24Mi
+            limits:
+              cpu: 250m
+              memory: 96Mi
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+          volumeMounts:
+            - name: source
+              mountPath: /app
+              readOnly: true
+            - name: turn-secret
+              mountPath: /run/turn
+              readOnly: true
+      volumes:
+        - name: turn-secret
+          secret:
+            secretName: connection-turn-secret
+            defaultMode: 0440
+        - name: source
+          configMap:
+            name: connection-signal-source
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: connection-signal
+  namespace: android-agent-download
+spec:
+  selector:
+    app: connection-signal
+  ports:
+    - port: 8080
+      targetPort: 8080
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: connection-signal
+  namespace: android-agent-download
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: web
+spec:
+  ingressClassName: traefik
+  rules:
+    - http:
+        paths:
+          - path: /android-agent/connection-api
+            pathType: Exact
+            backend:
+              service:
+                name: connection-signal
+                port:
+                  number: 8080

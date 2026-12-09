@@ -1,0 +1,6 @@
+(block shared_gateway
+  (blockinherit container)
+  (typeattributeset sandbox_net_domain (process))
+  (allow process unreserved_port_t (tcp_socket (name_bind)))
+  (allow process unconfined_service_t (unix_stream_socket (connectto)))
+)

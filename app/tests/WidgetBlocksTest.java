@@ -1,0 +1,15 @@
+import dev.androidagent.probe.*;import org.json.*;
+public class WidgetBlocksTest {
+ static void check(boolean b){if(!b)throw new AssertionError();}
+ public static void main(String[] args)throws Exception{
+  String source="일반 **강조**\n\n```java\nline1\nline2\n```\n\n| 이름 | 값 |\n|:---|---:|\n| **서울** | 2 |\n| 부산 | |\n\n끝";
+  JSONArray blocks=WidgetMarkdown.blocks(source);check(blocks.length()==4);check(blocks.getJSONObject(1).getString("kind").equals("code"));check(blocks.getJSONObject(1).getString("language").equals("java"));check(blocks.getJSONObject(2).getJSONArray("cells").getJSONArray(1).getJSONObject(0).getJSONArray("spans").length()==1);
+  JSONArray rows=WidgetMessages.project(new JSONArray().put(new JSONObject().put("id","message1").put("type","agentMessage").put("text",source)));check(rows.length()==4);check(rows.getJSONObject(2).optString("kind").equals("table"));check(rows.getJSONObject(2).getJSONArray("tableRows").getJSONArray(2).getJSONObject(1).getString("text").isEmpty());check(rows.getJSONObject(3).getString("text").equals("끝"));
+  StringBuilder code=new StringBuilder("```\n");for(int i=0;i<500;i++)code.append("line abcdefghijklmnop ").append(i).append('\n');rows=WidgetMessages.project(new JSONArray().put(new JSONObject().put("id","x").put("type","agentMessage").put("text",code.toString())));for(int i=0;i<rows.length();i++){JSONObject r=rows.getJSONObject(i);check(r.getString("kind").equals("code"));check(r.getString("text").endsWith("\n"));check(r.getInt("block")==0);}
+  StringBuilder table=new StringBuilder("|a|b|c|d|e|f|g|h|i|\n|--|--|--|--|--|--|--|--|--|\n");for(int i=0;i<150;i++)table.append("|one|two|three|four|five|six|seven|eight|nine|\n");rows=WidgetMessages.project(new JSONArray().put(new JSONObject().put("type","agentMessage").put("text",table.toString())));check(rows.length()<=81);check(rows.toString().getBytes("UTF-8").length<=245000);check(rows.toString().contains("a: one"));
+  StringBuilder grouped=new StringBuilder("|name|value|\n|--|--|\n");for(int i=0;i<20;i++)grouped.append("|r").append(i).append("|value").append(i).append("|\n");
+  rows=WidgetMessages.project(new JSONArray().put(new JSONObject().put("type","agentMessage").put("text",grouped.toString())));check(rows.length()==4);int dataRows=0;for(int i=0;i<rows.length();i++){JSONObject row=rows.getJSONObject(i);check(row.optBoolean("continued")== (i>0));check(row.getInt("rowStart")==dataRows+1);JSONArray tr=row.getJSONArray("tableRows");check(tr.getJSONArray(0).getJSONObject(0).getString("text").equals("name"));dataRows+=tr.length()-1;}check(dataRows==20);
+  rows=WidgetMessages.project(new JSONArray().put(new JSONObject().put("type","agentMessage").put("text",grouped.toString()+"|long|"+new String(new char[70]).replace('\0','a')+"|\n")));for(int i=0;i<rows.length();i++)check(rows.getJSONObject(i).has("tableRows"));
+  System.out.println("PASS widget block order, table cell/inline/empty metadata, code continuation/identity, incomplete fence and expanded payload budgets");
+ }
+}

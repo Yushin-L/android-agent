@@ -1,21 +1,55 @@
 """Stdio MCP. Each server instance is bound to one active Ubuntu turn."""
 import json
 import sys
-from http.client import HTTPConnection
+import time
+from http.client import HTTPConnection, HTTPException
 from contextlib import closing
 
-ACTIONS=['tabs','frame','navigate','new','select','closeTab','move','click','drag','scroll','text','key','download']
+ACTIONS=['tabs','frame','navigate','new','select','closeTab','move','click','drag','scroll','text','key','download','read_page','find']
+STEP_FIELDS={
+    'op':{'enum':ACTIONS},'url':{'type':'string'},'target':{'type':'string','description':'Tab ID for select or closeTab'},
+    'text':{'type':'string'},'key':{'type':'string'},
+    **{k:{'type':'integer'} for k in ('x','y','toX','toY','dy')},
+    'clip':{'type':'object','required':['x','y','width','height'],'additionalProperties':False,
+            'properties':{k:{'type':'integer'} for k in ('x','y','width','height')}},
+    'query':{'type':'string','maxLength':256,'description':'Text or accessible name to find (substring).'},
+    'role':{'type':'string','description':'Optional ARIA role, such as button or textbox.'},
+    'limit':{'type':'integer','minimum':1,'maximum':20},
+    'max_chars':{'type':'integer','minimum':100,'maximum':24000},
+    'wait_ms':{'type':'integer','minimum':0,'maximum':5000,'description':'For find, wait up to this long for a match.'},
+    'ref':{'type':'string','description':'Click a ref from find, or $match for the unique preceding find result in this batch.'},
+}
+STEP={'type':'object','required':['op'],'additionalProperties':False,'properties':STEP_FIELDS}
 TOOL={'name':'browser','description':(
-    'Use tabs to list every tab shared in this conversation and select a tab by its ID. Other conversations have separate tabs. Use frame before and after input to inspect the visible page, '
-    'accessible elements, active tab, and any feedback region selected by the owner. Coordinates are viewport pixels. '
-    'Use the optional clip to inspect a region in detail. move shows the pointer, drag moves from x,y to toX,toY. '
-    'Use text for Unicode. download saves the latest completed download in the shared workspace.'),
-    'inputSchema':{'type':'object','required':['op'],'additionalProperties':False,'properties':{
-        'op':{'enum':ACTIONS},'url':{'type':'string'},'target':{'type':'string','description':'Tab ID for select or closeTab'},
-        'text':{'type':'string'},'key':{'type':'string'},
-        **{k:{'type':'integer'} for k in ('x','y','toX','toY','dy')},
-        'clip':{'type':'object','required':['x','y','width','height'],'additionalProperties':False,
-                'properties':{k:{'type':'integer'} for k in ('x','y','width','height')}}}}}
+    'Control the tabs shared in this conversation. read_page returns accessibility text without an image; '
+    'use find with a query and/or role to get element refs, then click with ref. Use frame for screenshots, '
+    'selected regions and viewport pixel coordinates (optional clip). Use text for Unicode; download saves the last completed download. '
+    'batch runs 1–8 steps in order in one call. Example: find(role=textbox,query=Search), click(ref=$match), '
+    'text, key(Enter), find(query=Results,wait_ms=3000). An error stops the batch; inspect completed steps before any retry.'),
+    'inputSchema':{**STEP,'properties':{**STEP_FIELDS,'op':{'enum':ACTIONS+['batch']},
+        'actions':{'type':'array','minItems':1,'maxItems':8,'items':STEP}}}}
+FIELDS_BY_OP={'navigate':{'url'},'select':{'target'},'closeTab':{'target'},'frame':{'clip'},
+    'move':{'x','y'},'click':{'x','y','ref'},'drag':{'x','y','toX','toY'},'scroll':{'x','y','dy'},
+    'text':{'text'},'key':{'key'},'find':{'query','role','limit','wait_ms'},'read_page':{'max_chars'}}
+
+def validate(step):
+    op=step.get('op') if isinstance(step,dict) else None
+    if op not in ACTIONS or set(step)-({'op'}|FIELDS_BY_OP.get(op,set())):
+        raise ValueError('브라우저 도구 인자 오류')
+    required=FIELDS_BY_OP.get(op,set()) if op in ('navigate','select','closeTab','move','drag','scroll','text','key') else set()
+    if required-step.keys():
+        raise ValueError('필수 인자가 누락됐습니다.')
+    for key,value in step.items():
+        spec=STEP_FIELDS[key]
+        if spec.get('type')=='string' and not isinstance(value,str):
+            raise ValueError('문자열 인자 오류')
+        if spec.get('type')=='integer' and (type(value) is not int or
+                ('minimum' in spec and not spec['minimum']<=value<=spec['maximum'])):
+            raise ValueError('숫자 인자 오류')
+    if op=='find' and (not (step.get('query','').strip() or step.get('role')) or len(step.get('query',''))>256):
+        raise ValueError('검색할 텍스트나 역할을 지정하세요.')
+    if op=='click' and ('ref' in step and set(step)!={'op','ref'} or 'ref' not in step and set(step)!={'op','x','y'}):
+        raise ValueError('좌표 또는 요소 참조를 지정하세요.')
 
 
 def invoke(turn,runner,fields):
@@ -26,6 +60,63 @@ def invoke(turn,runner,fields):
         if resp.status!=200:
             raise ValueError(result.get('error','브라우저 요청 실패'))
         return result
+
+
+def run_tool(turn,runner,scope,args):
+    batch=isinstance(args,dict) and args.get('op')=='batch'
+    steps=args.get('actions') if batch else [args]
+    if batch and (set(args)!={'op','actions'} or not isinstance(steps,list) or not 1<=len(steps)<=8):
+        raise ValueError('묶음은 1~8개 단계여야 합니다.')
+    for step in steps:
+        validate(step)
+    if batch and sum(s['op']=='frame' for s in steps)>1:
+        raise ValueError('묶음에는 스크린샷을 한 번만 넣을 수 있습니다.')
+    results=[]
+    images=[]
+    match=None
+    deadline=time.monotonic()+40
+    for index,original in enumerate(steps):
+        fields=dict(original)
+        op=fields['op']
+        try:
+            if time.monotonic()>=deadline:
+                raise ValueError('묶음 실행 시간 초과')
+            if fields.get('ref')=='$match':
+                if not batch or not match:
+                    raise ValueError('이전 검색에서 요소 하나를 확인해야 합니다.')
+                fields['ref']=match
+            if not scope or (not batch and op in ('frame','read_page','find')):
+                claim=invoke(turn,runner,{'op':'claim'})
+                scope.update({k:claim[k] for k in ('lease','tab')})
+            wait=fields.pop('wait_ms',0)
+            until=min(deadline,time.monotonic()+wait/1000)
+            while True:
+                data=invoke(turn,runner,dict(fields,**scope))
+                scope.update({k:data.pop(k) for k in ('lease','tab')})
+                if not wait or data['matches']:
+                    break
+                if time.monotonic()>=until:
+                    raise ValueError('지정한 시간 안에 요소를 찾지 못했습니다.')
+                time.sleep(min(0.2,max(0,until-time.monotonic())))
+            data['activeTab']=scope['tab']
+            if op=='find':
+                matches=data['matches']
+                match=matches[0]['ref'] if len(matches)==1 and not data['truncated'] else None
+            if op in ('select','new','closeTab','navigate'):
+                match=None
+            image=data.pop('image',None)
+            if image:
+                images.append({'type':'image','mimeType':'image/jpeg','data':image})
+            if batch and op!='tabs':
+                data.pop('tabs',None)
+            results.append(dict(op=op,**data) if batch else data)
+        except (HTTPException,OSError,ValueError) as exc:
+            if not batch:
+                raise
+            report={'completed':results,'failedStep':index+1,'error':str(exc)}
+            return {'isError':True,'content':[{'type':'text','text':json.dumps(report,ensure_ascii=False)},*images]}
+    output={'completed':results} if batch else results[0]
+    return {'content':[{'type':'text','text':json.dumps(output,ensure_ascii=False)},*images]}
 
 
 def main():
@@ -43,20 +134,8 @@ def main():
         elif method=='ping': result={}
         elif method=='tools/call' and params.get('name')=='browser':
             try:
-                args=params.get('arguments',{})
-                if not isinstance(args,dict) or args.get('op') not in ACTIONS or set(args)-TOOL['inputSchema']['properties'].keys():
-                    raise ValueError('브라우저 도구 인자 오류')
-                # A fresh observation may acquire an explicitly re-granted lease.
-                # Never re-claim and replay a rejected input.
-                if not scope or args['op']=='frame': scope=invoke(turn,runner,{'op':'claim'})
-                data=invoke(turn,runner,dict(args,**scope))
-                scope={k:data.pop(k) for k in ('lease','tab')}
-                data['activeTab']=scope['tab']
-                image=data.pop('image',None)
-                content=[{'type':'text','text':json.dumps(data,ensure_ascii=False)}]
-                if image: content.append({'type':'image','mimeType':'image/jpeg','data':image})
-                result={'content':content}
-            except (OSError,ValueError) as exc:
+                result=run_tool(turn,runner,scope,params.get('arguments',{}))
+            except (HTTPException,OSError,ValueError) as exc:
                 result={'isError':True,'content':[{'type':'text','text':str(exc)}]}
         else:
             reply['error']={'code':-32601,'message':'Unsupported method'}

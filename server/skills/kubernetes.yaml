@@ -1,0 +1,107 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: skills
+  namespace: android-agent-download
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: skills
+  template:
+    metadata:
+      labels:
+        app: skills
+    spec:
+      automountServiceAccountToken: false
+      nodeSelector:
+        kubernetes.io/hostname: anxious-lookout
+      containers:
+        - name: api
+          image: python:3.12-alpine
+          command: [python3, /app/server.py]
+          env:
+            - name: STATE_DIR
+              value: /state
+            - name: FEEDBACK_IDENTITY_URL
+              value: https://android-agent.140.245.79.96.sslip.io:8080/android-agent-feedback/identity
+            - name: FEEDBACK_CONNECT_HOST
+              value: feedback
+            - name: FEEDBACK_CA
+              value: /trust/feedback-server.crt
+          ports:
+            - containerPort: 8080
+          securityContext:
+            runAsUser: 1000
+            runAsGroup: 1000
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              cpu: 250m
+              memory: 128Mi
+          readinessProbe:
+            tcpSocket:
+              port: 8080
+          volumeMounts:
+            - {name: skill-reader, mountPath: /run/skill-reader, readOnly: true}
+            - name: source
+              mountPath: /app
+              readOnly: true
+            - name: state
+              mountPath: /state
+            - name: secrets
+              mountPath: /secrets
+              readOnly: true
+            - name: feedback-trust
+              mountPath: /trust/feedback-server.crt
+              readOnly: true
+      volumes:
+        - name: skill-reader
+          secret: {secretName: skill-repository-reader, optional: true}
+        - name: feedback-trust
+          hostPath:
+            path: /home/opc/android-agent/deploy/feedback/secrets/tls.crt
+            type: File
+        - name: source
+          hostPath:
+            path: /home/opc/android-agent/server/skills
+        - name: state
+          hostPath:
+            path: /home/opc/android-agent/deploy/skills/state
+        - name: secrets
+          hostPath:
+            path: /home/opc/android-agent/deploy/skills/secrets
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: skills
+  namespace: android-agent-download
+spec:
+  selector:
+    app: skills
+  ports:
+    - port: 8080
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRouteTCP
+metadata:
+  name: skills-tls
+  namespace: android-agent-download
+spec:
+  entryPoints: [web]
+  routes:
+    - match: HostSNI(`skills.android-agent.140.245.79.96.sslip.io`)
+      services:
+        - name: skills
+          port: 8080
+  tls:
+    passthrough: true

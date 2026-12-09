@@ -41,6 +41,9 @@ public class WorkspaceStoreTest {
             check(configured.get(a).getString("model").equals("model-a"));
             configured.setModel(a,"","");check(new WorkspaceStore(file).get(a).optString("model").isEmpty());
             restored.delete(a);
+            WorkspaceStore afterDelete=new WorkspaceStore(file);
+            check(afterDelete.deletedIds().contains(a)&&!afterDelete.deletedIds().contains(b));
+            check(!afterDelete.hasSession("session-1")&&afterDelete.hasSession("session-3"));
             check(restored.list().length()==1);
             check(new WorkspaceStore(file).get(b).getString("activeSession").equals("session-3"));
             rejected(() -> restored.get(a));
@@ -50,7 +53,7 @@ public class WorkspaceStoreTest {
             WorkspaceStore deleteFailure=new WorkspaceStore(deleteDir.resolve("mapping.json"));
             String keep=deleteFailure.create("keep after failure");
             Files.move(deleteDir,root.resolve("delete-case-backup"));Files.write(deleteDir,new byte[]{1});
-            rejected(() -> deleteFailure.delete(keep));check(deleteFailure.get(keep).getString("name").equals("keep after failure"));
+            rejected(() -> deleteFailure.delete(keep));check(!deleteFailure.deletedIds().contains(keep));check(deleteFailure.get(keep).getString("name").equals("keep after failure"));
             // A failed disk write must roll back in-memory state, without destroying prior data.
             Path obstruction=root.resolve("directory");Files.createDirectory(obstruction);
             Path target=obstruction.resolve("mapping.json");WorkspaceStore broken=new WorkspaceStore(target);

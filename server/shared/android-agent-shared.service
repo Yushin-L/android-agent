@@ -1,0 +1,36 @@
+[Unit]
+Description=Personal Android Agent shared conversations on Ubuntu
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=aa-shared
+Group=aa-shared
+RootDirectory=/var/lib/android-agent-shared/rootfs
+WorkingDirectory=/opt/shared
+Environment=HOME=/state/home CODEX_HOME=/state/home/.codex SHARED_PERMISSION_PROFILE=shared PYTHONDONTWRITEBYTECODE=1
+BindPaths=/var/lib/android-agent-shared/home:/state/home /var/lib/android-agent-shared/data:/state/data /var/lib/android-agent-shared/gateway:/state/gateway
+BindReadOnlyPaths=/etc/resolv.conf:/etc/resolv.conf
+MountAPIVFS=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/state/home /state/data /state/gateway
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectProc=invisible
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+UMask=0077
+MemoryMax=2G
+CPUQuota=200%
+TasksMax=256
+ExecStart=/usr/bin/python3 server.py --data /state/data serve --origin https://168.107.63.17 --socket /state/gateway/shared.sock
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

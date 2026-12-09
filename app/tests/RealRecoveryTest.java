@@ -19,6 +19,14 @@ public class RealRecoveryTest {
     long until=System.nanoTime()+TimeUnit.SECONDS.toNanos(15);
     while(runtime.controller.items(id).length()==0&&System.nanoTime()<until)Thread.sleep(20);
     if(!runtime.controller.busy(id)||runtime.controller.items(id).length()==0)throw new AssertionError("test did not kill an active recorded turn");
+    // The streamed user item can precede the asynchronous rollout write. This test
+    // targets recovery of a recorded turn, not durability of an unflushed UI event.
+    boolean persisted=false;
+    while(!persisted&&System.nanoTime()<until){
+     try(java.util.stream.Stream<Path> paths=Files.walk(home)){for(Path file:(Iterable<Path>)paths::iterator)if(file.toString().endsWith(".jsonl")&&Files.isRegularFile(file)&&new String(Files.readAllBytes(file),StandardCharsets.UTF_8).contains("crash recovery marker")){persisted=true;break;}}
+     if(!persisted)Thread.sleep(20);
+    }
+    if(!persisted)throw new AssertionError("Codex did not persist input before kill deadline");
     runtime.process.destroyForcibly();if(!runtime.process.waitFor(5,TimeUnit.SECONDS))throw new AssertionError("child survived");
    }
   }

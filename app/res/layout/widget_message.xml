@@ -1,0 +1,3 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:paddingStart="12dp" android:paddingEnd="12dp" android:paddingTop="8dp" android:paddingBottom="8dp">
+ <TextView android:id="@+id/widget_text" style="@style/WidgetText" android:layout_width="match_parent" android:layout_height="wrap_content" android:lineSpacingMultiplier="1.35"/>
+</LinearLayout>

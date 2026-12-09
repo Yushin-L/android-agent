@@ -1,0 +1,8 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:padding="10dp">
+ <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:background="@drawable/widget_input" android:padding="12dp">
+  <TextView android:id="@+id/widget_block_label" style="@style/WidgetMuted" android:layout_width="match_parent" android:layout_height="wrap_content"/>
+  <TextView android:id="@+id/widget_text" style="@style/WidgetText" android:layout_width="match_parent" android:layout_height="wrap_content" android:lineSpacingMultiplier="1.35"/>
+  <LinearLayout android:id="@+id/widget_cells" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical"/>
+  <TextView android:id="@+id/widget_detail" style="@style/WidgetMuted" android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="48dp" android:gravity="center_vertical" android:text="원문 보기"/>
+ </LinearLayout>
+</LinearLayout>

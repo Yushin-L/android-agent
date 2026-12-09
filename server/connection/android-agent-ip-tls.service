@@ -1,0 +1,9 @@
+[Unit]
+Description=Renew Android Agent IP HTTPS certificate and reload Traefik secret
+After=network-online.target docker.service k3s.service
+Wants=network-online.target
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/android-agent-renew-ip-tls
+TimeoutStartSec=300
+UMask=0077

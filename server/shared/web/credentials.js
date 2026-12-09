@@ -3,6 +3,30 @@
  const section=el('credentialSetup'), form=el('credentialForm'), status=el('credentialStatus');
  const name=el('credentialName'), origin=el('credentialOrigin'), scheme=el('credentialScheme');
  const header=el('credentialHeader'), token=el('credentialToken'), add=el('credentialAdd');
+ const calendarState=el('calendarState');
+ let calendarSpace='', calendarGeneration=0;
+ async function refreshCalendar(){
+  const current=++calendarGeneration;
+  calendarState.textContent='';
+  if(!section.open||!calendarSpace)return;
+  calendarState.textContent='확인 중…';
+  try{
+   const info=await readJson(await request('calendar/status?'+new URLSearchParams({space:calendarSpace}),{cache:'no-store'}));
+   if(current!==calendarGeneration)return;
+   const label={connected:'연결됨',reconnect:'재연결 필요',disconnected:'연결 전'}[info.status]||'상태 확인 실패';
+   calendarState.textContent=[label,info.account].filter(Boolean).join(' · ');
+  }catch{
+   if(current===calendarGeneration)calendarState.textContent='상태 확인 실패';
+  }
+ }
+ window.syncCalendarStatus=selected=>{
+  if(calendarSpace===selected)return;
+  calendarSpace=selected;
+  refreshCalendar();
+ };
+ document.addEventListener('visibilitychange',()=>{
+  if(document.visibilityState==='visible'&&section.open)refreshCalendar();
+ });
  let editing=null, saving=false, generation=0;
  function closeForm(){
   form.reset();token.value='';form.hidden=true;editing=null;add.hidden=false;
@@ -21,7 +45,7 @@
    const result=await api('credential_list');
    if(current!==generation||!section.open)return;
    const rows=el('credentialRows');rows.replaceChildren();
-   if(!result.credentials.length)rows.textContent='등록된 공유 인증정보가 없습니다.';
+   if(!result.credentials.length)rows.textContent=calendarSpace?'등록된 공유 API 키가 없습니다.':'등록된 공유 인증정보가 없습니다.';
    for(const row of result.credentials){
     const entry=document.createElement('div'), label=document.createElement('p');
     const replace=document.createElement('button'), remove=document.createElement('button');
@@ -55,7 +79,11 @@
   const open=section.querySelector('.credentialMenu[open]');
   if(open&&!open.contains(event.target))open.open=false;
  });
- section.ontoggle=()=>{if(section.open)list();else reset();};
+ section.ontoggle=()=>{
+  calendarSpace=el('calendarSettings').hidden?'':space;
+  refreshCalendar();
+  if(section.open)list();else reset();
+ };
  el('preferences').addEventListener('close',()=>{section.open=false;reset();});
  add.onclick=()=>edit(null);el('credentialCancel').onclick=()=>closeForm();
  scheme.onchange=()=>{header.disabled=scheme.value==='bearer';header.value=header.disabled?'Authorization':'X-API-Key';};

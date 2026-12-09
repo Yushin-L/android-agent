@@ -23,6 +23,19 @@ public final class ExecutionJournal {
     public synchronized JSONObject get(String session)throws Exception{
         JSONObject r=records.optJSONObject(session);return r==null?null:new JSONObject(r.toString());
     }
+    public synchronized JSONArray sharedTools(String session,String turn)throws Exception{
+        JSONObject record=records.optJSONObject(session);
+        if(turn.isEmpty()||record==null||!turn.equals(record.optString("turn")))return null;
+        JSONArray result=new JSONArray();
+        JSONObject tools=record.getJSONObject("tools");
+        for(java.util.Iterator<String> keys=tools.keys();keys.hasNext();){
+            JSONObject tool=tools.getJSONObject(keys.next());
+            String type=tool.optString("type");
+            if(!type.matches("[a-zA-Z][a-zA-Z0-9_.-]{0,95}"))type="tool";
+            result.put(new JSONObject().put("type",type).put("phase",tool.getString("phase")));
+        }
+        return result;
+    }
     public synchronized JSONArray all()throws Exception{
         JSONArray result=new JSONArray();for(java.util.Iterator<String> keys=records.keys();keys.hasNext();)result.put(get(keys.next()));return result;
     }

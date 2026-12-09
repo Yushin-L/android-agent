@@ -1,0 +1,7 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="384" android:viewportHeight="384">
+    <group android:translateX="64" android:translateY="64">
+        <path android:fillColor="@color/swallow_enamel"
+            android:pathData="M-64,-64 H320 V320 H-64 Z" />
+    </group>
+</vector>

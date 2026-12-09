@@ -1,0 +1,28 @@
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata: {name: remote-to-shared, namespace: android-agent-download}
+spec:
+  redirectRegex:
+    regex: "^https?://[^/]+/android-agent/remote(/.*)?(\\?.*)?$"
+    replacement: "https://168.107.63.17/shared/"
+    permanent: true
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: remote-to-shared
+  namespace: android-agent-download
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+    traefik.ingress.kubernetes.io/router.middlewares: android-agent-download-remote-to-shared@kubernetescrd
+    traefik.ingress.kubernetes.io/router.priority: "1500"
+    traefik.ingress.kubernetes.io/router.tls: "true"
+spec:
+  ingressClassName: traefik
+  tls: [{secretName: connection-ip-tls}]
+  rules:
+    - http:
+        paths:
+          - path: /android-agent/remote
+            pathType: Prefix
+            backend: {service: {name: shared-codex, port: {number: 8781}}}

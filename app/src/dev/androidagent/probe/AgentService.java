@@ -26,9 +26,64 @@ public final class AgentService extends Service implements AppServerConnection.L
     private final ConcurrentMap<String,Question> questions=new ConcurrentHashMap<>();
     private volatile AppServerConnection connection;
     private AndroidRuntime runtime;
+    public String runtimeVersion(){return runtime==null?"unknown":runtime.version;}
     public WorkspaceStore store;
     public WorkspaceFiles files;
+    public PermissionPolicy policy;
+    public ExecutionRequests requests;
+    private AndroidIntents androidIntents;
+    private AndroidSdk androidSdk;
+    private AndroidSdkPlatform sdkPlatform;
+    private AndroidEvents androidEvents;
+    private AndroidData androidData;
+    public void runNativeSchedule(String id,java.util.function.Consumer<Boolean> done){if(androidEvents==null){done.accept(false);return;}try{JSONObject row=androidEvents.ledger.internal(id);if(row==null||!row.getString("workspace").equals(store.owner(row.getString("session")))){androidEvents.ledger.finish(id,"cancelled","SESSION_NOT_IN_WORKSPACE");done.accept(false);return;}}catch(Exception e){done.accept(false);return;}androidEvents.runScheduled(id,done);}
+    public void stopNativeSchedule(String id){if(androidEvents!=null)androidEvents.stopScheduled(id);}
+    public void visible(Activity activity,String workspace,String session,boolean visible){if(androidIntents!=null)androidIntents.visible(activity,workspace,session,visible);if(sdkPlatform!=null)sdkPlatform.visible(activity,workspace,session,visible);}
+    public void permissionResult(Activity activity,int request){if(sdkPlatform!=null)sdkPlatform.permissionResult(activity,request);}
+    public void activityResult(int request,int result,Intent data){if(sdkPlatform!=null)sdkPlatform.activityResult(request,result,data);}
+    public void setPolicy(String owner,String mode)throws Exception{store.get(owner);policy.set(owner,mode);requests.invalidate();changed();}
+    public void revokePolicy(String owner)throws Exception{store.get(owner);policy.revoke(owner);requests.invalidate();changed();}
+    public JSONArray pending(String owner,String session){try{return requests==null?new JSONArray():requests.pending(owner,session);}catch(Exception e){return new JSONArray();}}
+    public JSONObject requestAction(String owner,String session,String token,boolean allow,String remember)throws Exception{
+        if(!owner.equals(store.owner(session)))throw new IOException("SESSION_NOT_IN_WORKSPACE");
+        DeviceCapabilities.Call call=new DeviceCapabilities.Call(owner,session,"","user-action",()->destroyed||stopped);
+        JSONObject result=allow?requests.run(call,token,true,remember):requests.cancel(call,token);changed();return result;
+    }
+    private JSONObject policyGuard(DeviceCapabilities.Call c,String cap,String op,JSONObject args)throws Exception{
+        if(!c.workspace.equals(store.owner(c.session)))throw new IOException("SESSION_NOT_IN_WORKSPACE");
+        String effect=PermissionPolicy.effect(cap,op,args),scope=PermissionPolicy.scope(cap,op,args),decision=policy.decision(c.workspace,effect,scope);
+        if(decision.equals("policy_denied"))return new JSONObject().put("status","policy_denied").put("effect",effect);
+        if(effect.equals("external_write")){JSONObject prepared=requests.prepare(c,cap,op,args,effect,scope);JSONObject result=requests.run(c,prepared.getString("requestId"),false,false);if(result.optString("status").equals("completed")&&result.optJSONObject("result")!=null)return result.getJSONObject("result");return result;}
+        return null;
+    }
+    private AgentCode agentCode;
+    private NetworkCapability network;
+    public CredentialVault credentials;
     private GeneratedImages generatedImages;
+    private final DeviceCapabilities capabilities=new DeviceCapabilities();
+    private final Set<String> stopRequests=ConcurrentHashMap.newKeySet();
+    public void requestStop(String session,Result callback){stopRequests.add(session);submit(()->stopSession(session),callback);}
+    public void stopSession(String session)throws Exception{stopRequests.add(session);if(requests!=null)requests.cancelSession(session);if(androidSdk!=null)androidSdk.cancelSession(session);if(androidEvents!=null)androidEvents.ledger.cancelSession(session);sessions.stop(session);}
+    private JSONObject deviceTool(JSONObject params,String owner,String id,String turn)throws Exception{
+        beginFiles(owner);
+        final int expectedGeneration=generation;
+        DeviceCapabilities.Call call=new DeviceCapabilities.Call(owner,id,turn,params.optString("callId"),
+            ()->destroyed||stopped||generation!=expectedGeneration||stopRequests.contains(id)||sessions.toolCancelled(id,turn));
+        try{
+            checkRunning();
+            JSONObject result=capabilities.invoke(call,params.getString("tool"),params.getJSONObject("arguments"));
+            String state=result.optString("status");
+            if(state.equals("unknown_outcome"))lifetime.notice(id,"기기 작업 결과 확인이 필요합니다","요청을 다시 보내기 전에 실제 처리 상태를 확인해 주세요.");
+            return call.withActivity(toolResult(!state.equals("policy_denied")&&!state.equals("dispatch_failed"),result));
+        }catch(Exception e){
+            String code=e instanceof SecurityException?"DEVICE_PERMISSION_REQUIRED":e.getMessage();if(code==null||!code.matches("[A-Z_0-9]+"))code="DEVICE_REQUEST_FAILED";
+            JSONObject result=new JSONObject().put("status",code.equals("CANCELLED")?"cancelled":code.equals("DEVICE_PERMISSION_REQUIRED")?"needs_permission":"unavailable").put("error",code).put("message","기기 작업을 완료하지 못했습니다: "+code);
+            if(e instanceof ScriptRuntime.Failure){ScriptRuntime.Failure f=(ScriptRuntime.Failure)e;result.put("scriptLine",f.line).put("diagnostic",f.diagnostic);}
+            if(requests!=null)result.put("operationReceipts",requests.history(owner,id));
+            if(network!=null)result.put("httpReceipts",network.execute(new DeviceCapabilities.Call(owner,id,turn,"error-receipts",()->false),"receipts",new JSONObject()).getJSONArray("receipts"));
+            return call.withActivity(toolResult(false,result));
+        }finally{endFiles(owner);changed();}
+    }
     public volatile String shellProbe="NOT_RUN";
     private final ConcurrentMap<String,Integer> fileJobs=new ConcurrentHashMap<>();
     private final ConcurrentMap<String,String> fileStatus=new ConcurrentHashMap<>();
@@ -40,17 +95,39 @@ public final class AgentService extends Service implements AppServerConnection.L
     private volatile int generation;
     private final ThreadLocal<Integer> taskGeneration=new ThreadLocal<>();
     private AgentLifetime lifetime;
+    SharedPhone sharedPhone;
+    RemoteDiagnostics remoteDiagnostics;
+    boolean remoteWakeHeld(){return lifetime!=null&&lifetime.wakeHeld();}
+    RemotePairStore remotePairs;
+    private RemoteAgentHost remote;
+    public boolean remoteRemembered(){return remote!=null&&remote.remembering();}
+    public boolean remoteAwake(){return remote!=null&&remote.awake();}
+    public void forgetRemote(){if(remote!=null)remote.forget();else if(remotePairs!=null)remotePairs.forget();closeRemote();}
+    public boolean remoteActive(){return remote!=null&&remote.active();}
+    public boolean remoteMatches(String owner,String id){return remote!=null&&remote.matches(owner,id);}
+    RemoteAgentHost remoteHost(String owner,String id)throws Exception{
+        checkRunning();if(!backgroundRunning())throw new IOException("SERVICE_STOPPED");
+        if(remote!=null&&!remote.matches(owner,id)){if(remote.active())throw new IOException("REMOTE_ALREADY_CONNECTED");closeRemote();}
+        if(remote==null)remote=new RemoteAgentHost(this,owner,id);return remote;
+    }
+    void releaseRemote(RemoteAgentHost expected){if(remote==expected)closeRemote();}
+    public void closeRemote(){RemoteAgentHost previous=remote;remote=null;if(previous!=null)previous.destroy();changed();}
+    FloatingEntry floating;
+    private WidgetUpdates widgetUpdates;
     private ExecutionJournal journal;
     private final java.util.concurrent.atomic.AtomicInteger pendingWork=new java.util.concurrent.atomic.AtomicInteger();
     public int pendingWork(){return pendingWork.get()+fileJobs.size();}
     public boolean backgroundRunning(){return lifetime!=null&&lifetime.running();}
     public void dismissNotice(String id){lifetime.dismiss(id);}
     public void stopBackground(){
-        AgentLifetime.enabled(this,false);stopped=true;generation++;
+        AgentLifetime.enabled(this,false);stopped=true;generation++;closeRemote();
         if(connection!=null)connection.close();
-        lifetime.stop();stopSelf();changed();
+        lifetime.stop();remoteDiagnostics.record("service_stopped");if(floating!=null)floating.refresh();stopSelf();changed();
     }
     @Override public void onTimeout(int startId,int type){stopBackground();}
+    JSONArray sharedTools(String session,String turn)throws Exception{
+        return journal==null?null:journal.sharedTools(session,turn);
+    }
     public String recoveryStatus(String id){try{JSONObject r=journal==null?null:journal.get(id);return r==null?"":r.optString("phase");}catch(Exception e){return "unknown";}}
     private void uncertain(String id){try{if(journal!=null)journal.uncertain(id);}catch(Exception e){error="실행 상태 저장 실패 · 기록을 확인해 주세요";}}
     private void recoverRuns()throws Exception{
@@ -67,29 +144,73 @@ public final class AgentService extends Service implements AppServerConnection.L
         changed();
     }
     @Override public void onCreate(){
-        super.onCreate();runtime=new AndroidRuntime(this);
+        super.onCreate();remoteDiagnostics=new RemoteDiagnostics(this);remotePairs=new RemotePairStore(this);runtime=new AndroidRuntime(this);
         try {files=new WorkspaceFiles(new java.io.File(getFilesDir(),"workspaces").toPath(),new java.io.File(getCacheDir(),"file-jobs").toPath());store=new WorkspaceStore(new java.io.File(getFilesDir(),"workspaces.json").toPath());}
         catch(Exception e){error="쓰레드 목록을 읽지 못했습니다. 기존 데이터는 보존했습니다.";}
         generatedImages=new GeneratedImages(files,runtime.home.toPath());
         sessions=new SessionController((method,params)->rpc().call(method,params,45000),runtime.workspace.getAbsolutePath(),this::changed);
         try{journal=new ExecutionJournal(new java.io.File(getFilesDir(),"execution-journal.json").toPath());journal.recoverInterrupted();}
         catch(Exception e){journal=null;error="실행 기록을 읽지 못했습니다. 기존 기록을 보존했으며 새 실행은 중지됩니다.";}
-        lifetime=new AgentLifetime(this);
+        try{
+            policy=new PermissionPolicy(new java.io.File(getFilesDir(),"permission-policy.json").toPath(),store.list());
+            androidIntents=new AndroidIntents(this);
+            requests=new ExecutionRequests(new java.io.File(getFilesDir(),"operation-requests.json").toPath(),policy,(call,cap,op,args,userAction)->{
+                if(!call.workspace.equals(store.owner(call.session)))throw new IOException("SESSION_NOT_IN_WORKSPACE");
+                if(call.cancelled.getAsBoolean())throw new IOException("CANCELLED");
+                return cap.equals("device.intents")?androidIntents.launch(call,args,userAction):capabilities.perform(call,cap,op,args);
+            });
+            capabilities.guard(this::policyGuard);capabilities.contextInfo(call->policy.describe(call.workspace));capabilities.register(requests);capabilities.register(new IntentCapability(requests,androidIntents));
+            sessions.policy(path->policy.mode(new java.io.File(path).getName()));
+            credentials=AndroidCredentials.open(this);
+            SharedCredentials combined=new SharedCredentials(credentials,NetworkCapability::https,new SharedCredentials.Remote(){
+                public boolean connected(){return sharedPhone!=null&&sharedPhone.config.read()!=null;}
+                public JSONObject call(String action,JSONObject data)throws Exception{return sharedCredential(action,data);}
+            });
+            capabilities.register(combined);
+            network=new NetworkCapability(new java.io.File(getFilesDir(),"http-receipts.json").toPath(),combined);capabilities.register(network);
+            capabilities.register(new AppDiscovery(new AndroidAppDiscovery(this),skillAsset("android-discovery")));
+            capabilities.register(new WebDocuments());
+            sdkPlatform=new AndroidSdkPlatform(this,call->{
+                final long revision=policy.revision();final int runtimeGeneration=generation;
+                return new DeviceCapabilities.Call(call.workspace,call.session,call.turn,call.id,()->destroyed||stopped||generation!=runtimeGeneration||policy.revision()!=revision||stopRequests.contains(call.session));
+            });
+            try(java.io.InputStream input=new java.util.zip.GZIPInputStream(getAssets().open("android-sdk.index"))){
+                androidSdk=new AndroidSdk(new SdkIndex(input),new NativeJobs(new java.io.File(getFilesDir(),"native-jobs.json").toPath()),sdkPlatform);capabilities.register(androidSdk);
+            }
+            androidData=new AndroidData(this,androidSdk.jobs,sdkPlatform,files);capabilities.register(androidData);
+            androidEvents=new AndroidEvents(this,new NativeLedger(new java.io.File(getFilesDir(),"native-resources.json").toPath()),sdkPlatform,androidSdk,policy);capabilities.register(androidEvents);
+            capabilities.register(new AndroidScreen(this,sdkPlatform,androidSdk.jobs,files));
+            String guide=skillAsset("android-code");
+            agentCode=new AgentCode(files,new java.io.File(getFilesDir(),"learned-skills").toPath(),capabilities,guide);capabilities.register(agentCode);
+            agentCode.skills.builtin("android-code",guide);agentCode.skills.builtin("android-discovery",skillAsset("android-discovery"));agentCode.skills.builtin("android-skills",skillAsset("android-skills"));agentCode.skills.builtin("android-sdk",skillAsset("android-sdk"));
+            capabilities.register(agentCode.skills);capabilities.register(new SkillsRepository(agentCode.skills,new SkillsClient(this)));
+        }catch(Exception e){error="기기 기능 등록 실패";}
+        lifetime=new AgentLifetime(this);sharedPhone=new SharedPhone(this);floating=new FloatingEntry(this);widgetUpdates=new WidgetUpdates(this);widgetUpdates.changed();
     }
+    private String skillAsset(String name)throws IOException{
+        try(java.io.InputStream in=getAssets().open("skills/"+name+"/SKILL.md");java.io.ByteArrayOutputStream out=new java.io.ByteArrayOutputStream()){byte[] buffer=new byte[4096];int n;while((n=in.read(buffer))!=-1)out.write(buffer,0,n);return new String(out.toByteArray(),java.nio.charset.StandardCharsets.UTF_8);}
+    }
+    @Override public void onConfigurationChanged(android.content.res.Configuration config){super.onConfigurationChanged(config);for(int id:ChatWidget.ids(this))ChatWidget.update(this,id,false);}
     @Override public IBinder onBind(Intent intent){return binder;}
     @Override public int onStartCommand(Intent intent,int flags,int id){
         String action=intent==null?"":intent.getAction();
+        if(AgentLifetime.REMOTE_STOP.equals(action)){forgetRemote();return backgroundRunning()?START_STICKY:START_NOT_STICKY;}
         if(AgentLifetime.STOP.equals(action)){stopBackground();return START_NOT_STICKY;}
         if(AgentLifetime.START.equals(action))AgentLifetime.enabled(this,true);
         if(!AgentLifetime.enabled(this)){stopped=true;stopSelf();return START_NOT_STICKY;}
-        boolean wasRunning=lifetime.running();stopped=false;lifetime.start();
+        boolean wasRunning=lifetime.running();stopped=false;lifetime.start();remoteDiagnostics.record("service_started");floating.refresh();
         if(!wasRunning)submit(this::recoverRuns,e->{if(e!=null)error="이전 실행 기록을 확인하지 못했습니다";});
-        if(AgentLifetime.INTERRUPT.equals(action))submit(()->{for(String session:sessions.activeSessions())sessions.stop(session);},e->{if(e!=null)error="중단 요청 실패 · 대화를 확인해 주세요";});
+        if(AgentLifetime.INTERRUPT.equals(action))for(String session:sessions.activeSessions())requestStop(session,e->{if(e!=null)error="중단 요청 실패 · 대화를 확인해 주세요";});
         return START_STICKY;
     }
     public void observe(Runnable listener){listeners.add(listener);}
     public void unobserve(Runnable listener){listeners.remove(listener);}
-    public void changed(){if(lifetime!=null)lifetime.changed();for(Runnable listener:listeners)ui.post(listener);}
+    JSONObject sharedCredential(String action,JSONObject fields)throws Exception{
+        JSONObject cfg=sharedPhone==null?null:sharedPhone.config.read();
+        if(cfg==null)throw new IOException("SHARED_LINK_REQUIRED");
+        return SharedPhone.api(cfg,action,fields);
+    }
+    public void changed(){if(widgetUpdates!=null)widgetUpdates.changed();if(lifetime!=null)lifetime.changed();for(Runnable listener:listeners)ui.post(listener);}
     public void submit(Task task,Result callback){
         final int submittedGeneration=generation;pendingWork.incrementAndGet();changed();
         worker.execute(()->{Exception failure=null;try{taskGeneration.set(submittedGeneration);checkRunning();task.run();}catch(Exception e){failure=e;}finally{taskGeneration.remove();pendingWork.decrementAndGet();}
@@ -100,7 +221,7 @@ public final class AgentService extends Service implements AppServerConnection.L
         checkRunning();
         if(connection!=null&&!connection.isClosed())return connection;
         connection=new AppServerConnection(runtime.start(),this);
-        try {connection.call("initialize",new JSONObject().put("clientInfo",new JSONObject().put("name","android_agent").put("version","0.11.1"))
+        try {connection.call("initialize",new JSONObject().put("clientInfo",new JSONObject().put("name","android_agent").put("version","0.17.1"))
             .put("capabilities",new JSONObject().put("experimentalApi",true)),20000);
         connection.notify("initialized",new JSONObject());probeShell(connection);return connection;
         } catch(Exception e){connection.close();connection=null;throw e;}
@@ -155,17 +276,23 @@ public final class AgentService extends Service implements AppServerConnection.L
         ModelSelection.resolve(models(),model,effort);store.setModel(workspace,model,effort);changed();
     }
     public void sendMessage(String workspace,String session,String text,JSONArray attachments) throws Exception {
+        if(!workspace.equals(store.owner(session)))throw new IOException("SESSION_NOT_IN_WORKSPACE");
+        if(sharedPhone!=null&&sharedPhone.enqueueMapped(session,text,attachments,null))return;
+        throw new IOException("서버 쓰레드를 선택해 주세요");
+    }
+    void sendMessage(String workspace,String session,String text,JSONArray attachments,JSONArray history,String sharedId) throws Exception {
         JSONObject w=store.get(workspace);JSONArray entries=w.getJSONArray("sessions");boolean owned=false;
         for(int i=0;i<entries.length();i++)if(session.equals(entries.getJSONObject(i).getString("id")))owned=true;
         if(!owned)throw new IOException("SESSION_NOT_IN_WORKSPACE");
-        JSONObject selection=ModelSelection.resolve(models(),w.optString("model"),w.optString("effort"));
+        JSONObject selection=text.trim().equals("/compact")?new JSONObject():ModelSelection.resolve(models(),w.optString("model"),w.optString("effort"));
         loadSession(session);
         JSONArray payload=new JSONArray();
         for(int i=0;i<attachments.length();i++){JSONObject a=attachments.getJSONObject(i);java.nio.file.Path path=files.resolve(workspace,a.getString("path"));if(!java.nio.file.Files.isRegularFile(path))throw new IOException("ATTACHMENT_MISSING");payload.put(new JSONObject(a.toString()).put("absolutePath",imageInput(workspace,path,a.optString("mime"))));}
         if(journal==null)throw new IOException("EXECUTION_JOURNAL_UNAVAILABLE");
         if(sessions.busy(session))throw new IOException("SESSION_BUSY");
         checkRunning();journal.begin(workspace,session,sessions.turnId(session));lifetime.dismiss(session);
-        try{sessions.send(session,text,selection,payload);
+        stopRequests.remove(session);
+        try{sessions.send(session,text,selection,payload,history,sharedId);
             journal.turn(session,new JSONObject().put("id",sessions.turnId(session)).put("status",sessions.status(session)));
             store.consumeAttachments(workspace,session,attachments);
         }catch(Exception e){uncertain(session);throw e;}
@@ -182,9 +309,15 @@ public final class AgentService extends Service implements AppServerConnection.L
         }finally{converted.delete();}
     }
     public String createWorkspace(String name) throws Exception {
-        String id=store.create(name);files.root(id);String session=sessions.create(files.root(id).toString());store.attach(id,session);return id;
+        JSONObject cfg=sharedPhone.connected();
+        String chat=java.util.UUID.randomUUID().toString();
+        sharedPhone.createWorkspace(cfg,name,java.util.UUID.randomUUID().toString(),chat);
+        return sharedPhone.selectChatById(cfg,chat);
     }
-    public String newSession(String workspace) throws Exception {store.get(workspace);String id=sessions.create(files.root(workspace).toString());store.attach(workspace,id);return id;}
+    public String newSession(String workspace) throws Exception {
+        return sharedPhone.createSession(workspace);
+    }
+    String newLocalSession(String workspace) throws Exception {store.get(workspace);String id=sessions.create(files.root(workspace).toString());store.attach(workspace,id);return id;}
     public synchronized int deleteFiles(String owner,java.util.List<String> paths)throws Exception{
         java.util.List<String> checked=files.deletionPaths(owner,paths);int deleted=0;
         for(String path:checked){try{deleteFile(owner,path);deleted++;}catch(Exception e){if(deleted==0)throw e;throw new IOException("PARTIAL_DELETE:"+deleted+"/"+checked.size(),e);}}return deleted;
@@ -199,10 +332,16 @@ public final class AgentService extends Service implements AppServerConnection.L
             for(int j=0;j<items.length();j++){JSONObject item=items.getJSONObject(j),file=item.optJSONObject("workspaceFile");if(file!=null&&(file.optString("path").equals(relative)||file.optString("path").startsWith(relative+"/")))sessions.imageFile(id,item.getString("id"),null,"사용자가 삭제한 파일입니다");}
         }changed();
     }
-    public synchronized void deleteWorkspace(String id) throws Exception {
+    public synchronized void deleteWorkspace(String id,JSONObject sharedConfig) throws Exception {
         JSONArray entries=store.get(id).getJSONArray("sessions");
         for(int i=0;i<entries.length();i++)if(sessions.busy(entries.getJSONObject(i).getString("id")))throw new IOException("WORKSPACE_BUSY");
         if(fileJobs.getOrDefault(id,0)>0)throw new IOException("WORKSPACE_BUSY");
+        if(sharedConfig!=null)sharedPhone.removeSpace(sharedConfig,sharedPhone.sharedSpace(sharedConfig,id));
+        if(agentCode!=null)agentCode.removeWorkspace(id);
+        if(androidSdk!=null)androidSdk.removeWorkspace(id);
+        if(androidEvents!=null)androidEvents.ledger.removeWorkspace(id);
+        if(androidData!=null)androidData.removeWorkspace(id);
+        if(network!=null)network.removeWorkspace(id);if(policy!=null)policy.remove(id);if(requests!=null)requests.remove(id);
         files.delete(id);store.delete(id);if(journal!=null)for(int i=0;i<entries.length();i++){String session=entries.getJSONObject(i).getString("id");journal.remove(session);lifetime.dismiss(session);}changed();
     }
     public void loadSession(String id)throws Exception{String owner=store.owner(id);sessions.directory(id,files.root(owner).toString());sessions.load(id);retainImages(id);
@@ -210,9 +349,46 @@ public final class AgentService extends Service implements AppServerConnection.L
             try{JSONObject thread=rpc().call("thread/read",new JSONObject().put("threadId",id).put("includeTurns",true),20000).getJSONObject("thread");journal.reconcile(id,thread);}catch(Exception unavailable){}
             sessions.recovered(id,recoveryStatus(id));changed();
         }}}
+    JSONObject sharedTurn(String session,String turn,String sharedId)throws Exception{
+        JSONObject thread=rpc().call("thread/read",new JSONObject().put("threadId",session).put("includeTurns",true),20000).getJSONObject("thread");
+        JSONArray turns=thread.getJSONArray("turns");
+        for(int i=turns.length()-1;i>=0;i--){
+            JSONObject entry=turns.getJSONObject(i);
+            if(!turn.isEmpty()){if(turn.equals(entry.optString("id")))return entry;continue;}
+            JSONArray items=entry.optJSONArray("items");
+            for(int j=0;items!=null&&j<items.length();j++){
+                JSONObject item=items.getJSONObject(j);
+                JSONArray parts=item.optJSONArray("content");
+                if(item.optString("type").equals("userMessage")&&parts!=null&&parts.length()>=2
+                    &&("Shared turn ID: "+sharedId).equals(parts.getJSONObject(0).optString("text")))return entry;
+            }
+        }
+        return null;
+    }
     private synchronized void beginFiles(String owner)throws Exception{store.get(owner);fileJobs.put(owner,fileJobs.getOrDefault(owner,0)+1);}
     private synchronized void endFiles(String owner){int n=fileJobs.getOrDefault(owner,1)-1;if(n==0)fileJobs.remove(owner);else fileJobs.put(owner,n);}
     private JSONObject toolResult(boolean success,JSONObject result)throws Exception{return new JSONObject().put("success",success).put("contentItems",new JSONArray().put(new JSONObject().put("type","inputText").put("text",result.toString())));}
+    void attachFolder(String owner,String session,android.net.Uri tree,String relative,java.util.function.BooleanSupplier cancelled)throws Exception{
+        if(!owner.equals(store.owner(session)))throw new IOException("대화를 선택해 주세요.");
+        if(store.attachments(owner,session).length()>=10)throw new IOException("한 번에 최대 10개를 첨부할 수 있습니다.");
+        beginFiles(owner);
+        try{
+            java.io.File temp=java.io.File.createTempFile("folder-", ".zip",getCacheDir());
+            try{
+                String name;
+                try(java.util.zip.ZipOutputStream zip=new java.util.zip.ZipOutputStream(new java.io.BufferedOutputStream(new java.io.FileOutputStream(temp)))){
+                    FolderArchive archive=new FolderArchive(zip,cancelled);
+                    name=tree!=null?archive.documents(getContentResolver(),tree):archive.workspace(files,owner,relative);
+                }
+                if(cancelled.getAsBoolean())throw new IOException("폴더 첨부를 취소했습니다.");
+                if(temp.length()>WorkspaceFiles.MAX_BYTES)throw new IOException("폴더 첨부는 최대 50 MiB입니다.");
+                try(java.io.InputStream input=new java.io.FileInputStream(temp)){
+                    JSONObject item=files.copyIn(owner,WorkspaceFiles.safeName(name)+".zip",input,cancelled);
+                    store.appendAttachment(owner,session,item.put("mime","application/zip"));
+                }
+            }finally{temp.delete();}
+        }finally{endFiles(owner);}
+    }
     public void importFiles(String owner,String id,java.util.List<android.net.Uri> uris,java.util.function.BooleanSupplier cancelled)throws Exception{
         if(!owner.equals(store.owner(id)))throw new IOException("SESSION_NOT_IN_WORKSPACE");beginFiles(owner);
         try {for(android.net.Uri uri:uris){
@@ -226,7 +402,11 @@ public final class AgentService extends Service implements AppServerConnection.L
             }
         }}finally{endFiles(owner);}
     }
-    public Question question(String session){for(Question q:questions.values())if(q.thread.equals(session))return q;return null;}
+    public Map<String,String> attention(){
+        Map<String,String> out=requests==null?new TreeMap<>():requests.attention();List<String> keys=new ArrayList<>(questions.keySet());Collections.sort(keys);
+        for(String key:keys){Question q=questions.get(key);if(q!=null&&!q.answer.isDone())out.put(q.thread,out.getOrDefault(q.thread,"")+q.key+";");}return out;
+    }
+    public Question question(String session){for(Question q:questions.values())if(q.thread.equals(session)&&!q.answer.isDone())return q;return null;}
     public void answer(Question question,JSONObject response){question.answer.complete(response);changed();}
     @Override public void notification(String method,JSONObject params){
         try {
@@ -241,7 +421,7 @@ public final class AgentService extends Service implements AppServerConnection.L
                         JSONObject before=journal.get(thread);journal.turn(thread,params.getJSONObject("turn"));
                         JSONObject after=journal.get(thread);
                         if(method.equals("turn/completed")&&before!=null&&after!=null&&ExecutionJournal.active(before.optString("phase"))&&ExecutionJournal.terminal(after.optString("phase")))
-                            lifetime.notice(thread,after.optString("phase").equals("completed")?"작업이 완료되었습니다":"작업이 중단되었습니다","대화를 열어 결과를 확인하세요");
+                            lifetime.notice(thread,after.optString("phase").equals("completed")?"응답이 완료되었습니다":"작업이 중단되었습니다","대화를 열어 실행 결과를 확인하세요");
                     }
                     if(method.equals("item/started")||method.equals("item/completed")){
                         JSONObject item=params.optJSONObject("item");if(item!=null){String type=item.optString("type");
@@ -258,8 +438,9 @@ public final class AgentService extends Service implements AppServerConnection.L
     }
     @Override public JSONObject request(String method,JSONObject params) throws Exception {
         if(method.equals("item/tool/call")){
-            if("android_battery_status".equals(params.optString("tool")))return sessions.battery(params,runtime::battery);
+            if("android_battery_status".equals(params.optString("tool")))throw new java.io.IOException("TOOL_RETIRED");
             sessions.validateTool(params);String id=params.getString("threadId"),turn=params.getString("turnId"),owner=store.owner(id);
+            if(DeviceCapabilities.DISCOVER.equals(params.optString("tool"))||DeviceCapabilities.EXECUTE.equals(params.optString("tool")))return deviceTool(params,owner,id,turn);
             if(params.optString("tool").endsWith("_app_feedback")){
                 try{
                     String tool=params.getString("tool");JSONObject args=params.getJSONObject("arguments");FeedbackTool.validate(tool,args);FeedbackClient client=new FeedbackClient(this);
@@ -299,5 +480,5 @@ public final class AgentService extends Service implements AppServerConnection.L
         for(Question q:questions.values())q.answer.completeExceptionally(new IOException("CONNECTION_CLOSED"));
         loginUrl="";loginCode="";loginId="";changed();
     }
-    @Override public void onDestroy(){destroyed=true;listeners.clear();if(connection!=null)connection.close();worker.shutdownNow();if(lifetime!=null)lifetime.stop();super.onDestroy();}
+    @Override public void onDestroy(){closeRemote();if(sharedPhone!=null)sharedPhone.close();if(widgetUpdates!=null)widgetUpdates.close();if(floating!=null)floating.close();destroyed=true;if(androidEvents!=null)androidEvents.close();if(androidSdk!=null)androidSdk.close();listeners.clear();if(connection!=null)connection.close();worker.shutdownNow();if(lifetime!=null)lifetime.stop();if(remoteDiagnostics!=null)remoteDiagnostics.close();super.onDestroy();}
 }

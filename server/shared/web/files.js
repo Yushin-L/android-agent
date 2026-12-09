@@ -27,7 +27,7 @@
   $('app').classList.toggle('filesOpen',open);
   toggle.setAttribute('aria-expanded',String(open));toggle.setAttribute('aria-label',label);toggle.title=label;
   divider.hidden=!open||small.matches;sizePanel();
-  const covered=(open||!$('browserPanel').hidden)&&small.matches;
+  const covered=(open||!$('browserPanel').hidden||!$('terminalPanel').hidden)&&small.matches;
   document.querySelector('.thread').inert=covered||$('app').classList.contains('navOpen');
   $('navigation').inert=covered;
  }
@@ -62,7 +62,7 @@
  function close(){
   reset();$('filePanel').hidden=true;controls();$('toggleFiles').focus();
  }
- function show(){$('filePanel').hidden=false;controls(); }
+ function show(){window.closeSharedTerminal?.();$('filePanel').hidden=false;controls(); }
  window.filePanelSync=(id,chatId)=>{
   $('toggleFiles').disabled=!id;
   $('attachFile').disabled=!chatId;

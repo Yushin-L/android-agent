@@ -1,28 +1,30 @@
 {
-  "package": "@mmmbuto/codex-cli-termux",
-  "version": "0.156.1-termux.1",
-  "source": "https://github.com/DioNanos/codex-termux",
-  "tarball": "https://registry.npmjs.org/@mmmbuto/codex-cli-termux/-/codex-cli-termux-0.156.1-termux.1.tgz",
-  "integrity": "sha512-LU0f2T4XqbA9XAZ2jR9aDAtdQ37iJguSrTrcBsEfFe761vFxVJdumkSoJzIYlpBZ/v6oO3IaHvdau3wgkEXDGw==",
-  "unmodifiedBinaries": false,
+  "package": "termux-main/codex",
+  "version": "0.172.0",
+  "sources": [
+    {
+      "url": "https://packages.termux.dev/apt/termux-main/pool/main/c/codex/codex_0.172.0_aarch64.deb",
+      "sha256": "5998bb3ec96eef82c29c4f9a17f996dc5736d784d286b94df0f0ba9cf7d364c1"
+    },
+    {
+      "url": "https://packages.termux.dev/apt/termux-main/pool/main/o/openssl/openssl_1:3.6.5_aarch64.deb",
+      "sha256": "a2fb7856875e63ef6b90442752e05974813372c3ca86d2513a78ea43c67a0f8b"
+    }
+  ],
   "originalSha256": {
-    "payload/libcodex.so": "6cbfa7f1660095e9cf2df7de242014579a0fb0d42545652fb0e22d1b6c8571a5",
-    "payload/libcodex-codehost.so": "8afb196579c3fd8ecac558dbebfcba5467f91389b3754e485728ce6904e6ceaf",
-    "payload/libc++_shared.so": "430f7cde7c1a88042bb9e39ae1c1f4b9f5819f3bd95acd1453d2e02c63ba1870",
+    "payload/libcodex.so": "1d58e30cb33b1cdb09288766ea92527623dbba7fca1dd5b713645d577201d659",
+    "payload/libcodex-codehost.so": "213ff117aa91cb1b5fa77791c08201f2026dc088159d21840dc87a88907dd23f",
     "assets/CODEX-LICENSE": "d17f227e4df5da1600391338865ce0f3055211760a36688f816941d58232d8dc",
-    "assets/CODEX-NOTICE": "8228749dd4dd6026baed0442f80e911308430478449285c865b188d97e6a013c"
-  },
-  "patch": {
-    "purpose": "APK-installed helper basename",
-    "offset": 10568364,
-    "from": "codex-code-mode-host",
-    "to": "libcodex-codehost.so"
+    "assets/CODEX-NOTICE": "9d71575ecfd9a843fc1677b0efb08053c6ba9fd686a0de1a6f5382fd3c220915",
+    "payload/libcrypto_3.so": "5dddfd86746aabaca2c13eea108c8968811a4f9dcccf5889e34ebff6be920949",
+    "payload/libssl_3.so": "595ce9fe0189a24ceae2eaa07721ac428a6df26794f5bfcfe4347013cbd4b9f2"
   },
   "files": {
-    "payload/libcodex.so": "cf1b406252928b0d68cb0f8f81adde6a02bf357a7fffb762d10cb503a235be06",
-    "payload/libcodex-codehost.so": "8afb196579c3fd8ecac558dbebfcba5467f91389b3754e485728ce6904e6ceaf",
-    "payload/libc++_shared.so": "430f7cde7c1a88042bb9e39ae1c1f4b9f5819f3bd95acd1453d2e02c63ba1870",
+    "payload/libcodex.so": "70fcbde6f5d5195ec8ff7c5c7bd40c6a37b7fa973781a31ec5cb694888a2fe1f",
+    "payload/libcodex-codehost.so": "c2f5d859792861f882337ee42c004d333c58a9e929a17b5aa3b0c310c3024e22",
     "assets/CODEX-LICENSE": "d17f227e4df5da1600391338865ce0f3055211760a36688f816941d58232d8dc",
-    "assets/CODEX-NOTICE": "8228749dd4dd6026baed0442f80e911308430478449285c865b188d97e6a013c"
+    "assets/CODEX-NOTICE": "9d71575ecfd9a843fc1677b0efb08053c6ba9fd686a0de1a6f5382fd3c220915",
+    "payload/libcrypto_3.so": "78e4981d57ef88ca6e7fed905b28806d2953b63a33665cff31974b5f50b7cd80",
+    "payload/libssl_3.so": "b9773e54e491ba76438453d66d9149c01e5319d64465a6440772d5b315c21c37"
   }
 }

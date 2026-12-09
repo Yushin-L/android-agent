@@ -25,6 +25,9 @@ public class ExecutionJournalTest {
   check(restarted.get("s").getString("phase").equals("running"));
   restarted.tool("s","t4","cmd","commandExecution",true);restarted.tool("s","t4","cmd","commandExecution",false);
   check(restarted.get("s").getJSONObject("tools").getJSONObject("cmd").getString("phase").equals("returned"));
+  check(restarted.sharedTools("s","t3")==null);
+  JSONArray shared=restarted.sharedTools("s","t4");check(shared.length()==1);
+  JSONObject receipt=shared.getJSONObject(0);check(receipt.length()==2&&receipt.getString("type").equals("commandExecution")&&receipt.getString("phase").equals("returned"));
   // Rename failure preserves the old in-memory view, and never authorizes an unrecorded send.
   Path blocked=root.resolve("blocked");ExecutionJournal broken=new ExecutionJournal(blocked);Files.createDirectory(blocked);Files.write(blocked.resolve("keep"),new byte[]{1});
   try{broken.begin("gui","s","");throw new AssertionError();}catch(java.io.IOException expected){}

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false" />
+    <!-- Existing HTTP connectivity-test endpoint only. No agent/account API. -->
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">168.107.63.17</domain>
+    </domain-config>
+</network-security-config>

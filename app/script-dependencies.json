@@ -1,0 +1,16 @@
+[
+  {
+    "file": "rhino-1.7.15.jar",
+    "url": "https://repo.maven.apache.org/maven2/org/mozilla/rhino/1.7.15/rhino-1.7.15.jar",
+    "sha256": "2427fdcbc149ca0a25ccfbb7c71b01f39ad42708773a47816cd2342861766b63",
+    "license": "MPL-2.0",
+    "source": "https://github.com/mozilla/rhino/tree/Rhino1_7_15_Release"
+  },
+  {
+    "file": "jsoup-1.18.3.jar",
+    "url": "https://repo.maven.apache.org/maven2/org/jsoup/jsoup/1.18.3/jsoup-1.18.3.jar",
+    "sha256": "5be1ccd3228ae5fd6eed1bd6d827bac2bc65b91c20e9957d16ea65f739f15302",
+    "license": "MIT",
+    "source": "https://github.com/jhy/jsoup/tree/jsoup-1.18.3"
+  }
+]

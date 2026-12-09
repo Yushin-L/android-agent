@@ -23,7 +23,7 @@ spec:
           localhostProfile: profiles/anxious-runner-userns-v1.json
       containers:
         - name: ubuntu
-          image: docker.io/android-agent/shared:0.41.0-shared-phone-ui.2
+          image: docker.io/android-agent/shared:0.42.2-conversations
           imagePullPolicy: Never
           args: [serve, --origin, "https://168.107.63.17", --listen, "0.0.0.0"]
           env:
@@ -43,12 +43,14 @@ spec:
             capabilities: {drop: ["ALL"]}
           volumeMounts:
             - {name: browser-control, mountPath: /run/browser-control, readOnly: true}
+            - {name: skill-repository, mountPath: /run/shared-skill-repository, readOnly: true}
+            - {name: calendar-authority, mountPath: /run/calendar-authority, readOnly: true}
             - {name: github-login, mountPath: /run/shared-github, readOnly: true}
             - {name: home, mountPath: /state/home}
             - {name: data, mountPath: /state/data}
             - {name: tmp, mountPath: /tmp}
         - name: credentials
-          image: docker.io/android-agent/credentials:0.35.0
+          image: docker.io/android-agent/credentials:0.41.2-calendar-status
           imagePullPolicy: Never
           ports: [{containerPort: 8782}]
           readinessProbe:
@@ -63,9 +65,16 @@ spec:
             readOnlyRootFilesystem: true
             capabilities: {drop: ["ALL"]}
           volumeMounts:
+            - {name: google-calendar, mountPath: /run/google-calendar, readOnly: true}
             - {name: credential-key, mountPath: /run/shared-credential-key, readOnly: true}
             - {name: credential-data, mountPath: /vault}
       volumes:
+        - name: skill-repository
+          secret: {secretName: shared-skill-repository, optional: true}
+        - name: calendar-authority
+          secret: {secretName: shared-google-calendar, optional: true, items: [{key: control-key, path: control-key}]}
+        - name: google-calendar
+          secret: {secretName: shared-google-calendar, optional: true}
         - name: credential-key
           secret: {secretName: shared-credential-key}
         - name: credential-data
@@ -93,6 +102,9 @@ spec:
           podSelector: {matchLabels: {app.kubernetes.io/name: traefik}}
       ports: [{port: 8781, protocol: TCP}, {port: 8782, protocol: TCP}]
   egress:
+    - to:
+        - podSelector: {matchLabels: {app: skills}}
+      ports: [{port: 8080, protocol: TCP}]
     - to:
         - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}
           podSelector: {matchLabels: {k8s-app: kube-dns}}
@@ -130,3 +142,23 @@ spec:
           - path: /shared
             pathType: Prefix
             backend: {service: {name: shared-codex, port: {number: 8781}}}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: shared-calendar
+  namespace: android-agent-download
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+    traefik.ingress.kubernetes.io/router.tls: "true"
+    traefik.ingress.kubernetes.io/router.observability.accesslogs: "false"
+    traefik.ingress.kubernetes.io/router.observability.tracing: "false"
+spec:
+  ingressClassName: traefik
+  tls: [{secretName: connection-ip-tls}]
+  rules:
+    - http:
+        paths:
+          - path: /shared/calendar/
+            pathType: Prefix
+            backend: {service: {name: shared-codex, port: {number: 8782}}}

@@ -57,12 +57,23 @@ public final class WorkspaceFiles {
     }
     /** Resolve a clicked chat/document link into this workspace only. */
     public synchronized String linkedFile(String id,String document,String target)throws Exception{
+        String path=linkedEntry(id,document,target,null);
+        if(!Files.isRegularFile(resolve(id,path)))throw new IOException("FILE_NOT_FOUND");
+        return path;
+    }
+    public synchronized String linkedEntry(String id,String document,String target,String sharedSpace)throws Exception{
         java.net.URI uri=new java.net.URI(target.replace(" ","%20"));
         String scheme=uri.getScheme();
         if(uri.getRawAuthority()!=null||uri.isOpaque()||(scheme!=null&&!scheme.equalsIgnoreCase("file")))throw new IOException("EXTERNAL_LINK");
         String path=uri.getPath();if(path==null)throw new IOException("FILE_LINK");
         Path base=root(id),candidate;
-        if(path.startsWith("/")){
+        if(path.startsWith("/state/data/workspaces/")){
+            String prefix="/state/data/workspaces/"+sharedSpace+"/";
+            if(sharedSpace==null||scheme!=null||!path.startsWith(prefix))throw new IOException("OUTSIDE_WORKSPACE");
+            path=path.substring(prefix.length());
+            if(path.endsWith("/"))path=path.substring(0,path.length()-1);
+            for(String part:path.split("/",-1))if(part.isEmpty()||part.startsWith(".")||part.contains("\\"))throw new IOException("INVALID_PATH");
+        }else if(path.startsWith("/")){
             candidate=java.nio.file.Paths.get(path).normalize();
             if(candidate.startsWith(base))path=base.relativize(candidate).toString();
             else{Path realBase=base.toRealPath(),real=candidate.toRealPath();if(!real.startsWith(realBase))throw new IOException("OUTSIDE_WORKSPACE");path=realBase.relativize(real).toString();}
@@ -71,7 +82,7 @@ public final class WorkspaceFiles {
             Path parent=document.isEmpty()?java.nio.file.Paths.get(""):java.nio.file.Paths.get(document).getParent();
             path=path.isEmpty()?document:(parent==null?java.nio.file.Paths.get(path):parent.resolve(path)).toString();
         }
-        candidate=resolve(id,path);if(!Files.isRegularFile(candidate,java.nio.file.LinkOption.NOFOLLOW_LINKS))throw new IOException("FILE_NOT_FOUND");
+        candidate=resolve(id,path);if(candidate.equals(base)||(!Files.isRegularFile(candidate)&&!Files.isDirectory(candidate)))throw new IOException("FILE_NOT_FOUND");
         return base.relativize(candidate).toString();
     }
     /** Validate the entire selection before any mutation, and collapse overlapping paths. */

@@ -1,0 +1,3 @@
+<resources>
+    <string name="agent_accessibility_description">사용자가 요청할 때 현재 앱의 화면을 읽고 클릭·입력·스크롤합니다. 비밀번호 입력란은 읽거나 조작하지 않습니다. Android 설정에서 언제든 끌 수 있습니다.</string>
+</resources>

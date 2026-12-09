@@ -44,6 +44,20 @@ server/browser/smoke.sh
 docker run --rm --network none -e NODE_PATH=/opt/driver/node_modules -v "$PWD/server:/suite:ro" --entrypoint node android-agent-browser-test:1.56.1 /suite/browser/tests/live.cjs
 ```
 
+웹 턴의 `shared_browser` MCP에서 `browser(op="read_page")`는 활성 페이지의 접근성 역할·이름·상태를 텍스트로 반환한다. `find`는 텍스트 또는 역할로 요소를 찾아 클릭할 수 있는 참조를 반환한다. `batch`는 한 호출에 최대 8개 동작을 순서대로 실행한다. 예를 들어 아래 묶음은 ‘검색’ 입력란이 하나일 때만 클릭하고 결과가 나타날 때까지 최대 3초간 기다린다.
+
+```json
+{"op":"batch","actions":[
+  {"op":"find","query":"검색","role":"textbox"},
+  {"op":"click","ref":"$match"},
+  {"op":"text","text":"테스트"},
+  {"op":"key","key":"Enter"},
+  {"op":"find","query":"검색 결과","wait_ms":3000}
+]}
+```
+
+요소가 교체되면 다시 찾아야 한다. 묶음 도중 오류나 사용자 조작권 인계가 발생하면 완료한 단계와 실패 위치를 반환한다. 재시도할 때는 앞에서 성공한 입력을 확인한다.
+
 실제 창의 백그라운드 탭 전환까지 시험하려면 같은 이미지에서 다음 명령을 실행한다. Xvfb에서 실행한 별도의 Chromium이 탭을 전환하여 실제 문서 가시성 이벤트를 발생시킨다.
 
 ```sh

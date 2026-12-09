@@ -34,3 +34,4 @@ __pycache__/
 /app/artifacts/
 /app/results/
 /app/downloads/
+/app/assets/android-sdk.index

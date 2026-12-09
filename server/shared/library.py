@@ -1,0 +1,291 @@
+"""Per-workspace working files and immutable, content-addressed revisions."""
+import hashlib
+import os
+import re
+import shutil
+import stat
+import tempfile
+import uuid
+from contextlib import contextmanager
+from pathlib import Path
+
+from store import Error, ident, one, require, transaction
+
+LIMIT = 50 * 1024 * 1024
+REF = re.compile(r"shared-file:([0-9a-f-]{36})")
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS sync_nodes(space TEXT NOT NULL,path TEXT NOT NULL,kind TEXT NOT NULL,token TEXT NOT NULL,signature TEXT NOT NULL,hash TEXT NOT NULL,PRIMARY KEY(space,path));
+CREATE TABLE IF NOT EXISTS file_versions(
+ id TEXT UNIQUE NOT NULL,space TEXT NOT NULL REFERENCES spaces(id),path TEXT NOT NULL,
+ version INTEGER NOT NULL,hash TEXT NOT NULL,size INTEGER NOT NULL,source TEXT NOT NULL,
+ PRIMARY KEY(space,path,version));
+CREATE TABLE IF NOT EXISTS turn_files(turn TEXT REFERENCES turns(id) ON DELETE CASCADE,
+ file TEXT REFERENCES file_versions(id),PRIMARY KEY(turn,file));
+"""
+
+
+def parts(path, folder=False):
+    require(isinstance(path,str) and len(path)<=1024,"파일 경로 오류")
+    if folder and not path:
+        return []
+    names=path.split("/")
+    require(all(n and not n.startswith(".") and len(n.encode())<=255 and "\\" not in n
+                and all(ord(c)>=32 and ord(c)!=127 for c in n) for n in names),"파일 경로 오류")
+    return names
+
+
+@contextmanager
+def folder_fd(root, space, names, create=False):
+    base=root/"workspaces"
+    base.mkdir(exist_ok=True)
+    fd=os.open(base,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+    try:
+        for name in [space,*names]:
+            if create or (name==space and not names):
+                try:os.mkdir(name,0o700,dir_fd=fd)
+                except FileExistsError:pass
+            child=os.open(name,os.O_RDONLY|os.O_NOFOLLOW|os.O_DIRECTORY,dir_fd=fd)
+            os.close(fd)
+            fd=child
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def check_space(db,data):
+    space=ident(data,"space")
+    one(db,"SELECT id FROM spaces WHERE id=? AND id NOT IN (SELECT id FROM removed_spaces)",(space,))
+    return space
+
+
+def entries(root,db,data):
+    space=check_space(db,data)
+    with folder_fd(root,space,parts(data.get("path",""),True)) as fd:
+        return {"entries":directory_entries(fd)}
+
+
+def expanded_tree(root,space,paths):
+    require(isinstance(paths,list) and all(isinstance(p,str) for p in paths),"폴더 목록 오류")
+    expanded=set(paths)
+    pending=[""] if "" in expanded else []
+    directories={}
+    while pending:
+        path=pending.pop()
+        try:
+            with folder_fd(root,space,parts(path,True)) as fd:
+                rows=directory_entries(fd)
+        except (FileNotFoundError,NotADirectoryError):
+            continue
+        directories[path]=rows
+        for row in rows:
+            child=(path+"/" if path else "")+row["name"]
+            if row["folder"] and child in expanded:pending.append(child)
+    return {"directories":directories}
+
+
+def directory_entries(fd):
+    rows=[]
+    for name in sorted(os.listdir(fd),key=str.casefold):
+        if name.startswith("."):continue
+        try:
+            parts(name)
+            info=os.stat(name,dir_fd=fd,follow_symlinks=False)
+        except (FileNotFoundError,Error):continue
+        directory=stat.S_ISDIR(info.st_mode)
+        if directory or (stat.S_ISREG(info.st_mode) and info.st_nlink==1):
+            rows.append(dict(name=name,folder=directory,size=info.st_size if not directory else 0))
+    return sorted(rows,key=lambda r:not r["folder"])
+
+
+def search_entries(root,space,query):
+    require(isinstance(query,str) and 0<len(query.strip())<=255,"검색어를 확인해 주세요")
+    query=query.strip().casefold()
+    folders=[""]
+    matches=[]
+    while folders:
+        path=folders.pop()
+        try:
+            with folder_fd(root,space,parts(path,True)) as fd:
+                entries=directory_entries(fd)
+        except (FileNotFoundError,NotADirectoryError,PermissionError):
+            continue
+        for entry in entries:
+            relative=(path+"/" if path else "")+entry["name"]
+            if len(relative)>1024:continue
+            if query in entry["name"].casefold():
+                if len(matches)==200:return {"matches":matches,"more":True}
+                matches.append(dict(entry,path=relative))
+            if entry["folder"]:folders.append(relative)
+    return {"matches":matches,"more":False}
+
+
+def objects(root):
+    directory=root/"file-objects"
+    directory.mkdir(mode=0o700,exist_ok=True)
+    return directory
+
+
+def ingest(root,stream,size):
+    require(0<=size<=LIMIT,"파일당 최대 50 MB입니다",413)
+    h=hashlib.sha256()
+    dest=objects(root)
+    with tempfile.NamedTemporaryFile(dir=dest) as out:
+        left=size
+        while left:
+            block=stream.read(min(65536,left))
+            require(block,"파일 전송 중단")
+            h.update(block)
+            out.write(block)
+            left-=len(block)
+        out.flush()
+        key=h.hexdigest()
+        try:os.link(out.name,dest/key)
+        except FileExistsError:pass
+        return key
+
+
+def record(db,space,path,key,size,source,force=False):
+    row=db.execute("SELECT * FROM file_versions WHERE space=? AND path=? ORDER BY version DESC LIMIT 1",
+                   (space,path)).fetchone()
+    if row and row["hash"]==key and not force:return dict(row)
+    number=row["version"]+1 if row else 1
+    new=str(uuid.uuid4())
+    db.execute("INSERT INTO file_versions VALUES(?,?,?,?,?,?,?)",(new,space,path,number,key,size,source))
+    return dict(one(db,"SELECT * FROM file_versions WHERE id=?",(new,)))
+
+
+def snapshot(root,db,space,path,fd,name,deleted_version=None):
+    raw=os.open(name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=fd)
+    with os.fdopen(raw,"rb") as src:
+        before=os.fstat(raw)
+        require(stat.S_ISREG(before.st_mode) and before.st_nlink==1,"일반 파일만 열 수 있습니다")
+        key=ingest(root,src,before.st_size)
+        after=os.fstat(raw)
+        require(before.st_size==after.st_size and before.st_mtime_ns==after.st_mtime_ns,"변경 중인 파일입니다",409)
+        last=db.execute("SELECT id FROM file_versions WHERE space=? AND path=? ORDER BY version DESC LIMIT 1",(space,path)).fetchone() if deleted_version else None
+        return record(db,space,path,key,before.st_size,"ubuntu",force=bool(last and last[0]==deleted_version))
+
+
+def versions(root,db,data):
+    space=check_space(db,data)
+    path=data.get("path")
+    *parents,name=parts(path)
+    if data.get("id"):
+        row=revision(db,data)
+        require(row["path"]==path,"파일 버전 경로 오류")
+    else:
+        with folder_fd(root,space,parents) as fd:
+            snapshot(root,db,space,path,fd,name)
+    return {"versions":[dict(row) for row in db.execute(
+        "SELECT id,path,version,source,size FROM file_versions WHERE space=? AND path=? ORDER BY version DESC",(space,path))]}
+
+
+def revision(db,data):
+    return one(db,"SELECT * FROM file_versions WHERE id=? AND space=?",(ident(data,"id"),check_space(db,data)))
+
+
+def store_upload(root,db,data,key,size,role):
+    space=check_space(db,data)
+    path=data.get("path")
+    *parents,name=parts(path)
+    turn=data.get("turn")
+    if turn:
+        row=one(db,"SELECT t.*,c.space FROM turns t JOIN chats c ON c.id=t.chat WHERE t.id=?",(ident(data,"turn"),))
+        require(role=="phone" and row["host"]=="phone" and row["space"]==space and row["runner"]==ident(data,"runner"),
+                "턴과 파일의 쓰레드가 다릅니다",403)
+        old=db.execute("""SELECT f.* FROM file_versions f JOIN turn_files t ON t.file=f.id
+                          WHERE t.turn=? AND f.path=? AND f.hash=?""",(turn,path,key)).fetchone()
+        if old:return {"id":old["id"],"version":old["version"]}
+    import file_sync
+    if data.get("linkOnly")=="1" and turn:
+        rev=db.execute("SELECT id,version FROM file_versions WHERE space=? AND path=? AND hash=? ORDER BY version DESC LIMIT 1",(space,path,key)).fetchone()
+        if not rev:rev=record(db,space,path,key,size,role)
+        db.execute("INSERT OR IGNORE INTO turn_files VALUES(?,?)",(turn,rev["id"]))
+        return dict(rev)
+    file_sync.idle_ubuntu(db,space)
+    if "base" in data:file_sync.check_base(root,db,data)
+    with folder_fd(root,space,parents,"base" not in data) as fd:
+        try:prior=snapshot(root,db,space,path,fd,name)
+        except FileNotFoundError:prior=None
+        if not prior or prior["hash"]!=key:
+            temp=".upload-"+uuid.uuid4().hex
+            with os.fdopen(os.open(temp,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600,dir_fd=fd),"wb") as out:
+                try:
+                    with (objects(root)/key).open("rb") as src:shutil.copyfileobj(src,out)
+                    out.flush()
+                    os.replace(temp,name,src_dir_fd=fd,dst_dir_fd=fd)
+                finally:
+                    try:os.unlink(temp,dir_fd=fd)
+                    except FileNotFoundError:pass
+        result=record(db,space,path,key,size,role,force=prior is None)
+        if turn:
+            db.execute("INSERT OR IGNORE INTO turn_files VALUES(?,?)",(turn,result["id"]))
+            db.execute("UPDATE turns SET rev=rev+1 WHERE id=?",(turn,))
+        return {"id":result["id"],"version":result["version"]}
+
+
+def referenced(db,space,prompt):
+    return [revision(db,{"space":space,"id":ref}) for ref in dict.fromkeys(REF.findall(prompt))]
+
+
+def pinned_path(row):
+    return ".shared-inputs/"+row["id"]+"/"+Path(row["path"]).name
+
+
+def prepare_inputs(root,db,space,prompt):
+    notes=[]
+    for row in referenced(db,space,prompt):
+        path=pinned_path(row)
+        *parents,name=path.split("/")
+        with folder_fd(root,space,parents,True) as fd:
+            tmp=".pin-"+uuid.uuid4().hex
+            with os.fdopen(os.open(tmp,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600,dir_fd=fd),"wb") as out:
+                with (objects(root)/row["hash"]).open("rb") as src:shutil.copyfileobj(src,out)
+            os.replace(tmp,name,src_dir_fd=fd,dst_dir_fd=fd)
+        notes.append(path)
+    return notes
+
+
+def archive_outputs(root,db,space,turn,changed):
+    """Archive delivered files and link exact versions before marking the turn complete."""
+    base=root/"workspaces"/space
+    paths=set(changed)
+    try:
+        with folder_fd(root,space,["shared-results",turn]) as fd:
+            for parent,dirs,files,_ in os.fwalk(".",dir_fd=fd,follow_symlinks=False):
+                dirs[:]=[d for d in dirs if not d.startswith(".")]
+                paths.update(str(Path("shared-results")/turn/parent/name) for name in files if not name.startswith("."))
+    except OSError:pass
+    skipped=[]
+    for path in sorted(paths):
+        try:
+            if Path(path).is_absolute():
+                path=str(Path(path).relative_to(base))
+            *parents,name=parts(path)
+            with folder_fd(root,space,parents) as fd:
+                file=snapshot(root,db,space,path,fd,name)
+            db.execute("INSERT OR IGNORE INTO turn_files VALUES(?,?)",(turn,file["id"]))
+        except FileNotFoundError:continue
+        except (OSError,Error,ValueError):skipped.append(path)
+    return skipped
+
+
+def mkdir(root,db,data):
+    space=check_space(db,data)
+    *parents,name=parts(data.get("path"))
+    with folder_fd(root,space,parents) as fd:
+        try:os.mkdir(name,0o700,dir_fd=fd)
+        except FileExistsError:raise Error(409,"같은 이름의 항목이 있습니다") from None
+    return {}
+
+
+def remove_file(root,db,data):
+    ref=revision(db,data)
+    *parents,name=parts(ref["path"])
+    with folder_fd(root,ref["space"],parents) as fd:
+        current=snapshot(root,db,ref["space"],ref["path"],fd,name)
+        require(current["id"]==ref["id"],"새 버전이 있습니다. 파일 목록에서 다시 열어 주세요",409)
+        os.unlink(name,dir_fd=fd)
+        import file_sync
+        file_sync.absent(db,ref["space"],ref["path"])
+    return {}

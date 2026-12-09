@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "name": "calendar-event-management",
+  "description": "공유 웹에서 Google 기본 캘린더 일정을 조회·등록·변경하고 쓰기 결과를 확인한다.",
+  "tags": [
+    "Google",
+    "구글",
+    "캘린더",
+    "일정",
+    "등록",
+    "변경",
+    "조회"
+  ]
+}

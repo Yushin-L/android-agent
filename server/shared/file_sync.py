@@ -1,0 +1,201 @@
+"""Current working tree index. Historical file versions never imply current membership."""
+import os
+import stat
+import uuid
+
+import library
+from store import require
+
+
+def ubuntu_busy(db, space):
+    return db.execute("""SELECT 1 FROM turns t JOIN chats c ON c.id=t.chat
+        WHERE c.space=? AND t.host='web' AND t.state IN ('running','approval') LIMIT 1""",(space,)).fetchone() is not None
+
+
+def idle_ubuntu(db, space):
+    require(not ubuntu_busy(db,space),"Ubuntu 작업이 끝나면 파일 동기화를 다시 시도합니다",409)
+
+
+def node(root,db,space,path,fd,name):
+    cached=db.execute("SELECT * FROM sync_nodes WHERE space=? AND path=?",(space,path)).fetchone()
+    try:info=os.stat(name,dir_fd=fd,follow_symlinks=False)
+    except FileNotFoundError:info=None
+    if info is None:
+        return absent(db,space,path)
+    elif stat.S_ISDIR(info.st_mode):
+        kind,signature,digest="dir",str((info.st_dev,info.st_ino)),""
+        token=cached["token"] if cached and cached["signature"]==signature else str(uuid.uuid4())
+    elif stat.S_ISREG(info.st_mode) and info.st_nlink==1 and info.st_size<=library.LIMIT:
+        kind="file"
+        signature=str((info.st_dev,info.st_ino,info.st_mtime_ns,info.st_ctime_ns,info.st_size))
+        if cached and cached["signature"]==signature:
+            token,digest=cached["token"],cached["hash"]
+        else:
+            deleted=cached["token"][1:] if cached and cached["kind"]=="gone" else None
+            rev=library.snapshot(root,db,space,path,fd,name,deleted)
+            token,digest=rev["id"],rev["hash"]
+    else:
+        kind,token,signature,digest="skip","skip","",""
+    if token and (not cached or (cached["token"],cached["signature"])!=(token,signature)):
+        db.execute("INSERT OR REPLACE INTO sync_nodes VALUES(?,?,?,?,?,?)",(space,path,kind,token,signature,digest))
+    return dict(kind=kind,token=token,hash=digest)
+
+
+def current(root,db,space,path):
+    *parents,name=library.parts(path)
+    try:
+        with library.folder_fd(root,space,parents) as fd:return node(root,db,space,path,fd,name)
+    except (FileNotFoundError,NotADirectoryError):
+        return absent(db,space,path)
+
+
+def absent(db,space,path):
+    cached=db.execute("SELECT kind,token,hash FROM sync_nodes WHERE space=? AND path=?",(space,path)).fetchone()
+    if cached and cached["kind"]=="gone":
+        return dict(kind="gone",token=cached["token"],hash=cached["hash"])
+    rev=db.execute("SELECT id,hash FROM file_versions WHERE space=? AND path=? ORDER BY version DESC LIMIT 1",(space,path)).fetchone()
+    token="-"+(cached["token"] if cached else rev[0]) if cached or rev else ""
+    digest=cached["hash"] if cached else rev["hash"] if rev else ""
+    if token:db.execute("INSERT OR REPLACE INTO sync_nodes VALUES(?,?,'gone',?,'',?)",(space,path,token,digest))
+    return dict(kind="gone",token=token,hash=digest)
+
+
+def manifest(root,db,data):
+    space=library.check_space(db,data)
+    idle_ubuntu(db,space)
+    rows={}
+    def walk(fd,parent):
+        for name in os.listdir(fd):
+            if name.startswith("."):continue
+            path=parent+name
+            try:library.parts(path)
+            except library.Error:continue
+            rows[path]=node(root,db,space,path,fd,name)
+            if rows[path]["kind"]=="dir":
+                sub=os.open(name,os.O_DIRECTORY|os.O_NOFOLLOW|os.O_RDONLY,dir_fd=fd)
+                try:walk(sub,path+"/")
+                finally:os.close(sub)
+    with library.folder_fd(root,space,[]) as fd:walk(fd,"")
+    for (path,) in db.execute("SELECT path FROM sync_nodes WHERE space=? UNION SELECT path FROM file_versions WHERE space=?",(space,space)).fetchall():
+        if path not in rows:rows[path]=absent(db,space,path)
+    return {"nodes":rows}
+
+
+def check_base(root,db,data):
+    space=library.check_space(db,data)
+    idle_ubuntu(db,space)
+    row=current(root,db,space,data["path"])
+    require(data.get("base")==row["token"] and row["kind"]!="skip","파일이 변경되었습니다. 동기화를 다시 시도해 주세요",409)
+    return row
+
+
+def mutate(root,db,data):
+    row=check_base(root,db,data)
+    space,path=data["space"],data["path"]
+    *parents,name=library.parts(path)
+    with library.folder_fd(root,space,parents) as fd:
+        if data["action"]=="sync_mkdir":
+            require(row["kind"]=="gone","같은 이름의 항목이 있습니다",409)
+            os.mkdir(name,0o700,dir_fd=fd)
+        elif row["kind"]=="dir":
+            try:os.rmdir(name,dir_fd=fd)
+            except OSError:raise library.Error(409,"비어 있는 폴더만 삭제할 수 있습니다") from None
+        elif row["kind"]=="file":os.unlink(name,dir_fd=fd)
+        return node(root,db,space,path,fd,name)
+
+
+def rename(root,db,data):
+    space=library.check_space(db,data)
+    idle_ubuntu(db,space)
+    *parents,name=library.parts(data.get("path"))
+    names=library.parts(data.get("name"))
+    require(len(names)==1,"이름만 입력해 주세요")
+    new=names[0]
+    with library.folder_fd(root,space,parents) as fd:
+        old=node(root,db,space,data["path"],fd,name)
+        require(old["kind"] in ("file","dir") and old["token"]==data.get("base"),"항목이 변경되었습니다",409)
+        dest="/".join([*parents,new])
+        require(node(root,db,space,dest,fd,new)["kind"]=="gone","같은 이름의 항목이 있습니다",409)
+        os.rename(name,new,src_dir_fd=fd,dst_dir_fd=fd)
+        absent(db,space,data["path"])
+        node(root,db,space,dest,fd,new)
+        return {"path":dest}
+
+
+def move(root,db,data):
+    """Move selected roots into an existing directory without overwriting entries."""
+    space=library.check_space(db,data)
+    idle_ubuntu(db,space)
+    target=data.get("target")
+    directory=library.parts(target,folder=True)
+    paths=data.get("paths")
+    require(isinstance(paths,list) and paths,"이동할 항목을 선택해 주세요")
+    for path in paths:library.parts(path)
+    selected=set(paths)
+    sources=[]
+    names=set()
+    for path in dict.fromkeys(paths):
+        *parents,name=path.split("/")
+        if any("/".join(parents[:i+1]) in selected for i in range(len(parents))):continue
+        require(target!=path and not target.startswith(path+"/"),"폴더를 자기 자신이나 하위 폴더로 이동할 수 없습니다",409)
+        require(name not in names,"선택한 항목의 이름이 겹칩니다 · "+name,409)
+        names.add(name)
+        if parents!=directory:sources.append((parents,name,path))
+    moved=[]
+    with library.folder_fd(root,space,directory) as dest:
+        for parents,name,path in sources:
+            new="/".join([*directory,name])
+            library.parts(new)
+            require(current(root,db,space,path)["kind"] in ("file","dir"),"원래 위치에서 항목을 찾을 수 없습니다 · "+path,409)
+            require(node(root,db,space,new,dest,name)["kind"]=="gone","대상 폴더에 같은 이름이 있습니다 · "+name,409)
+        try:
+            for parents,name,path in sources:
+                with library.folder_fd(root,space,parents) as src:
+                    os.rename(name,name,src_dir_fd=src,dst_dir_fd=dest)
+                moved.append((parents,name,path))
+                absent(db,space,path)
+                node(root,db,space,"/".join([*directory,name]),dest,name)
+        except Exception:
+            for parents,name,_ in reversed(moved):
+                with library.folder_fd(root,space,parents) as src:
+                    os.rename(name,name,src_dir_fd=dest,dst_dir_fd=src)
+            raise
+    return {"paths":["/".join([*directory,name]) for _,name,_ in moved]}
+
+
+def folder_info(root,db,data,remove=False):
+    """Guard recursive removal with the versions the user actually confirmed."""
+    import hashlib
+    import json
+    import shutil
+    space=library.check_space(db,data)
+    idle_ubuntu(db,space)
+    path=data.get("path")
+    *parents,name=library.parts(path)
+    rows=[]
+    def visit(fd,prefix):
+        for entry in sorted(os.listdir(fd)):
+            child=prefix+"/"+entry
+            library.parts(child)
+            row=node(root,db,space,child,fd,entry)
+            require(row["kind"] in ("dir","file"),"공유 범위를 벗어난 항목이 들어 있는 폴더입니다",409)
+            rows.append((child,row["token"]))
+            if row["kind"]=="dir":
+                descend(fd,entry,child)
+    def descend(fd,entry,prefix):
+        child=os.open(entry,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=fd)
+        try:visit(child,prefix)
+        finally:os.close(child)
+    with library.folder_fd(root,space,parents) as fd:
+        top=node(root,db,space,path,fd,name)
+        require(top["kind"]=="dir","폴더가 변경되었습니다",409)
+        rows.append((path,top["token"]))
+        descend(fd,name,path)
+        key=hashlib.sha256(json.dumps(rows).encode()).hexdigest()
+        if remove:
+            require(data.get("base")==key,"폴더 내용이 변경되었습니다. 다시 확인해 주세요",409)
+            hidden=".sync-deleted-"+uuid.uuid4().hex
+            os.rename(name,hidden,src_dir_fd=fd,dst_dir_fd=fd)
+            for child,_ in rows:absent(db,space,child)
+            shutil.rmtree(root/"workspaces"/space/("/".join([*parents,hidden])))
+        return {"token":key,"count":len(rows)-1}

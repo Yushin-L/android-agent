@@ -16,14 +16,21 @@ import javax.net.ssl.*;
 public final class AndroidRuntime {
     private final Context context;
     public final File root,home,workspace;
+    public final String version;
     public AndroidRuntime(Context context) {
         this.context=context.getApplicationContext();root=new File(context.getFilesDir(),"online-runtime");
-        home=new File(root,"codex-home");workspace=new File(root,"workspace");
+        home=new File(root,"codex-home");workspace=new File(root,"workspace");version=readVersion(this.context);
+    }
+    private static String readVersion(Context context){
+        try(InputStream in=context.getAssets().open("runtime-provenance.json");ByteArrayOutputStream out=new ByteArrayOutputStream()){
+            byte[] buffer=new byte[4096];int n;while((n=in.read(buffer))!=-1)out.write(buffer,0,n);
+            return new JSONObject(new String(out.toByteArray(),StandardCharsets.UTF_8)).getString("version");
+        }catch(Exception e){return "unknown";}
     }
     public Process start() throws Exception {
         Files.createDirectories(home.toPath());Files.createDirectories(workspace.toPath());
         File config=new File(home,"config.toml");
-        if(!config.exists())Files.write(config.toPath(),("cli_auth_credentials_store = \"file\"\nweb_search = \"disabled\"\n[analytics]\nenabled = false\n[feedback]\nenabled = false\n").getBytes(StandardCharsets.UTF_8));
+        if(!config.exists())Files.write(config.toPath(),("cli_auth_credentials_store = \"file\"\nweb_search = \"live\"\n[analytics]\nenabled = false\n[feedback]\nenabled = false\n").getBytes(StandardCharsets.UTF_8));
         StringBuilder pem=new StringBuilder();
         TrustManagerFactory factory=TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());factory.init((java.security.KeyStore)null);
         for(TrustManager manager:factory.getTrustManagers())if(manager instanceof X509TrustManager)
@@ -33,7 +40,7 @@ public final class AndroidRuntime {
         File ca=new File(root,"android-trust.pem");Files.write(ca.toPath(),pem.toString().getBytes(StandardCharsets.US_ASCII));
         String nativeDir=context.getApplicationInfo().nativeLibraryDir;
         String binary=new File(nativeDir,"libcodex.so").getAbsolutePath();
-        ProcessBuilder builder=new ProcessBuilder(binary,"app-server","--listen","stdio://","-c","features.shell_tool=true","-c","web_search=\"disabled\"").directory(workspace);
+        ProcessBuilder builder=new ProcessBuilder(binary,"app-server","--listen","stdio://","-c","features.shell_tool=true","-c","features.plugins=false","-c","features.remote_plugin=false","-c","features.apps=false","-c","features.skill_mcp_dependency_install=false","-c","web_search=\"live\"").directory(workspace);
         Map<String,String> env=builder.environment();env.clear();
         env.put("HOME",root.getAbsolutePath());env.put("CODEX_HOME",home.getAbsolutePath());
         env.put("SHELL","/system/bin/sh");

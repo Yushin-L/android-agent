@@ -32,7 +32,7 @@ async function main(){
   server=http.createServer(async(req,res)=>{
    assert.equal(req.headers.authorization,'Bearer isolated-test');
    let raw='';for await(const b of req)raw+=b;
-   try{const value=await room.run(JSON.parse(raw));res.end(JSON.stringify(value));}
+   try{const input=JSON.parse(raw);if(input.op==='find')server.emit('finding',input);const value=await room.run(input);res.end(JSON.stringify(value));}
    catch(e){res.writeHead(e.status||500);res.end(JSON.stringify({error:e.message}));}
   });
   server.listen(8791,'127.0.0.1');await once(server,'listening');
@@ -350,6 +350,41 @@ async function main(){
   const frame=await call('frame');assert.equal(frame[1].mimeType,'image/jpeg');
   assert.ok(JSON.parse(frame[0].text).elements.includes('메모'));
   assert.ok(JSON.parse(frame[0].text).region.width>50);
+  const read=await call('read_page');
+  assert.equal(read.length,1);assert.match(JSON.parse(read[0].text).text,/메모/);
+  await currentPage.evaluate(()=>{
+   const status=document.createElement('div');status.setAttribute('role','status');
+   document.body.append(status);
+   document.querySelector('textarea').addEventListener('keydown',event=>{
+    if(event.key==='Enter')setTimeout(()=>{status.textContent='입력 확인 완료';},300);
+   },{once:true});
+   const pw=document.createElement('input');pw.type='password';pw.value='mcp-private-fixture';
+   document.body.append(pw);
+  });
+  const readText=JSON.parse((await call('read_page'))[0].text).text;
+  assert.doesNotMatch(readText,/mcp-private-fixture/);
+  assert.equal(JSON.parse((await call('read_page',{max_chars:100}))[0].text).truncated,true);
+  const run=await call('batch',{actions:[
+   {op:'find',role:'textbox',query:'메모'},{op:'click',ref:'$match'},{op:'text',text:'묶음 시험'},
+   {op:'key',key:'Enter'},{op:'find',query:'입력 확인 완료',wait_ms:3000},{op:'read_page'}
+  ]});
+  assert.equal(run.length,1);
+  const completed=JSON.parse(run[0].text).completed;assert.equal(completed.length,6);
+  assert.equal(completed[0].matches.length,1);assert.equal(completed[4].matches.length,1);
+  assert.match(completed[5].text,/입력 확인 완료/);
+  assert.match(await currentPage.locator('textarea').inputValue(),/묶음 시험/);
+  await currentPage.locator('textarea').fill('');
+  await currentPage.evaluate(()=>{const extra=document.createElement('textarea');extra.id='extra-fixture';document.body.append(extra);});
+  const ambiguous=JSON.parse((await call('batch',{actions:[{op:'find',role:'textbox',limit:1},{op:'click',ref:'$match'}]},true))[0].text);
+  assert.equal(ambiguous.failedStep,2);assert.ok(ambiguous.completed[0].truncated);
+  await currentPage.evaluate(()=>{
+   const el=document.querySelector('textarea');el.replaceWith(el.cloneNode(true));
+   document.querySelector('input[type=password]').remove();document.querySelector('#extra-fixture').remove();
+  });
+  const stale=JSON.parse((await call('batch',{actions:[
+   {op:'read_page'},{op:'click',ref:completed[0].matches[0].ref},{op:'text',text:'실행 금지'}
+  ]},true))[0].text);assert.equal(stale.failedStep,2);assert.equal(stale.completed.length,1);
+  assert.equal(await currentPage.locator('textarea').inputValue(),'');
   await call('click',{x:70,y:50});await call('text',{text:'한글 메모'});await call('drag',{x:30,y:250,toX:180,toY:300});
   assert.equal(await room.pages.get(first).title(),'drag-180');
   await call('click',{x:60,y:140});
@@ -367,8 +402,15 @@ async function main(){
   await page.emulateMedia({reducedMotion:'no-preference'});
   const clip=await call('frame',{clip:{x:1,y:1,width:200,height:100}});
   assert.ok(clip[1].data.length>100);
+  const searching=once(server,'finding');
+  const pendingBatch=call('batch',{actions:[{op:'tabs'},{op:'find',query:'존재하지 않는 항목',wait_ms:5000},{op:'text',text:'실행 금지'}]},true);
+  await searching;
   await page.mouse.click(bounds.x+70,bounds.y+50);
   await page.waitForFunction(()=>document.activeElement.id==='browserKeyboard');
+  const interrupted=JSON.parse((await pendingBatch)[0].text);
+  assert.equal(interrupted.failedStep,2);assert.equal(interrupted.completed.length,1);
+  assert.match(interrupted.error,/사용자|조작권/);
+  assert.equal(await currentPage.locator('textarea').inputValue(),'한글 메모');
   await page.keyboard.insertText(' 추가');
   await room.pages.get(first).waitForFunction(()=>document.querySelector('textarea').value.includes('추가'));
   const remote=room.pages.get(first);
@@ -460,7 +502,7 @@ async function main(){
   let endOfStream='';
   while(true){const chunk=await reader.read();if(chunk.done)break;endOfStream+=decoder.decode(chunk.value);}
   assert.ok(endOfStream.includes('"status": 401'),'logout revokes an open frame stream');
-  console.log('PASS: text clipboard (separate Chromium processes, Korean, cross-origin frame, native paste, password and empty selection, denied OS permission), globe placement, owner/phone/anonymous, second viewer, restored tabs, deletion, real MCP image/region/Korean/drag/download, revoke and close');
+  console.log('PASS: text clipboard (separate Chromium processes, Korean, cross-origin frame, native paste, password and empty selection, denied OS permission), globe placement, owner/phone/anonymous, second viewer, restored tabs, deletion, real MCP read_page/find/batch, stale refs, partial failure and takeover, image/region/Korean/drag/download, revoke and close');
  } finally{mcp?.kill();proc.kill();server?.close();await clientBrowser?.close();await browser?.close();}
 }
 main().catch(e=>{console.error(e);process.exitCode=1;});

@@ -1,2 +1,1 @@
-Android Agent diagnostic integration: Codex Termux 0.156.1-termux.1.
-The app-server executable has one equal-length helper basename change from codex-code-mode-host to libcodex-codehost.so for APK nativeLibraryDir extraction. See runtime-provenance.json for exact archive integrity, byte offset, and original/modified SHA-256 hashes. No other executable bytes were changed.
+Termux Codex 0.172.0 and OpenSSL 3.6.5 (Apache-2.0). Helper and shared-library basenames adapted for APK extraction. Sources and original/packaged SHA-256 hashes are in runtime-provenance.json.

@@ -10,7 +10,9 @@ from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlsplit
+import calendar_authority
 import browser_access
+import terminal
 import library
 from preview import preview
 
@@ -20,10 +22,16 @@ from device_login import DeviceLogin
 from ubuntu import execute, read_models, reconcile, recover_activity, resolve_model
 
 ASSETS=Path(__file__).parent/"web"
-MIME={"browser.js":"text/javascript","browser.css":"text/css","index.html":"text/html; charset=utf-8","shared.js":"text/javascript","shared.css":"text/css","files.js":"text/javascript","fflate.js":"text/javascript","folders.js":"text/javascript","markdown-it.min.js":"text/javascript","credentials.js":"text/javascript"}
+MIME={"swallow.svg":"image/svg+xml","browser.js":"text/javascript","browser.css":"text/css","index.html":"text/html; charset=utf-8","shared.js":"text/javascript","shared.css":"text/css","files.js":"text/javascript","fflate.js":"text/javascript","folders.js":"text/javascript","markdown-it.min.js":"text/javascript","credentials.js":"text/javascript"}
+
+
+MIME.update({"terminal.js":"text/javascript", "terminal.css":"text/css",
+             "terminal-frame.html":"text/html; charset=utf-8", "terminal-vendor/xterm.js":"text/javascript",
+             "terminal-vendor/fit.js":"text/javascript", "terminal-vendor/xterm.css":"text/css"})
 
 
 class Handler(BaseHTTPRequestHandler):
+    terminals = terminal.Terminals()
     timeout = 15
 
     def log_message(self, *args):
@@ -39,7 +47,11 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control","no-store")
         self.send_header("Referrer-Policy","no-referrer")
         self.send_header("X-Content-Type-Options","nosniff")
-        self.send_header("Content-Security-Policy","default-src 'self'; style-src 'self'; style-src-attr 'none'; frame-ancestors 'none'; img-src 'self' blob: data:; frame-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'" + ("; report-uri /shared/style-report" if mime.startswith('text/html') else ""))
+        if route == "/shared/terminal-frame.html":
+            # xterm generates font metrics and cell styles inside this same-origin frame.
+            self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'self'; base-uri 'none'; form-action 'none'")
+        else:
+            self.send_header("Content-Security-Policy","default-src 'self'; style-src 'self'; style-src-attr 'none'; frame-ancestors 'none'; img-src 'self' blob: data:; frame-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'" + ("; report-uri /shared/style-report" if mime.startswith('text/html') else ""))
         if filename:
             self.send_header("Content-Disposition","attachment; filename*=UTF-8''"+quote(filename,safe=""))
         if cookie:
@@ -162,7 +174,7 @@ class Handler(BaseHTTPRequestHandler):
                 require(0<length<=48000,"요청 크기 초과",413)
                 data=json.loads(self.rfile.read(length))
                 require(isinstance(data,dict),"요청 형식 오류")
-                self.diagnostic_op=data.get("op") if isinstance(data.get("op"),str) and data["op"] in browser_access.OPS else "unknown"
+                self.diagnostic_op=data.get("op") if isinstance(data.get("op"),str) and data["op"] in (browser_access.OPS | browser_access.MCP_OBSERVATIONS) else "unknown"
                 if self.path=="/shared/browser" and data.get("op")=="watch" and self.headers.get("Accept")=="text/event-stream":
                     return browser_access.stream_frames(self,data)
                 result=browser_access.handle(self,data,self.path=="/internal/browser")
@@ -171,10 +183,13 @@ class Handler(BaseHTTPRequestHandler):
             if self.path=="/internal/credential-access":
                 require(self.client_address[0]=="127.0.0.1","권한 없음",403)
                 length=int(self.headers.get("Content-Length",0))
-                require(0<length<=512,"인증 범위 오류")
+                require(0<length<=200000,"인증 범위 오류")
                 scope=json.loads(self.rfile.read(length))
+                result={}
                 with transaction(self.server.db_path) as db:
-                    if scope:
+                    if any(k in scope for k in ("calendarSpace","calendar","grant")):
+                        result=calendar_authority.context(self,db,scope)
+                    elif scope:
                         require(set(scope)=={"turn","runner"} and db.execute(
                             "SELECT 1 FROM turns WHERE id=? AND runner=? AND host='web' AND state='running' AND stop=0",
                             (scope["turn"],scope["runner"])).fetchone(),"활성 턴 권한 필요",403)
@@ -183,7 +198,7 @@ class Handler(BaseHTTPRequestHandler):
                         origin=self.headers.get("Origin")
                         require((role=="web" and session and origin==self.server.origin) or
                                 (role=="phone" and native and origin in (None,self.server.origin)),"소유자 로그인 또는 연결된 앱 필요",403)
-                self.reply(200,b"{}")
+                self.reply(200,json.dumps(result).encode())
                 return
             require(self.path=="/shared/api","경로 오류",404)
             require(self.headers.get_content_type()=="application/json","JSON 요청 필요",415)
@@ -197,6 +212,14 @@ class Handler(BaseHTTPRequestHandler):
                 require(origin==self.server.origin,"출처 확인 실패",403)
             action=data.get("action")
             cookie=None
+            if action=="terminal":
+                with browser_access.read_access(self.server.db_path) as db:
+                    role, _, session = self.credentials(db)
+                    require(role=="web" and session and origin==self.server.origin,"웹 소유자 로그인 필요",403)
+                    chat, space = terminal.workspace(db, data)
+                result = self.terminals.handle(digest(session),chat,self.server.db_path.parent,space,data)
+                self.reply(200,json.dumps(result).encode())
+                return
             if action=="bootstrap":
                 with transaction(self.server.db_path) as db:
                     try:role,native,_=self.credentials(db)
@@ -245,6 +268,7 @@ class Handler(BaseHTTPRequestHandler):
                 if action=="logout":
                     require(role=="web","웹 로그인 권한 필요",403)
                     db.execute("DELETE FROM web_sessions WHERE digest=?",(digest(session),))
+                    self.terminals.logout(digest(session))
                     response={}
                     cookie=session_cookie("",0)
                 elif action in ("model_login", "model_login_status"):
@@ -282,6 +306,34 @@ class Handler(BaseHTTPRequestHandler):
 
 def session_cookie(token,seconds):
     return f"web_session={token}; Path=/shared/; Max-Age={seconds}; HttpOnly; Secure; SameSite=Strict"
+
+
+def run_web_queue(path, workspaces, stop):
+    reconcile(path,workspaces)
+    workers={}
+    def run(turn):
+        try:
+            execute(path,workspaces,turn)
+        except Error:
+            # A queued request may have been cancelled before execute claimed it.
+            return
+    while not stop.wait(.25):
+        workers={key: worker for key,worker in workers.items() if worker.is_alive()}
+        with transaction(path) as db:
+            purge_expired_chats(db,int(time.time()))
+            queued=db.execute("SELECT * FROM turns WHERE state='queued' AND host='web' ORDER BY seq").fetchall()
+        for turn in queued:
+            if turn["id"] in workers:
+                continue
+            worker=threading.Thread(target=run,args=(turn,),daemon=True)
+            try:
+                worker.start()
+            except RuntimeError:
+                # OS thread resources are temporarily exhausted. Unclaimed jobs stay queued.
+                break
+            workers[turn["id"]]=worker
+    for worker in workers.values():
+        worker.join()
 
 
 def main():
@@ -327,17 +379,6 @@ def main():
     server.device_login=DeviceLogin()
     server.db_path,server.origin=path,args.origin
     stop=threading.Event()
-    def work():
-        reconcile(path,root/"workspaces")
-        while not stop.wait(0.25):
-            with transaction(path) as db:
-                purge_expired_chats(db,int(time.time()))
-                turn=db.execute("SELECT * FROM turns WHERE state='queued' AND host='web' ORDER BY seq LIMIT 1").fetchone()
-            if turn:
-                try:
-                    execute(path,root/"workspaces",turn)
-                except Error:
-                    continue
     threading.Thread(target=recover_activity,args=(path,root/"workspaces"),daemon=True).start()
     documents = None
     if browser_access.TOKEN.exists() and os.getenv("BROWSER_DOCUMENT_PORT"):
@@ -346,7 +387,7 @@ def main():
         threading.Thread(target=documents.serve_forever, daemon=True).start()
     if browser_access.TOKEN.exists():
         threading.Thread(target=browser_access.clean_removed,args=(path,stop),daemon=True).start()
-    threading.Thread(target=work,daemon=True).start()
+    threading.Thread(target=run_web_queue,args=(path,root/"workspaces",stop),daemon=True).start()
     try:
         server.serve_forever()
     finally:

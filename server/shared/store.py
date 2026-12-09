@@ -108,6 +108,8 @@ def initialize(path):
         if "activity" not in {row["name"] for row in db.execute("PRAGMA table_info(turns)")}:
             db.execute("ALTER TABLE turns ADD COLUMN activity TEXT")
         columns={r["name"] for r in db.execute("PRAGMA table_info(turns)")}
+        if "harness" not in columns:
+            db.execute("ALTER TABLE turns ADD COLUMN harness TEXT NOT NULL DEFAULT 'codex'")
         if "runner_seen" not in columns:
             db.execute("ALTER TABLE turns ADD COLUMN runner_seen INTEGER NOT NULL DEFAULT 0")
         if "compacting" not in columns:
@@ -221,6 +223,8 @@ def promote_followup(db,chat):
 
 def dispatch(db, role, data, native=False):
     action = data.get("action")
+    harness = "freehand" if native and data.get("harness") == "freehand" else "codex"
+    binding_host = role + "/freehand" if harness == "freehand" else role
     now = int(time.time())
     purge_expired_chats(db,now)
     db.execute("UPDATE turns SET state='expired',stamp=?,rev=rev+1 WHERE state IN ('phone_request','notified') AND stamp<?", (now,now-600))
@@ -267,6 +271,8 @@ def dispatch(db, role, data, native=False):
                 chat["firstPrompt"]=(title[:47].rstrip()+"…" if len(title)>48 else title) or None
         if native and role=="phone":
             sessions=dict(db.execute("SELECT chat,session FROM bindings WHERE host='phone'"))
+            if harness=="freehand":
+                sessions.update(db.execute("SELECT chat,session FROM bindings WHERE host=?", (binding_host,)))
             for c in result["chats"]:
                 if c["id"] in sessions:c["phoneSession"]=sessions[c["id"]]
         return result
@@ -274,13 +280,16 @@ def dispatch(db, role, data, native=False):
         require(native and role=="phone","폰 연결 필요",403)
         space, chat, session = ident(data,"space"), ident(data,"id"), ident(data,"session")
         one(db,"SELECT id FROM chats WHERE id=? AND id NOT IN (SELECT id FROM deleted_chats) AND space=? AND space NOT IN (SELECT id FROM removed_spaces)",(chat,space))
-        db.execute("INSERT OR IGNORE INTO bindings(chat,host,session) VALUES(?,'phone',?)",(chat,session))
-        binding=db.execute("SELECT session FROM bindings WHERE chat=? AND host='phone'",(chat,)).fetchone()
+        if harness=="freehand":
+            db.execute("""INSERT OR IGNORE INTO bindings(chat,host,session,seen)
+                          SELECT chat,?,session,seen FROM bindings WHERE chat=? AND host=?""",(binding_host,chat,role))
+        db.execute("INSERT OR IGNORE INTO bindings(chat,host,session) VALUES(?,?,?)",(chat,binding_host,session))
+        binding=db.execute("SELECT session FROM bindings WHERE chat=? AND host=?",(chat,binding_host)).fetchone()
         if binding and binding[0]!=session and data.get("previousSession")==binding[0]:
             require(not db.execute("SELECT 1 FROM turns WHERE chat=? AND host='phone' AND state IN (?,?,?,?,?,?)",(chat,*OPEN)).fetchone(),
                     "실행 중인 폰 대화입니다",409)
-            require(not db.execute("SELECT 1 FROM bindings WHERE host='phone' AND session=?",(session,)).fetchone(),"세션 충돌",409)
-            db.execute("UPDATE bindings SET session=?,seen=0 WHERE chat=? AND host='phone'",(session,chat))
+            require(not db.execute("SELECT 1 FROM bindings WHERE host=? AND session=?",(binding_host,session)).fetchone(),"세션 충돌",409)
+            db.execute("UPDATE bindings SET session=?,seen=0 WHERE chat=? AND host=?",(session,chat,binding_host))
             return {"id":chat}
         require(binding and binding[0]==session,"세션 충돌",409)
         return {"id":chat}
@@ -497,8 +506,12 @@ def dispatch(db, role, data, native=False):
     runner=ident(data,"runner")
     if action=="claim":
         require(state=="queued","이미 접수한 요청입니다",409)
-        db.execute("UPDATE turns SET state='running',runner=?,stamp=?,runner_seen=?,rev=rev+1 WHERE id=?",(runner,now,now,key))
-        binding=db.execute("SELECT * FROM bindings WHERE chat=? AND host=?",(chat,role)).fetchone()
+        db.execute("UPDATE turns SET state='running',runner=?,stamp=?,runner_seen=?,harness=?,rev=rev+1 WHERE id=?",(runner,now,now,harness,key))
+        if harness=="freehand":
+            # Fork the pre-M11 session at its watermark. The old image retains its own binding for rollback.
+            db.execute("""INSERT OR IGNORE INTO bindings(chat,host,session,seen)
+                          SELECT chat,?,session,seen FROM bindings WHERE chat=? AND host=?""",(binding_host,chat,role))
+        binding=db.execute("SELECT * FROM bindings WHERE chat=? AND host=?",(chat,binding_host)).fetchone()
         history=[public(r) for r in db.execute("SELECT * FROM turns WHERE chat=? AND seq>? AND seq<? AND trim(prompt) != '/compact' ORDER BY seq",(chat,binding["seen"] if binding else 0,turn["seq"]))]
         for item in history:
             additions=[m[0] for m in db.execute("SELECT prompt FROM followups WHERE parent=? AND delivery='delivered' ORDER BY seq",(item["id"],))]
@@ -509,10 +522,11 @@ def dispatch(db, role, data, native=False):
         model=db.execute("SELECT model,effort FROM turn_models WHERE turn=?",(key,)).fetchone()
         return {"session":binding["session"] if binding else "", "history":history,"files":files,"modelSettings":dict(model) if model else None}
     require(runner==turn["runner"] and state in ("running","approval","unknown"),"실행 식별자가 다릅니다",409)
+    binding_host = role + "/freehand" if turn["harness"]=="freehand" else role
     if action=="bind":
         session=ident(data,"session")
-        db.execute("INSERT OR IGNORE INTO bindings(chat,host,session) VALUES(?,?,?)",(chat,role,session))
-        require(one(db,"SELECT session FROM bindings WHERE chat=? AND host=?",(chat,role))[0]==session,"세션 충돌",409)
+        db.execute("INSERT OR IGNORE INTO bindings(chat,host,session) VALUES(?,?,?)",(chat,binding_host,session))
+        require(one(db,"SELECT session FROM bindings WHERE chat=? AND host=?",(chat,binding_host))[0]==session,"세션 충돌",409)
         return {}
     require(action=="update","지원하지 않는 요청")
     target=data.get("state")
@@ -557,5 +571,5 @@ def dispatch(db, role, data, native=False):
     if target in FINAL:
         promote_followup(db,chat)
     if target in FINAL and native_id and turn["prompt"].strip()!="/compact":
-        db.execute("UPDATE bindings SET seen=? WHERE chat=? AND host=?",(turn["seq"],chat,role))
+        db.execute("UPDATE bindings SET seen=? WHERE chat=? AND host=?",(turn["seq"],chat,binding_host))
     return {}

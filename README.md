@@ -1,6 +1,6 @@
 # Android Agent
 
-Android 휴대폰을 에이전트의 실제 작업 환경으로 사용하는 개인용 앱이다. 폰 안에서 Codex App Server를 실행하고 모델 추론은 원격으로 수행한다.
+Android 휴대폰을 에이전트의 실제 작업 환경으로 사용하는 개인용 앱이다. 이 M11 브랜치에서 웹 입력은 Ubuntu의 FreeHand가, 폰 입력은 Android 앱 내부의 FreeHand가 실행한다. 공유 대화와 작업 공간을 유지하며 모델 추론은 원격으로 수행한다. [M11 실험 및 검증 기록](https://github.com/Yushin-L/android-agent/milestone/12) · [런타임 구성과 테스트](server/shared/freehand_host/README.md)
 
 현재 배포 버전은 **0.42.2 / versionCode 89**다. 같은 작업 공간의 대화를 독립적으로 실행하고 각각 중지할 수 있다. [0.42.2 배포 및 검증 #62](https://github.com/Yushin-L/android-agent/issues/62#issuecomment-7554726723).
 

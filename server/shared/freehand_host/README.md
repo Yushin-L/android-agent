@@ -1,0 +1,9 @@
+# FreeHand host
+
+The M11 web runner and Android APK run the same FreeHand 0.1.5 agent loop. The Python modules and prompt under `upstream/` come from Microsoft's [FreeHand source at 50ffa884](https://github.com/microsoft/FreeHand/tree/50ffa8842478ff61982d1b2b543fe8486412566c/src/freehand). The MIT license and third-party notices accompany the runtime. The local Responses transport disables redirects and supports the account ID supplied by the existing ChatGPT account broker.
+
+Each host stores `sessions/<id>/transcript.json` and its separate `host-turns.json` under its private FreeHand home. The web runner defaults to `$HOME/.freehand`. Android uses `files/online-runtime/freehand-home`. The model can inspect or replace its own context using `fh-context`. GUI and shared turn records independently retain their original messages and execution receipts. The existing broker supplies the account, model catalog, sandboxed commands and legacy session access.
+
+The Android build needs the Python.org CPython 3.14.9 Android ARM64 release and Google NDK r27d Linux archive under `app/downloads/`. Run `python3 app/prepare_freehand.py` before the existing APK build. The staging script checks both SHA-256 digests and includes Python's license in the runtime archive. An ARM64 Linux build needs GCC and GNU gold. An x86_64 Linux build uses the pinned NDK Clang.
+
+The Ubuntu integration tests use an installed Codex platform broker and a loopback Responses fixture. Run `python3 -m unittest test_freehand` from `server/shared/`. Run `python3 app/tests/freehand_bionic.py <candidate.apk>` on an ARM64 Docker host with the baseline shared image and Termux Bionic image installed. It uses the built APK payload, temporary storage and a synthetic device tool. See [M11 acceptance evidence](https://github.com/Yushin-L/android-agent/issues/100) for results and physical-device coverage.

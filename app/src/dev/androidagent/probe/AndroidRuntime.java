@@ -40,9 +40,14 @@ public final class AndroidRuntime {
         File ca=new File(root,"android-trust.pem");Files.write(ca.toPath(),pem.toString().getBytes(StandardCharsets.US_ASCII));
         String nativeDir=context.getApplicationInfo().nativeLibraryDir;
         String binary=new File(nativeDir,"libcodex.so").getAbsolutePath();
-        ProcessBuilder builder=new ProcessBuilder(binary,"app-server","--listen","stdio://","-c","features.shell_tool=true","-c","features.plugins=false","-c","features.remote_plugin=false","-c","features.apps=false","-c","features.skill_mcp_dependency_install=false","-c","web_search=\"live\"").directory(workspace);
+        File distribution=FreeHandRuntime.install(context);
+        String launcher=new File(nativeDir,"libfreehand.so").getAbsolutePath();
+        ProcessBuilder builder=new ProcessBuilder(launcher,"-B","-s","-u",new File(distribution,"host/host.py").getAbsolutePath(),"--listen","stdio://","-c","features.shell_tool=true","-c","features.plugins=false","-c","features.remote_plugin=false","-c","features.apps=false","-c","features.skill_mcp_dependency_install=false","-c","web_search=\"live\"").directory(workspace);
         Map<String,String> env=builder.environment();env.clear();
         env.put("HOME",root.getAbsolutePath());env.put("CODEX_HOME",home.getAbsolutePath());
+        env.put("PYTHONHOME",distribution.getAbsolutePath());
+        env.put("FREEHAND_HOME",new File(root,"freehand-home").getAbsolutePath());
+        env.put("ANDROID_AGENT_NATIVE_CODEX",binary);
         env.put("SHELL","/system/bin/sh");
         env.put("TMPDIR",context.getCacheDir().getAbsolutePath());env.put("PATH","/system/bin:/system/xbin");
         env.put("CODEX_SELF_EXE",binary);env.put("LD_LIBRARY_PATH",nativeDir);env.put("LANG","C.UTF-8");

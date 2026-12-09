@@ -1,4 +1,4 @@
-# Build context is the project root. The base is the existing deployed web image.
-FROM android-agent/shared:0.41.1-activity
-COPY server/shared/skill_repository.py server/shared/calendar_authority.py server/shared/store.py server/shared/phone_tool.py server/shared/activity.py server/shared/browser_documents.py server/shared/browser_access.py server/shared/browser_tool.py server/shared/ubuntu.py server/shared/terminal.py server/shared/server.py /opt/shared/
-COPY server/shared/web/swallow.svg server/shared/web/shared.css server/shared/web/credentials.js server/shared/web/browser.css server/shared/web/browser.js server/shared/web/files.js server/shared/web/index.html server/shared/web/shared.js /opt/shared/web/
+# M11 candidate. Build from the repository root and tag by Git commit.
+FROM android-agent/shared:0.42.2-conversations
+COPY server/shared/freehand_host /opt/shared/freehand_host
+COPY server/shared/ubuntu.py server/shared/store.py server/shared/library.py /opt/shared/

@@ -21,6 +21,8 @@ cp -R res build/resources
 cp assets/fonts/Pretendard-Regular.otf build/resources/font/pretendard_regular.otf
 cp assets/fonts/Pretendard-Medium.otf build/resources/font/pretendard_medium.otf
 cp assets/fonts/Pretendard-SemiBold.otf build/resources/font/pretendard_semibold.otf
+test -s assets/freehand-runtime.zip
+sha256sum -c <(sed "s|$|  assets/freehand-runtime.zip|" assets/freehand-runtime.sha256)
 aapt package -f -M AndroidManifest.xml -S build/resources -A assets -I /toolchain/android-11/android.jar -F build/probe-unsigned.apk
 python3 - <<'PY'
 import gzip,json,zipfile
@@ -32,13 +34,14 @@ with zipfile.ZipFile('build/probe-unsigned.apk') as apk:
 print('PASS packaged SDK index name/content')
 PY
 cp payload/{libcodex,libcodex-codehost,libssl_3,libcrypto_3}.so build/stage/lib/arm64-v8a/
+cp payload/freehand/{libfreehand,libpython3.14,libcrypto_python,libssl_python,libsqlite3_python}.so build/stage/lib/arm64-v8a/
 cp build/dex/classes.dex build/stage/
 (cd build/stage && zip -q -r ../probe-unsigned.apk classes.dex lib)
 if [ ! -f artifacts/debug.keystore ]; then
   keytool -genkeypair -keystore artifacts/debug.keystore -storepass android -keypass android -alias probe -dname 'CN=Android Agent Diagnostic' -keyalg RSA -keysize 2048 -validity 3650
 fi
 zipalign -f 4 build/probe-unsigned.apk build/probe-aligned.apk
-apksigner sign --ks artifacts/debug.keystore --ks-pass pass:android --key-pass pass:android --ks-key-alias probe --out artifacts/android-agent-0.42.2-arm64.apk build/probe-aligned.apk
-apksigner verify --verbose artifacts/android-agent-0.42.2-arm64.apk
-aapt dump badging artifacts/android-agent-0.42.2-arm64.apk > results/apk-badging.txt
-sha256sum artifacts/android-agent-0.42.2-arm64.apk build/stage/lib/arm64-v8a/*.so > results/sha256.txt
+apksigner sign --ks artifacts/debug.keystore --ks-pass pass:android --key-pass pass:android --ks-key-alias probe --out artifacts/android-agent-m11-freehand-arm64.apk build/probe-aligned.apk
+apksigner verify --verbose artifacts/android-agent-m11-freehand-arm64.apk
+aapt dump badging artifacts/android-agent-m11-freehand-arm64.apk > results/apk-badging.txt
+sha256sum artifacts/android-agent-m11-freehand-arm64.apk build/stage/lib/arm64-v8a/*.so > results/sha256.txt

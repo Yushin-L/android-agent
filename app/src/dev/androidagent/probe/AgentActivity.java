@@ -500,7 +500,7 @@ public class AgentActivity extends Activity {
         if(suggestions==null||input==null)return;
         suggestions.removeAllViews();String value=input.getText().toString();
         if(value.startsWith("/")){
-            String[] commands={"/new","/resume","/model","/permissions","/compact","/delete","/status","/help"},labels={"새 대화 시작","이전 대화 이어가기","모델·추론 강도 선택","Codex 승인 방식 선택","이 기기의 대화 문맥 압축","현재 대화 삭제","대화 상태","명령 목록"};
+            String[] commands={"/new","/resume","/model","/permissions","/compact","/delete","/status","/help"},labels={"새 대화 시작","이전 대화 이어가기","모델·추론 강도 선택","셸 승인 방식 선택","이 기기의 대화 문맥 압축","현재 대화 삭제","대화 상태","명령 목록"};
             for(int i=0;i<commands.length;i++){final String command=commands[i];if(command.startsWith(value)&&!command.equals(value)){
                 Button choice=button(suggestions,command+"  ·  "+labels[i],()->{input.setText(command);input.setSelection(command.length());input.requestFocus();});choice.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
             }}
@@ -978,9 +978,9 @@ public class AgentActivity extends Activity {
     }
     private void settingsPermissions(){
         if(service.policy!=null){
-body.addView(text("이 쓰레드의 대화에 적용됩니다. /permissions로도 변경할 수 있습니다.",17));body.addView(text("자동 심사는 Codex의 승인 요청을 별도 모델이 판단합니다. 전체 허용은 일반 승인 확인 없이 실행합니다. 모든 모드에서 셸을 사용할 수 있습니다.",14));
+body.addView(text("이 쓰레드의 대화에 적용됩니다. /permissions로도 변경할 수 있습니다.",17));body.addView(text("FreeHand의 자동 모드는 작업 공간 샌드박스 안에서 실행합니다. 전체 허용은 일반 셸 승인 확인을 생략합니다. 모든 모드에서 셸을 사용할 수 있습니다.",14));
             if(!workspace.isEmpty())try{JSONObject current=service.policy.describe(workspace);body.addView(text("현재 쓰레드 · "+policyName(current.getString("mode")),17));button(body,"이 쓰레드 승인 방식",()->choosePolicy(workspace));button(body,"기억한 허용 범위 확인·철회",this::policyScopes);}catch(Exception ignored){}
-            body.addView(text("변경은 Codex의 다음 턴부터 적용됩니다. 자동 심사·전체 허용에서는 HTTP·Intent의 추가 앱 승인을 생략합니다. 이 앱 도구는 Codex의 별도 심사 대상이 아닙니다. Android 권한·백그라운드 화면 열기·피드백 전송 확인은 별도입니다.",14));
+            body.addView(text("변경은 다음 턴부터 적용됩니다. 자동 심사·전체 허용에서는 HTTP·Intent의 추가 앱 승인을 생략합니다. Android 권한·백그라운드 화면 열기·피드백 전송 확인은 별도입니다.",14));
         }
     }
     private void settingsAbout(){
@@ -996,8 +996,8 @@ body.addView(text("이 쓰레드의 대화에 적용됩니다. /permissions로�
     }
     private static String policyName(String mode){return mode.equals("full")?"전체 허용":mode.equals("manual")?"직접 확인":"자동 심사";}
     private void choosePolicy(String owner){if(owner.isEmpty())return;final String target=owner;
-        String[] labels={"자동 심사 · Codex 모델이 승인 판단","전체 허용 · 일반 승인 없이 실행","직접 확인 · 필요한 승인을 직접 결정"};
-        new AlertDialog.Builder(this).setTitle("쓰레드 승인 방식").setItems(labels,(d,n)->{String mode=new String[]{"auto_review","full","manual"}[n];service.submit(()->service.setPolicy(target,mode),e->{toast(e==null?"저장했습니다. Codex는 다음 턴부터 적용됩니다":"승인 방식 저장 실패");render();});}).setNegativeButton("닫기",null).show();
+        String[] labels={"자동 · 작업 공간 샌드박스에서 실행","전체 허용 · 일반 승인 없이 실행","직접 확인 · 필요한 승인을 직접 결정"};
+        new AlertDialog.Builder(this).setTitle("쓰레드 승인 방식").setItems(labels,(d,n)->{String mode=new String[]{"auto_review","full","manual"}[n];service.submit(()->service.setPolicy(target,mode),e->{toast(e==null?"저장했습니다. 다음 턴부터 적용됩니다":"승인 방식 저장 실패");render();});}).setNegativeButton("닫기",null).show();
     }
     private void policyScopes(){try{final String owner=workspace;JSONArray scopes=service.policy.describe(owner).getJSONArray("scopes");StringBuilder text=new StringBuilder();for(int i=0;i<scopes.length();i++)text.append(scopes.getString(i)).append("\n\n");new AlertDialog.Builder(this).setTitle("이 쓰레드의 허용 범위").setMessage(text.length()==0?"기억한 범위가 없습니다. 실행 요청에서 범위 기억하기를 선택할 수 있습니다.":text.toString()).setPositiveButton("닫기",null).setNegativeButton("모두 철회",(d,n)->service.submit(()->service.revokePolicy(owner),e->{toast(e==null?"허용 범위를 철회했습니다":"철회 실패");render();})).show();}catch(Exception e){toast("허용 범위를 읽지 못했습니다");}}
     private void showWidgetRequests(){try{

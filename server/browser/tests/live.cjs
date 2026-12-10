@@ -28,6 +28,7 @@ async function main(){
     <script>document.querySelector('article').onpointerup=e=>document.title='drag-'+e.clientX;
     document.querySelector('button').onclick=()=>{const a=document.createElement('a');a.download='메모.txt';a.href=URL.createObjectURL(new Blob([document.querySelector('textarea').value]));a.click();}</script>`}));
   await require('./tab-capacity.cjs')(engine);
+  await require('./keyboard-target.cjs')(engine);
   const dir=mkdtempSync('/tmp/chat-browser-');
   let room=new Room(engine,dir,null,documentReader('isolated-test','http://127.0.0.1:8783/document'));
   server=http.createServer(async(req,res)=>{

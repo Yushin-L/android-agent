@@ -33,7 +33,8 @@ with tempfile.TemporaryDirectory() as folder:
         dispatch(db,'web',dict(action='send',id=turn,chat=chat,prompt='test'))
         dispatch(db,'web',dict(action='claim',id=turn,chat=chat,runner=runner),True)
         activity=[dict(at=1,label='확인',result=value,state='completed',created=0) for value in ('첫 출력','둘째 출력','')]
-        dispatch(db,'web',dict(action='update',id=turn,chat=chat,runner=runner,state='running',answer='앞뒤',activity=activity),True)
+        answer='앞뒤\n\n[결과 문서](./문서.html) · [결과 폴더](./folder)'
+        dispatch(db,'web',dict(action='update',id=turn,chat=chat,runner=runner,state='running',answer=answer,activity=activity),True)
     docdir = Path(folder)/"workspaces"/space
     docdir.mkdir(parents=True, exist_ok=True)
     (docdir/"문서.html").write_text('<!doctype html><meta charset=utf-8><link rel="stylesheet" href="theme.css"><h1>같은 화면</h1><script src="test.js"></script>')

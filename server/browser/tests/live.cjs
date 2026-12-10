@@ -70,6 +70,25 @@ async function main(){
    }
    assert.ok(await page.locator('#toggleFiles svg path').isVisible());
   }
+  const documentLink=page.getByRole('link',{name:'결과 문서',exact:true});
+  const documentTab=page.locator('#browserTabs [role=tab][aria-selected=true][title="문서.html"]');
+  for(const width of [375,970,1280]){
+   await page.setViewportSize({width,height:800});
+   await documentLink.press('Enter');await documentTab.waitFor();
+   await assertPanelButtons(true,false);
+   await page.click('#toggleBrowser');
+   await page.getByRole('link',{name:'결과 폴더',exact:true}).click();
+   await page.locator('[role=treeitem][aria-expanded=true][aria-selected=true][data-path=folder]').waitFor();
+   await assertPanelButtons(false,true);
+   if(width>=800){
+    await documentLink.click();await documentTab.waitFor();
+    await assertPanelButtons(true,true);
+    await page.locator('[role=treeitem][aria-expanded=true][aria-selected=true][data-path=folder]').waitFor();
+    await page.click('#toggleBrowser');
+   }
+   await page.click('#toggleFiles');
+  }
+  console.log('PASS chat file and folder links preserve the intended panels at 375, 970 and 1280px');
   let credentialDeletes=0;
   await page.route('**/credentials',route=>{
    if(route.request().postDataJSON().action==='credential_delete')credentialDeletes++;
@@ -103,8 +122,8 @@ async function main(){
    await page.locator('#phoneResult').waitFor();assert.match(await page.inputValue('#phoneKey'),/^\d{6}$/);
    assert.match(await page.locator('#phoneRemaining').innerText(),/^(5:00|4:5\d)$/);
    await page.locator('#phoneSetup > summary').click();
-   await page.locator('#credentialSetup > summary').click();await page.locator('.credentialRow').waitFor();
-   const url=page.locator('.credentialRow p span');
+   await page.locator('#credentialSetup > summary').click();await page.locator('#credentialRows .credentialRow').waitFor();
+   const url=page.locator('#credentialRows .credentialRow p span');
    assert.equal(await url.evaluate(e=>getComputedStyle(e).textOverflow),'ellipsis');
    await page.locator('.credentialMenu summary').click();await page.getByRole('button',{name:'qa-service 토큰 교체'}).click();
    assert.equal(await page.inputValue('#credentialToken'),'');await page.click('#credentialCancel');
@@ -116,7 +135,7 @@ async function main(){
     await page.locator('.credentialMenu summary').click();
     const remove=page.getByRole('button',{name:'qa-service 삭제'});
     page.once('dialog',d=>d.dismiss());await remove.click();assert.equal(credentialDeletes,0);
-    page.once('dialog',d=>d.accept());await remove.click();await page.locator('.credentialRow').waitFor({state:'detached'});
+    page.once('dialog',d=>d.accept());await remove.click();await page.locator('#credentialRows .credentialRow').waitFor({state:'detached'});
     assert.equal(credentialDeletes,1);
    }
    await page.keyboard.press('Escape');await page.locator('#preferences').waitFor({state:'hidden'});

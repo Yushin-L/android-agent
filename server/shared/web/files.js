@@ -144,7 +144,7 @@
     try{await run();}catch(e){if(stillHere())$('fileStatus').textContent=e.message;}
    },group]);
   }
-  if(!isFolder)action('버전 및 파일 정보',()=>open(path,null,true));
+  if(!isFolder)action('버전 및 파일 정보',()=>open(path,null,{detail:true}));
   if(path)action('상대 경로 복사',async()=>{await navigator.clipboard.writeText(relative);if(stillHere())$('fileStatus').textContent='경로를 복사했습니다.';});
   if(isFolder&&chat&&path)action('대화에 폴더 경로 넣기',()=>{if(chat===conversation)insertPath(relative+' ');});
   if(!isFolder){
@@ -275,36 +275,45 @@
   const v=versions.find(v=>v.id===id)||versions[0];$('fileVersions').value=v.id;display(v);
  }
  function supportsFileTab(path){return /\.(txt|md|markdown|json|xml|ya?ml|toml|log|ini|py|java|kt|js|ts|jsx|tsx|css|rs|go|sh|c|cpp|h|sql|properties|diff|patch|pdf|docx|xlsx|pptx|hwpx?|csv|tsv|png|jpe?g|jfif|webp|gif|avif|bmp|html?)$/i.test(path);}
- async function open(path,reference,detail=false){
+ async function open(path,reference,{detail=false,fromChat=false}={}){
   const chat=conversation;
-  show();const ticket=++serial;$('fileStatus').textContent='버전을 확인하는 중…';
+  const ticket=++serial;
+  if(!fromChat)$('fileStatus').textContent='버전을 확인하는 중…';
   try{
    const result=await api('file_versions',{space:workspace,path,id:reference?.id});
    if(ticket!==serial||chat!==conversation)return;
    const version=result.versions.find(v=>v.id===reference?.id)||result.versions[0];
    if(!detail && supportsFileTab(path) &&
-      await window.openBrowserFile?.(chat,version.id)){if(ticket===serial)$('fileStatus').textContent='';return;}
-   if(ticket===serial){reset();versionMenu(result.versions,reference?.id);}
-  }catch(e){if(ticket===serial){await list();if(ticket+1===serial)$('fileStatus').textContent=e.message;}}
+      await window.openBrowserFile?.(chat,version.id,{fromChat})){
+    if(!fromChat&&ticket===serial)$('fileStatus').textContent='';
+    return;
+   }
+   if(ticket===serial&&chat===conversation){show();reset();versionMenu(result.versions,reference?.id);}
+  }catch(e){if(ticket===serial&&chat===conversation)fileOpenError(e);}
+ }
+ function fileOpenError(error){
+  const feedback=$('filePanel').hidden?$('status'):$('fileStatus');
+  feedback.textContent=error.message;
  }
  window.showWorkspaceEntry=async(owner,path)=>{
   if(owner!==workspace)return;
-  show();reset();const ticket=serial;
-  $('fileStatus').textContent='경로를 확인하는 중…';
+  let ticket=++serial;
+  const chat=conversation;
   try{
    const entry=await api('file_info',{space:owner,path});
-   if(ticket!==serial)return;
-   if(entry.kind==='file'){await open(path);return;}
+   if(ticket!==serial||chat!==conversation)return;
+   if(entry.kind==='file'){await open(path,null,{fromChat:true});return;}
    if(entry.kind!=='dir')throw Error('현재 작업 공간에서 이 경로를 열 수 없습니다.');
+   show();reset();ticket=serial;
    for(let dir=path;dir;dir=parent(dir))expanded.add(dir);
    expanded.add('');$('fileSearch').value='';markOnly(path);
    await refreshTree();
    if(ticket!==serial)return;
    const item=tree.querySelector('[role=treeitem][data-path="'+CSS.escape(path)+'"]');
    if(item){item.focus({preventScroll:true});item.firstElementChild.scrollIntoView({block:'nearest'});}
-  }catch(error){if(ticket===serial)$('fileStatus').textContent=error.message;}
+  }catch(error){if(ticket===serial&&chat===conversation)fileOpenError(error);}
  };
- window.showFileVersion=f=>open(f.path,f);
+ window.showFileVersion=f=>open(f.path,f,{fromChat:true});
  function display(v){
   $('treeTools').hidden=true;$('detailTools').hidden=false;
   if(!selected)$('backFiles').focus();

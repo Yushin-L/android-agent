@@ -266,11 +266,11 @@
   panel.hidden=false;toggle.title=toggle.ariaLabel='브라우저 닫기';toggle.setAttribute('aria-expanded','true');
   $('browserLoading').hidden=false;$('app').classList.add('browserOpen');window.updateFilePanelLayout?.();focusBoundary();status('연결 중…');return run(op,size());
  }
- window.openBrowserFile=async(chat,id)=>{
+ window.openBrowserFile=async(chat,id,{fromChat=false}={})=>{
   if(!chat||chat!==selected)return false;
   if(session?.displaced)close();
   const opening=session?session.queue:open('open',true),s=session;
-  if(matchMedia('(max-width:1099px)').matches&&!$('filePanel').hidden)$('toggleFiles').click();
+  if(!fromChat&&matchMedia('(max-width:1099px)').matches&&!$('filePanel').hidden)$('toggleFiles').click();
   await opening;
   if(s!==session||s.chat!==chat)return true;
   if(s.lease&&!s.displaced){await run('openFile',{id});if(!s.displaced&&s===session)$('browserTabs').querySelector('[aria-selected=true]')?.focus();}

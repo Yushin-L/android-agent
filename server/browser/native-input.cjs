@@ -37,7 +37,7 @@ class NativeInput {
     // Other modified shortcuts go to the page, not the window manager or Chrome chrome.
     if(value.includes('+') && !/^(?:Shift|Control)\+(?:[acvxzy]|Tab|Enter|ArrowLeft|ArrowRight|Home|End|Backspace|Delete)$/i.test(value))
       return page.keyboard.press(value);
-    return xinput(['key','--clearmodifiers',value.split('+').map(k=>keys[k]||k.toLowerCase()).join('+')]);
+    return xinput(['key','--clearmodifiers',value.split('+').map(k=>keys[k]||(k.length===1?k.toLowerCase():k)).join('+')]);
   }
   async scroll(x,y,dy) {
     this.scrollRemainder+=dy;

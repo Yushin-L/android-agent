@@ -428,8 +428,21 @@
  }
  $('browserCopy').onclick=copySelection;
  function commitText(){const text=keyboard.value;keyboard.value='';if(text)run('text',{text});}
- keyboard.oninput=e=>{if(!e.isComposing)commitText();};
- keyboard.oncompositionend=()=>queueMicrotask(commitText);
+ // Soft keyboards can send edit intentions without a usable keydown, even when the relay is empty.
+ const editKeys=new Map([['deleteContentBackward','Backspace'],['deleteContentForward','Delete'],
+  ['insertLineBreak','Enter'],['insertParagraph','Enter']]);
+ keyboard.onbeforeinput=e=>{
+  const key=editKeys.get(e.inputType);
+  if(!key||e.isComposing)return;
+  if(e.cancelable)e.preventDefault();
+  run('key',{key});
+ };
+ keyboard.oninput=e=>{
+  if(e.isComposing)return;
+  if(editKeys.has(e.inputType)){keyboard.value='';return;}
+  commitText();
+ };
+ keyboard.addEventListener('compositionend',()=>queueMicrotask(commitText));
  keyboard.onkeydown=e=>{
   if(e.isComposing||e.keyCode===229||['Meta','Shift','Alt','Control'].includes(e.key))return;
   if(e.ctrlKey||e.metaKey){

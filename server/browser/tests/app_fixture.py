@@ -40,6 +40,9 @@ with tempfile.TemporaryDirectory() as folder:
     (docdir/"문서.html").write_text('<!doctype html><meta charset=utf-8><link rel="stylesheet" href="theme.css"><h1>같은 화면</h1><script src="test.js"></script>')
     (docdir/"theme.css").write_text("h1{color:rgb(11, 22, 33)}")
     (docdir/"test.js").write_text("document.querySelector('h1').dataset.loaded='yes'")
+    for clip in (Path(__file__).parent/"media").iterdir():
+        (docdir/clip.name).write_bytes(clip.read_bytes())
+    (docdir/"broken.mp4").write_bytes(b"fixture: damaged video")
     (docdir/"broken.avif").write_bytes(b"fixture: damaged image")
     (docdir/"folder").mkdir()
     (docdir/"folder"/"nested.html").write_text("<h1>folder click</h1>")

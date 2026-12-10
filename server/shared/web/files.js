@@ -274,7 +274,8 @@
   $('fileVersions').onchange=()=>display(versions.find(v=>v.id===$('fileVersions').value));
   const v=versions.find(v=>v.id===id)||versions[0];$('fileVersions').value=v.id;display(v);
  }
- function supportsFileTab(path){return /\.(txt|md|markdown|json|xml|ya?ml|toml|log|ini|py|java|kt|js|ts|jsx|tsx|css|rs|go|sh|c|cpp|h|sql|properties|diff|patch|pdf|docx|xlsx|pptx|hwpx?|csv|tsv|png|jpe?g|jfif|webp|gif|avif|bmp|html?)$/i.test(path);}
+ window.isWorkspaceVideo=path=>/\.(mp4|m4v|webm)$/i.test(path);
+ function supportsFileTab(path){return window.isWorkspaceVideo(path)||/\.(txt|md|markdown|json|xml|ya?ml|toml|log|ini|py|java|kt|js|ts|jsx|tsx|css|rs|go|sh|c|cpp|h|sql|properties|diff|patch|pdf|docx|xlsx|pptx|hwpx?|csv|tsv|png|jpe?g|jfif|webp|gif|avif|bmp|html?)$/i.test(path);}
  async function open(path,reference,{detail=false,fromChat=false}={}){
   const chat=conversation;
   const ticket=++serial;
@@ -386,6 +387,12 @@
    let result;
    if(!supportsFileTab(selected.path) || /\.html?$/i.test(selected.path)){
     unavailable('이 형식은 다운로드해서 열 수 있습니다.');return;
+   }
+   if(window.isWorkspaceVideo(selected.path)){
+    const video=document.createElement('video');
+    video.controls=true;video.playsInline=true;video.preload='metadata';video.setAttribute('aria-label',selected.path);
+    video.onerror=()=>{if(ticket===serial)unavailable('이 기기에서 재생할 수 없는 영상입니다.');};
+    video.src=url('media');$('filePreview').replaceChildren(video);$('fileStatus').textContent='';return;
    }
    const match=selected.path.match(/\.(png|jpe?g|jfif|webp|gif|avif|bmp)$/i);
    if(match){

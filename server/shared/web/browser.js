@@ -106,6 +106,20 @@
    try{return decodeURIComponent(match).replace(/[\p{Cf}\p{Cc}]/gu,encodeURIComponent);}catch{return match;}
   });
  }
+ const video=$('browserVideo');
+ function setVideo(path,id){
+  if(id===video.dataset.fileId)return;
+  video.pause();video.hidden=!id;
+  if(id){
+   video.dataset.fileId=id;video.setAttribute('aria-label',path);
+   video.src='media?'+new URLSearchParams({space,id});
+  }else{
+   delete video.dataset.fileId;video.removeAttribute('src');video.load();
+  }
+ }
+ video.onerror=()=>{
+  if(video.dataset.fileId){video.hidden=true;$('browserFileError').hidden=false;}
+ };
  function render(s,r){
   const sameTarget=r.tab===s.tab && r.lease===s.lease;
   if(sameTarget && 'cursor' in r && r.revision>=(s.cursorRevision??-1) && r.mode!=='agent'){
@@ -129,7 +143,9 @@
   Object.assign(s,{tab:r.tab,lease:r.lease,width:r.width,height:r.height});
   if(switched){clearManualCopy();frame.hidden=true;s.frameId=0;}
   const active=r.tabs.find(t=>t.id===r.tab);
-  const fallback=Boolean(active?.fileId&&r.url.endsWith('#image-unavailable'));
+  const videoId=r.mode!=='agent'&&active?.fileId&&window.isWorkspaceVideo(active.filePath||active.title)?active.fileId:undefined;
+  setVideo(active?.filePath||active?.title,videoId);
+  const fallback=Boolean(active?.fileId&&r.url.endsWith('#image-unavailable')||videoId&&video.error);
   $('browserBlank').hidden=r.url!=='about:blank'||Boolean(active?.title);
   $('browserFileError').hidden=!fallback;
   const original=$('browserOriginal');
@@ -144,7 +160,7 @@
   if(document.activeElement!==$('browserURL')||switched)$('browserURL').value=s.address;
   if(r.image){frame.src='data:image/jpeg;base64,'+r.image;frame.hidden=false;}
   if(r.frameId!==undefined)s.frameId=r.frameId;
-  $('browserLoading').hidden=(!s.changing&&!frame.hidden)||s.displaced;
+  $('browserLoading').hidden=(!s.changing&&(!frame.hidden||videoId))||s.displaced;
   const pointer=$('browserPointer');pointer.hidden=!(r.mode==='agent'&&r.pointer);
   if(!pointer.hidden){layoutFor(pointer.id).left=r.pointer.x/s.width*100+'%';layoutFor(pointer.id).top=r.pointer.y/s.height*100+'%';}
   if(r.canBack!==undefined){$('browserBack').disabled=!r.canBack;$('browserForward').disabled=!r.canForward;}
@@ -154,7 +170,7 @@
  function fail(s,e){
   if(s!==session)return;
   const lost=[401,403,404,409].includes(e.status);
-  if(lost){clearManualCopy();s.displaced=true;frame.hidden=true;s.controller?.abort();}
+  if(lost){clearManualCopy();s.displaced=true;setVideo();frame.hidden=true;s.controller?.abort();}
   $('browserLoading').hidden=true;status(e.message||connectionMessage,lost);
  }
  async function watch(s){
@@ -240,6 +256,7 @@
   s.queue=result.then(()=>{});return result;
  }
  function close(remember=false){
+  setVideo();
   const s=session;session=null;s?.controller?.abort();clearTimeout(resizeTimer);drag=null;wheel=null;selecting=false;
   $('browserRegion').setAttribute('aria-pressed','false');$('browserSelection').hidden=true;
   panel.hidden=true;toggle.setAttribute('aria-expanded','false');toggle.title=toggle.ariaLabel='브라우저 열기';
@@ -348,7 +365,7 @@
  }
  screen.onauxclick=e=>{if(e.button===1 && !e.target.closest('button,a'))e.preventDefault();};
  screen.onpointerdown=e=>{
-  if(e.target.closest('a,button')||!e.isPrimary||!(e.button===0||e.button===1&&!selecting)||!session?.tab||session.displaced||!$('browserLoading').hidden)return;
+  if(e.target.closest('a,button,video')||!e.isPrimary||!(e.button===0||e.button===1&&!selecting)||!session?.tab||session.displaced||!$('browserLoading').hidden)return;
   e.preventDefault();hoverPending=null;drag=point(e);screen.setPointerCapture(e.pointerId);
   keyboard.focus({preventScroll:true});run(selecting?'take':'down',e.button===1?{...drag,button:'middle'}:drag);
  };
@@ -371,7 +388,7 @@
   else run('up',to);
  };
  screen.addEventListener('wheel',e=>{
-  if(!session?.tab)return;e.preventDefault();
+  if(!session?.tab||e.target===video)return;e.preventDefault();
   const dy=e.deltaY*(e.deltaMode===1?16:e.deltaMode===2?screen.clientHeight:1);
   if(wheel){wheel.dy+=dy;return;}
   const pending=wheel={...point(e),dy};const s=session,tab=s.tab;
@@ -441,7 +458,7 @@
  };
  function pause(){
   const s=session;if(!s||s.paused)return;
-  s.paused=true;s.controller?.abort();
+  s.paused=true;video.pause();s.controller?.abort();
   s.queue=s.queue.then(()=>s===session&&s.lease?call(s,'park').catch(()=>{}):undefined);
  }
  function resume(){

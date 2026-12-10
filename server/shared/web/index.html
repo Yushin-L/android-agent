@@ -39,6 +39,7 @@
 <dialog id="browserCopyDialog" aria-labelledby="browserCopyLabel"><form method="dialog"><label id="browserCopyLabel" for="browserCopyText">선택한 텍스트를 직접 복사하세요</label><textarea id="browserCopyText" readonly spellcheck="false"></textarea><button>닫기</button></form></dialog>
 <div id="browserScreen" role="tabpanel" aria-label="현재 웹페이지">
 <img id="browserFrame" draggable="false" alt="현재 탭 화면" hidden>
+<video id="browserVideo" controls playsinline preload="metadata" hidden></video>
 <textarea id="browserKeyboard" aria-label="웹페이지에 키보드 입력" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
 <span id="browserBlank" hidden>주소를 입력하거나 파일을 열어보세요.</span><div id="browserFileError" hidden><p>미리보기를 지원하지 않는 형식입니다.</p><a id="browserFileDownload" download>원본 다운로드</a></div>
 <span id="browserLoading" role="status" hidden>화면을 불러오는 중…</span><span id="browserPointer" hidden></span><span id="browserSelection" hidden></span></div>

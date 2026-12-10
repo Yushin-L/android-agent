@@ -19,7 +19,8 @@ async function main(){
  try{
   const [line]=await once(lines,'line');
   const k=JSON.parse(line);
-  browser=await chromium.launch();
+  const launchOptions={executablePath:process.env.TEST_CHROME_BIN};
+  browser=await chromium.launch(launchOptions);
   const engine=await browser.newContext({viewport:{width:1280,height:720}});
   await engine.route(fixtureURL+'**',route=>route.fulfill({contentType:'text/html; charset=utf-8',body:`<!doctype html><meta charset=utf-8>
     <style>*{margin:0}textarea{position:absolute;top:30px;left:30px}button{position:absolute;top:120px;left:24px;width:140px;height:50px}article{position:absolute;top:220px;background:orange;width:400px;height:300px}</style>
@@ -36,7 +37,7 @@ async function main(){
    catch(e){res.writeHead(e.status||500);res.end(JSON.stringify({error:e.message}));}
   });
   server.listen(8791,'127.0.0.1');await once(server,'listening');
-  clientBrowser=await chromium.launch();
+  clientBrowser=await chromium.launch(launchOptions);
   const owner=await clientBrowser.newContext({viewport:{width:1280,height:800}});
   await owner.grantPermissions(['clipboard-read','clipboard-write'],{origin});
   const page=await owner.newPage(),base=origin+'/shared/';
@@ -53,6 +54,7 @@ async function main(){
   await page.exposeFunction('qaStyleViolation',directive=>csp.push(directive));
   await page.addInitScript(()=>addEventListener('securitypolicyviolation',e=>window.qaStyleViolation(e.effectiveDirective)));
   page.on('response',r=>{if([403,409,415,422].includes(r.status()))normalFailures.push([r.status(),new URL(r.url()).pathname]);});
+  await require('./video.cjs')(page,room,base,k);
   await page.goto(base+'?chat='+k.chat);
   async function toolbarPositions(){
    return page.evaluate(()=>['toggleBrowser','toggleFiles'].map(id=>{
@@ -412,7 +414,7 @@ async function main(){
    await new Promise(resolve=>setTimeout(resolve,100));
   }
   const saved=JSON.parse((await call('download'))[0].text);
-  assert.ok(saved.path.endsWith('/메모.txt'));
+  assert.ok(saved.path.endsWith('/메모.txt'),saved.path);
   await call('move',{x:90,y:85});
   await page.waitForFunction(()=>!document.querySelector('#browserPointer').hidden);
   const duration=()=>page.locator('#browserPointer').evaluate(p=>getComputedStyle(p).transitionDuration);

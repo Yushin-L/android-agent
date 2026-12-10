@@ -34,6 +34,8 @@
 #browserURL{flex:1;min-width:0;min-height:31px;height:31px;border:0;border-radius:8px;background:var(--side);font-size:.85rem;padding:0 10px;color:var(--ink)}
 #browserRegion[aria-pressed=true]{color:var(--accent);background:var(--tint)}
 #browserScreen{position:relative;flex:1;min-height:0;overflow:hidden;touch-action:none;background:var(--paper)}
+#browserVideo{position:absolute;inset:0;width:100%;height:100%;background:#000;touch-action:auto}
+#filePreview video{display:block;width:100%;max-height:70vh;background:#000}
 #browserFrame{width:100%;height:100%;display:block;user-select:none}
 #browserKeyboard{position:absolute;opacity:0;top:0;left:0;width:1px;height:1px;min-height:0;padding:0;border:0;pointer-events:none}
 #browserPointer,#browserSelection{position:absolute;pointer-events:none}

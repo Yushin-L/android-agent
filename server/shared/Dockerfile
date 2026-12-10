@@ -7,7 +7,7 @@ COPY --from=runtime /codex /usr/local/bin/codex
 COPY --from=runtime /codex-code-mode-host /usr/local/bin/codex-code-mode-host
 RUN ln -s codex /usr/local/bin/codex-linux-sandbox
 WORKDIR /opt/shared
-COPY skill_repository.py calendar_authority.py browser_access.py browser_tool.py activity.py library.py file_sync.py preview_worker.py preview.py github_login.py phone_tool.py device_login.py server.py store.py terminal.py ubuntu.py ./
+COPY skill_repository.py calendar_authority.py browser_access.py browser_documents.py browser_tool.py activity.py library.py file_sync.py preview_worker.py preview.py github_login.py phone_tool.py device_login.py server.py store.py terminal.py ubuntu.py ./
 COPY freehand_host ./freehand_host
 COPY web ./web
 ENV HOME=/state/home CODEX_HOME=/state/home/.codex PYTHONDONTWRITEBYTECODE=1

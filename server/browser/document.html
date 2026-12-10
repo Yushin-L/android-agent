@@ -13,6 +13,7 @@ img.full{width:auto;max-width:none}figcaption{text-align:center;margin:.4rem;col
 .line{display:block;counter-increment:row;min-height:1.55em}
 .line::before{content:counter(row);display:inline-block;width:4ch;text-align:right;margin-right:1em;color:GrayText;user-select:none}
 .keyword,.hunk{color:light-dark(#60399c,#ccabff)}.literal,.added{color:light-dark(#176538,#8adaad)}.comment{color:GrayText}.removed{color:light-dark(#9d2f32,#ffaaaa)}
+video{display:block;width:100%;max-height:100vh;background:#000}main:has(video){padding:0}
 iframe{display:block;border:0;width:100%;height:100vh}
 main:has(iframe){padding:0}p[role=status]{margin:.5rem 1rem}p:empty,[hidden]{display:none}
 </style>
@@ -126,7 +127,11 @@ async function load(){
  }catch(error){if(current===ticket){body.replaceChildren();statusText.textContent=error.message}}
 }
 if(@@EMPTY@@){statusText.textContent='내용이 없는 파일입니다.'}
-else if(/\.html?$/i.test(name)){
+else if(/\.(mp4|m4v|webm)$/i.test(name)){
+ const video=document.createElement('video');video.controls=true;video.playsInline=true;video.preload='none';
+ video.setAttribute('aria-label',name);video.onerror=()=>{statusText.textContent='이 브라우저에서 재생할 수 없는 영상입니다.'};
+ video.src='/media';body.append(video);
+}else if(/\.html?$/i.test(name)){
  const frame=document.createElement('iframe');frame.title=name;frame.setAttribute('sandbox','allow-scripts');frame.src='/content/'+encodeURIComponent(name);body.append(frame);
 }else{window.addEventListener('hashchange',load);load()}
 </script>

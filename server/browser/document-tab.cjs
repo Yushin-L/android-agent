@@ -9,10 +9,10 @@ const documentURL = tab => originFor(tab.id) + '/';
 const headers = {'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer'};
 
 function documentReader(token, endpoint) {
-  return async (chat, id, extra) => {
+  return async (chat, id, extra, range) => {
     const url = new URL(endpoint);
     url.search = new URLSearchParams({chat, id, ...extra});
-    return fetch(url, {headers:{Authorization:'Bearer '+token}, redirect:'error', signal:AbortSignal.timeout(65000)});
+    return fetch(url, {headers:{Authorization:'Bearer '+token,...(range?{Range:range}:{})}, redirect:'error', signal:AbortSignal.timeout(65000)});
   };
 }
 
@@ -27,12 +27,21 @@ async function installDocument(page, tab, read) {
       if (req.method() !== 'GET') return await route.abort();
       if (pathname === '/' && req.isNavigationRequest() && req.frame() === page.mainFrame()) {
         return await route.fulfill({contentType:'text/html; charset=utf-8', headers:{...headers,
-          'Content-Security-Policy':"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' blob: data:; connect-src 'self'; frame-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"},
+          'Content-Security-Policy':"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' blob: data:; connect-src 'self'; media-src 'self'; frame-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"},
           body:shell.replace('@@EMPTY@@',String(tab.document.size===0)).replaceAll('@@NAME@@', () => escape(name))});
       }
       const main = req.frame() === page.mainFrame();
       const html = /\.html?$/i.test(name);
       let extra = {};
+      if (pathname === '/media' && main && req.resourceType()==='media' && !req.isNavigationRequest() &&
+          new URL(page.url()).origin===origin && /\.(mp4|m4v|webm)$/i.test(name)) {
+        const response = await read(chat, id, {media:'1'}, req.headers().range);
+        const mediaHeaders = {...headers};
+        for (const key of ['content-type','content-range','accept-ranges']) {
+          if (response.headers.has(key)) mediaHeaders[key]=response.headers.get(key);
+        }
+        return await route.fulfill({status:response.status,headers:mediaHeaders,body:Buffer.from(await response.arrayBuffer())});
+      }
       if (pathname === '/data' && main && !req.isNavigationRequest() && new URL(page.url()).origin === origin && !html) {
         extra.page = url.searchParams.get('page') || '1';
       } else if (pathname === filePath && html && !main && req.isNavigationRequest() && req.frame().parentFrame() === page.mainFrame()) {

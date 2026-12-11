@@ -119,6 +119,24 @@ class FreeHand(unittest.TestCase):
         self.assertEqual(self.server.steps, [])
         return receipt
 
+    def test_shell_uses_workspace_gh_config_across_chats(self):
+        for space, marker in ((self.space, "first"), (self.space, "first"), (ident(), "other")):
+            workspace = self.workspace.parent / space
+            if space != self.space:
+                self.call("space", id=space, title=marker)
+            config = workspace / ".config" / "gh"
+            config.mkdir(parents=True, exist_ok=True)
+            (config / "marker").write_text(marker)
+            self.chat = ident()
+            self.call("chat", id=self.chat, space=space, title="fresh chat")
+            self.turn(
+                "check CLI config",
+                ('mkdir -p nested && cd nested && cat "$GH_CONFIG_DIR/marker" > ../seen',),
+                "done",
+            )
+            self.assertEqual((workspace / "seen").read_text(), marker)
+            (workspace / "seen").unlink()
+
     def test_shell_context_handoff_recovery_and_rollback(self):
         (self.workspace / "AGENTS.md").write_text("Style marker ELM459")
         r = self.turn(

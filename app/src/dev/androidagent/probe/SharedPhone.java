@@ -27,13 +27,22 @@ final class SharedPhone {
         poller.scheduleWithFixedDelay(this::poll,1,3,TimeUnit.SECONDS);
     }
     private final ScheduledExecutorService mirrorWorker=Executors.newSingleThreadScheduledExecutor();
+    final WidgetHistory widgetHistory=new WidgetHistory();
+    void refreshWidgetHistory(){
+        mirrorWorker.execute(()->{
+            try{JSONObject cfg=connected();widgetHistory.refresh(service,cfg,catalogKey(cfg),visibleCatalog(cfg));}
+            catch(Exception unavailable){/* The periodic refresh will retry. */}
+        });
+    }
     private void syncWorkspaces(){
         try{
             android.app.ActivityManager.RunningAppProcessInfo proc=new android.app.ActivityManager.RunningAppProcessInfo();
             android.app.ActivityManager.getMyMemoryState(proc);
             if(!service.backgroundRunning()&&proc.importance>android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND)return;
             JSONObject cfg=config.read();if(cfg==null||service.store==null)return;
-            for(SharedCatalog.Space space:visibleCatalog(cfg).spaces.values()){
+            SharedCatalog catalog=visibleCatalog(cfg);
+            widgetHistory.refresh(service,cfg,catalogKey(cfg),catalog);
+            for(SharedCatalog.Space space:catalog.spaces.values()){
                 String owner=findWorkspace(cfg,space.id);
                 if(!owner.isEmpty())try{syncIdle(cfg,owner);}catch(Exception retry){/* Retry the workspace independently when reachable. */}
             }
@@ -122,7 +131,7 @@ final class SharedPhone {
         }
         return catalog;
     }
-    private String catalogKey(JSONObject cfg)throws Exception{
+    String catalogKey(JSONObject cfg)throws Exception{
         return "catalog:"+UUID.nameUUIDFromBytes((cfg.getString("origin")+"/"+cfg.getString("token")).getBytes(StandardCharsets.UTF_8));
     }
     boolean knownSelection(String owner,String session){
@@ -140,7 +149,7 @@ final class SharedPhone {
         }
         return space.chats.isEmpty()?null:space.chats.get(0);
     }
-    private void requireCurrentLink(JSONObject cfg)throws Exception{
+    void requireCurrentLink(JSONObject cfg)throws Exception{
         JSONObject current=config.read();
         if(current==null||!current.getString("token").equals(cfg.getString("token"))||!current.getString("origin").equals(cfg.getString("origin")))
             throw new IOException("SHARED_LINK_REQUIRED");

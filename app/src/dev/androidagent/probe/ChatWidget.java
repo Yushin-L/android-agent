@@ -55,6 +55,6 @@ public final class ChatWidget extends AppWidgetProvider {
     @Override public void onUpdate(Context c,AppWidgetManager m,int[] ids){for(int id:ids)update(c,id,true);}
     @Override public void onAppWidgetOptionsChanged(Context c,AppWidgetManager m,int id,Bundle options){update(c,id,false);}
     @Override public void onDeleted(Context c,int[] ids){for(int id:ids)WidgetState.remove(c,id);}
-    @Override public void onRestored(Context c,int[] oldIds,int[] newIds){for(int i=0;i<oldIds.length;i++){WidgetState.select(c,newIds[i],WidgetState.selected(c,oldIds[i]));WidgetState.remove(c,oldIds[i]);}onUpdate(c,AppWidgetManager.getInstance(c),newIds);}
+    @Override public void onRestored(Context c,int[] oldIds,int[] newIds){for(int i=0;i<oldIds.length;i++)WidgetState.restore(c,oldIds[i],newIds[i]);onUpdate(c,AppWidgetManager.getInstance(c),newIds);}
     @Override public void onReceive(Context c,Intent intent){if(LATEST.equals(intent.getAction())){int id=intent.getIntExtra("widgetId",-1);if(valid(c,id))update(c,id,true);}else super.onReceive(c,intent);}
 }

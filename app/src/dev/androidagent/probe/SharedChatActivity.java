@@ -67,7 +67,7 @@ public class SharedChatActivity extends Activity {
                         active.submit(()->{
                             JSONObject cfg=config.read();if(cfg==null||!origin.equals(cfg.optString("origin")))throw new java.io.IOException();
                             String local=active.sharedPhone.selectChatById(cfg,fields.getString("chat"));
-                            WidgetState.select(SharedChatActivity.this,widget,local);active.changed();
+                            WidgetState.select(SharedChatActivity.this,widget,local,active.store.get(local).getString("activeSession"));active.changed();
                         },error->{
                             if(port!=settingsPort)return;
                             if(error!=null){Toast.makeText(SharedChatActivity.this,"위젯에 대화를 연결하지 못했습니다.",Toast.LENGTH_SHORT).show();return;}

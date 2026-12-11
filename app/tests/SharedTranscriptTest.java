@@ -24,6 +24,9 @@ public final class SharedTranscriptTest {
         if(feed.boundary!=3||!SharedTranscript.active(feed.latest)||feed.update(new JSONArray().put(b)))throw new AssertionError("boundary replay");
         JSONObject finalRow=new JSONObject(b.toString()).put("rev",2).put("state","completed").put("files",new JSONArray().put(new JSONObject().put("path","input.zip")));
         feed.update(new JSONArray().put(finalRow));
+        String widget=WidgetMessages.project(feed.items(new JSONArray())).toString();
+        if(!widget.contains("web prompt")||!widget.contains("partial")||!widget.contains("phone answer"))
+            throw new AssertionError("widget cannot show a shared conversation before the device loads a local transcript");
         String view=feed.items(local).toString();
         for(String once:new String[]{"local only","web prompt","partial","phone prompt","phone answer","input.zip"})
             if(view.indexOf(once)<0||view.indexOf(once)!=view.lastIndexOf(once))throw new AssertionError(once);

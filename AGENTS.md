@@ -24,6 +24,12 @@
 - 서브에이전트는 사용자의 자연어 요청으로 활용한다. 기본 화면에 하위 작업 트리나 별도 에이전트 관리 화면을 만들지 않는다.
 - 사용자 화면을 임의로 바꾸지 않는 요구를 유지하고, 실제 도구 실행과 모델의 설명을 구분한다.
 
+## Android UI·UX 작업 흐름
+
+- Codex와 FreeHand가 함께 쓰는 UI·UX는 `main`에서 `feature/android-ui-ux`를 분기해 개선한다. Codex 기준으로 화면과 동작을 검증한 뒤 `main`에 병합한다.
+- M11 시험에 반영할 때는 `feature/m11-freehand-harness`에서 `git merge main`을 실행한다. 배포 기록이 참조하는 커밋 ID를 유지하고, 같은 UI 흐름을 FreeHand에서도 검증한 뒤 시험 배포한다.
+- 폰 WebView가 표시하는 채팅·파일 목록·입력창은 `server/shared/web/`에서 수정하고 서버 배포로 반영한다. 페어링·기기 설정·네이티브 뒤로 가기는 `app/`에서 수정하고 APK 업데이트로 반영한다. 승인 방식처럼 하네스에 따라 동작이 다른 안내는 각 브랜치의 실제 동작에 맞춘다. [앱·웹 UI 통합 #95](https://github.com/Yushin-L/android-agent/issues/95)
+
 ## 디자인 기준
 
 - Linear의 차분한 정보 계층과 여백, Material 3의 Android 상호작용을 참고한다.

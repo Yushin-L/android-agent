@@ -43,7 +43,12 @@ module.exports=async function phoneUI(browser,base,keys){
   assert.ok(await phone.locator('#credentialSetup[open]').isVisible());
   assert.ok(await phone.evaluate(()=>window.backFromSharedUI()));
   assert.ok(await phone.evaluate(()=>window.backFromSharedUI()));
-  await phone.click('#toggleFiles');await phone.locator('#fileSearch').waitFor();assert.ok(await phone.evaluate(()=>window.backFromSharedUI()));
+  await phone.click('#toggleFiles');await phone.locator('#fileSearch').waitFor();
+  await phone.locator('#fileList').getByText('sample.webm',{exact:true}).click();
+  const video=phone.locator('#filePreview video');await video.waitFor();
+  await video.evaluate(async v=>{v.muted=true;await v.play();v.pause();});
+  assert.ok(await phone.evaluate(()=>window.backFromSharedUI()));
+  assert.ok(await phone.evaluate(()=>window.backFromSharedUI()));
   await phone.click('#toggleNav');await phone.click('#addSpace');await phone.fill('#spaceName','새 폰 작업 공간');await phone.click('#spaceForm .primary');
   await phone.waitForFunction(()=>document.querySelector('#workspaceName').textContent==='새 폰 작업 공간');
   const zip=await phone.evaluate(()=>Array.from(fflate.zipSync({'휴대폰/':new Uint8Array(),'휴대폰/memo.txt':new TextEncoder().encode('메모')})));

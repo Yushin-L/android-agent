@@ -2,6 +2,7 @@
 import hmac
 import json
 import os
+import re
 import stat
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -18,13 +19,62 @@ HTML = {".htm", ".html"}
 ASSETS = {**IMAGES, ".css": "text/css", ".js": "text/javascript", ".woff": "font/woff", ".woff2": "font/woff2"}
 
 
-def read_document(path, query):
+VIDEO_TYPES = {".mp4": "video/mp4", ".m4v": "video/mp4", ".webm": "video/webm"}
+
+
+def send_video(handler, blob, name):
+    mime = VIDEO_TYPES.get(Path(name).suffix.lower())
+    require(mime, "지원하지 않는 동영상 형식입니다.", 415)
+    with blob.open("rb") as stream:
+        size = os.fstat(stream.fileno()).st_size
+        start, end, status = 0, size - 1, 200
+        header = handler.headers.get("Range")
+        if header is not None:
+            match = re.fullmatch(r"bytes=(\d{0,18})-(\d{0,18})", header.strip(), re.ASCII)
+            if match and any(match.groups()):
+                first, last = match.groups()
+                start = int(first) if first else max(0, size - int(last))
+                if first and last:
+                    end = min(end, int(last))
+                status = 206 if start <= end else 416
+            else:
+                status = 416
+        length = max(0, end - start + 1) if status != 416 else 0
+        handler.send_response(status)
+        handler.send_header("Content-Type", mime)
+        handler.send_header("Accept-Ranges", "bytes")
+        if status == 206:
+            handler.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+        elif status == 416:
+            handler.send_header("Content-Range", f"bytes */{size}")
+        handler.send_header("Content-Length", str(length))
+        handler.send_header("Cache-Control", "private, no-store")
+        handler.send_header("X-Content-Type-Options", "nosniff")
+        handler.send_header("Content-Security-Policy", "sandbox; default-src 'none'")
+        handler.send_header("Cross-Origin-Resource-Policy", "same-origin")
+        try:
+            handler.end_headers()
+            stream.seek(start if length else 0)
+            while length:
+                block = stream.read(min(length, 128 * 1024))
+                if not block:
+                    break
+                handler.wfile.write(block)
+                length -= len(block)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+
+def document_version(path, query):
     with browser_access.read_access(path) as db:
         chat = ident(query, "chat")
         row = db.execute("""SELECT space FROM chats WHERE id=? AND id NOT IN (SELECT id FROM deleted_chats)
             AND space NOT IN (SELECT id FROM removed_spaces)""", (chat,)).fetchone()
         require(row, "대화를 찾을 수 없습니다.", 404)
-        version = library.revision(db, {"space": row["space"], "id": query.get("id")})
+        return row["space"], library.revision(db, {"space": row["space"], "id": query.get("id")})
+
+
+def read_document(path, query, space, version):
     name = Path(version["path"])
     blob = library.objects(path.parent) / version["hash"]
     ext = name.suffix.lower()
@@ -48,7 +98,7 @@ def read_document(path, query):
             parents.extend(folders)
         mime = (ASSETS if ext in HTML else IMAGES).get(Path(leaf).suffix.lower())
         require(mime, "지원하지 않는 리소스입니다.", 415)
-        with library.folder_fd(path.parent, row["space"], parents) as fd:
+        with library.folder_fd(path.parent, space, parents) as fd:
             raw = os.open(leaf, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
             with os.fdopen(raw, "rb") as stream:
                 meta = os.fstat(raw)
@@ -80,7 +130,11 @@ class DocumentHandler(BaseHTTPRequestHandler):
                     "브라우저 서비스 권한 필요", 403)
             require(parts.path == "/document", "경로 오류", 404)
             query = {k: v[0] for k, v in parse_qs(parts.query).items()}
-            mime, data = read_document(self.server.db_path, query)
+            path = self.server.db_path
+            space, version = document_version(path, query)
+            if query.get("media") == "1":
+                return send_video(self, library.objects(path.parent) / version["hash"], version["path"])
+            mime, data = read_document(path, query, space, version)
             status = 200
         except Error as error:
             status, mime, data = error.status, "text/plain; charset=utf-8", str(error).encode()

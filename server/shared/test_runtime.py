@@ -51,6 +51,11 @@ class Provider(BaseHTTPRequestHandler):
 
 @unittest.skipUnless(os.getenv("SHARED_CODEX_TEST"),"set SHARED_CODEX_TEST=1 to use the installed Codex CLI")
 class Runtime(unittest.TestCase):
+    def setUp(self):
+        harness = patch.dict(os.environ, {"ANDROID_AGENT_HARNESS":"codex"})
+        harness.start()
+        self.addCleanup(harness.stop)
+
     def test_queue_runs_three_chats_in_one_workspace(self):
         from server import run_web_queue
 
@@ -170,7 +175,7 @@ supports_websockets=false
             call("space",id=space,title="test")
             call("chat",id=chat,space=space,title="test")
             binary=shutil.which("codex")
-            env={"HOME":folder,"CODEX_HOME":str(private),"PATH":str(Path(binary).parent)+":/usr/bin:/bin"}
+            env={"ANDROID_AGENT_HARNESS":"codex","HOME":folder,"CODEX_HOME":str(private),"PATH":str(Path(binary).parent)+":/usr/bin:/bin"}
             if os.getenv("SHARED_PERMISSION_PROFILE"):
                 env["SHARED_PERMISSION_PROFILE"]=os.environ["SHARED_PERMISSION_PROFILE"]
             with patch.dict(os.environ,env,clear=True):

@@ -1,0 +1,325 @@
+"""Exercise the actual FreeHand host against an offline Responses server and the installed platform broker."""
+
+import json
+import os
+import shlex
+import subprocess
+import shutil
+import tempfile
+import threading
+import unittest
+import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from unittest.mock import patch
+
+from store import dispatch, initialize, transaction
+from ubuntu import Rpc, execute, reconcile
+
+
+def ident():
+    return str(uuid.uuid4())
+
+
+class Responses(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers["Content-Length"]))
+        if self.headers.get("Content-Encoding") == "zstd":
+            body = subprocess.check_output(["zstd", "-dc"], input=body)
+        body = json.loads(body)
+        self.server.requests.append((self.path, self.headers.get("Authorization"), body))
+        if not self.server.steps:
+            self.send_error(400, "Unexpected fixture request")
+            return
+        action = self.server.steps.pop(0)
+        if callable(action):
+            action = action()
+        key = ident()
+        if isinstance(action, dict):
+            item = action
+        elif isinstance(action, tuple):
+            item = dict(
+                type="function_call",
+                name="bash",
+                id=key,
+                call_id=key,
+                arguments=json.dumps(dict(command=action[0], description="fixture")),
+            )
+        else:
+            item = dict(
+                type="message", role="assistant", id=key, content=[dict(type="output_text", text=action)]
+            )
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        events = []
+        if isinstance(action, str):
+            events.append(dict(type="response.output_text.delta", item_id=key, delta=action))
+        events.extend(
+            [
+                dict(type="response.output_item.done", item=item),
+                dict(type="response.completed", response=dict(id=ident(), status="completed")),
+            ]
+        )
+        try:
+            for event in events:
+                self.wfile.write(("data: " + json.dumps(event) + "\n\n").encode())
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+
+@unittest.skipUnless(shutil.which("codex"), "requires installed platform broker")
+class FreeHand(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.db = self.root / "shared.sqlite"
+        initialize(self.db)
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Responses)
+        self.server.steps, self.server.requests = [], []
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        home = self.root / "account"
+        home.mkdir()
+        (home / "config.toml").write_text(Path(__file__).with_name("permissions.toml").read_text())
+        environment = patch.dict(
+            os.environ,
+            dict(
+                HOME=temp.name,
+                CODEX_HOME=str(home),
+                ANDROID_AGENT_HARNESS="freehand",
+                FREEHAND_HOME=str(self.root / "fh"),
+                SHARED_PERMISSION_PROFILE="shared",
+                FREEHAND_FIXTURE_BASE=f"http://127.0.0.1:{self.server.server_port}/v1",
+            ),
+        )
+        environment.start()
+        self.addCleanup(environment.stop)
+        self.space, self.chat = ident(), ident()
+        self.call("space", id=self.space, title="test")
+        self.call("chat", id=self.chat, space=self.space, title="test")
+        self.workspace = self.root / "workspaces" / self.space
+        self.workspace.mkdir(parents=True)
+
+    def call(self, action, role="web", **fields):
+        with transaction(self.db) as db:
+            return dispatch(db, role, dict(action=action, **fields), True)
+
+    def turn(self, prompt, *steps):
+        self.server.steps.extend(steps)
+        turn = self.call("send", chat=self.chat, id=ident(), prompt=prompt)
+        execute(self.db, self.workspace.parent, turn)
+        receipt = self.call("read", chat=self.chat)["turns"][-1]
+        self.assertEqual(receipt["state"], "completed", receipt)
+        self.assertEqual(self.server.steps, [])
+        return receipt
+
+    def test_shell_context_handoff_recovery_and_rollback(self):
+        (self.workspace / "AGENTS.md").write_text("Style marker ELM459")
+        r = self.turn(
+            "original wording OAK17",
+            ("test ! -r /repo/server/shared/server.py && printf 'workspace-ok' > result.txt",),
+            ("fh-tools",),
+            "first reply",
+        )
+        self.assertEqual((self.workspace / "result.txt").read_text(), "workspace-ok")
+        self.assertEqual(r["answer"], "first reply")
+        requests = self.server.requests
+        self.assertIn("ELM459", str(requests[0]))
+        self.assertIn("android_intent", str(requests[2]))
+        self.assertIn("credential_request", str(requests[2]))
+        replacement = [
+            {
+                "type": "message",
+                "role": "user",
+                "content": [{"type": "input_text", "text": "edited summary ELM5"}],
+            }
+        ]
+        self.turn(
+            "shorten memory", ("fh-context replace " + shlex.quote(json.dumps(replacement)),), "updated"
+        )
+        self.assertIn("edited summary ELM5", str(requests[-1][2]["input"]))
+        self.assertNotIn("original wording OAK17", str(requests[-1][2]["input"]))
+        phone = dict(chat=self.chat, id=ident())
+        self.call("send", "phone", **phone, prompt="check on phone")
+        phone.update(runner=ident(), harness="freehand")
+        inherited = self.call("claim", "phone", **phone)["history"]
+        self.assertEqual(inherited[0]["prompt"], "original wording OAK17")
+        self.call("bind", "phone", **phone, session=ident())
+        self.call(
+            "update", "phone", **phone, state="completed", native=ident(), answer="phone receipt FIR88"
+        )
+        self.turn("continue on web", "third reply")
+        self.assertIn("phone receipt FIR88", str(requests[-1][2]["input"]))
+        self.assertTrue(all(path == "/v1/responses" and auth is None for path, auth, _ in requests))
+        with transaction(self.db) as db:
+            db.execute("UPDATE turns SET state='unknown' WHERE id=?", (r["id"],))
+        calls = len(requests)
+        reconcile(self.db, self.workspace.parent)
+        self.assertEqual(len(requests), calls)
+        self.assertEqual(self.call("read", chat=self.chat)["turns"][0]["state"], "completed")
+        next_turn = dict(chat=self.chat, id=ident())
+        self.call("send", **next_turn, prompt="back on baseline")
+        claim = self.call("claim", **next_turn, runner=ident())
+        self.assertEqual(claim["session"], "")
+        self.assertIn("third reply", [row["answer"] for row in claim["history"]])
+
+    def test_legacy_import_and_return_to_codex(self):
+        home = Path(os.environ["CODEX_HOME"])
+        with (home / "config.toml").open("a") as config:
+            config.write(
+                f'\n[model_providers.fixture]\nname="fixture"\nbase_url="{os.environ["FREEHAND_FIXTURE_BASE"]}"\n'
+                'wire_api="responses"\nrequires_openai_auth=false\nsupports_websockets=false\n'
+            )
+        config = home / "config.toml"
+        config.write_text('model_provider="fixture"\n' + config.read_text())
+        with patch.dict(os.environ, {"ANDROID_AGENT_HARNESS": "codex"}):
+            self.turn("baseline clay", "draft CLAY34")
+        self.turn("continue the draft", "FreeHand revision WILLOW47")
+        self.assertIn("draft CLAY34", str(self.server.requests[-1][2]["input"]))
+        with patch.dict(os.environ, {"ANDROID_AGENT_HARNESS": "codex"}):
+            self.turn("return to the original harness", "baseline reopened")
+        self.assertIn("FreeHand revision WILLOW47", str(self.server.requests[-1][2]["input"]))
+        with transaction(self.db) as db:
+            bindings = db.execute("SELECT session FROM bindings WHERE chat=?", (self.chat,)).fetchall()
+        self.assertEqual(len(bindings), 2)
+        self.assertEqual(bindings[0][0], bindings[1][0])
+
+    def test_compact_preserves_original_and_guidance(self):
+        original = "prior draft sentence " * 300
+        self.turn(original, "accepted wording: ELM")
+        self.turn("use this wording", "accepted")
+        summary = "The selected wording is ELM."
+        compact = self.turn("/compact", summary, summary)
+        self.assertEqual(compact["answer"], "대화 문맥을 압축했습니다.")
+        self.turn("resume", "ELM")
+        self.assertIn(summary, str(self.server.requests[-1][2]["input"]))
+        self.assertNotIn(original, str(self.server.requests[-1][2]["input"]))
+        self.assertEqual(self.call("read", chat=self.chat)["turns"][0]["prompt"], original)
+
+    def test_concurrency_steering_and_interrupt(self):
+        def session():
+            rpc = Rpc(self.workspace)
+            self.addCleanup(rpc.close)
+            rpc.init()
+            sid = rpc.call("thread/start", dict(cwd=str(self.workspace)))["thread"]["id"]
+            return rpc, sid
+
+        def start(rpc, sid, text):
+            return rpc.call(
+                "turn/start", dict(threadId=sid, model="fixture", input=[dict(type="text", text=text)])
+            )["turn"]["id"]
+
+        def completed(rpc):
+            while True:
+                msg = rpc.events.pop(0) if rpc.events else rpc.message()
+                if msg.get("method") == "turn/completed":
+                    return msg["params"]["turn"]
+
+        one, sid = session()
+        two, other = session()
+        waiting, release = threading.Event(), threading.Event()
+
+        def hold():
+            waiting.set()
+            release.wait(15)
+            return "first answer"
+
+        self.addCleanup(release.set)
+        self.server.steps.extend([hold, "independent", "steered answer"])
+        tid = start(one, sid, "initial")
+        self.assertTrue(waiting.wait(10))
+        start(two, other, "second conversation")
+        self.assertEqual(completed(two)["status"], "completed")
+        one.call(
+            "turn/steer",
+            dict(threadId=sid, expectedTurnId=tid, input=[dict(type="text", text="steer OAK522")]),
+        )
+        release.set()
+        self.assertEqual(completed(one)["status"], "completed")
+        self.assertIn("steer OAK522", str(self.server.requests[-1][2]["input"]))
+        waiting.clear()
+        release.clear()
+        self.server.steps.append(hold)
+        tid = start(one, sid, "interrupt")
+        self.assertTrue(waiting.wait(10))
+        try:
+            one.call("turn/interrupt", dict(threadId=sid, turnId=tid))
+            self.assertEqual(completed(one)["status"], "interrupted")
+        finally:
+            release.set()
+
+    def test_cloud_tool_selection_and_saved_artifact(self):
+        image = {
+            "type": "image_generation_call",
+            "id": ident(),
+            "status": "completed",
+            "result": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9ZQmcAAAAASUVORK5CYII=",
+        }
+        # Hosted tools can finish without a text item. FreeHand then requests the final text.
+        r = self.turn("make a fixture image", ("fh-enable image_generation",), image, "image ready")
+        self.assertIn({"type": "image_generation"}, self.server.requests[1][2]["tools"])
+        images = list((self.workspace / "shared-results" / r["id"]).glob("*.png"))
+        self.assertEqual(len(images), 1)
+        self.assertIn(images[0].name, str(self.server.requests[-1][2]["input"]))
+        self.assertNotIn(image["result"], str(self.server.requests[-1][2]["input"]))
+
+    def test_delegated_analysis(self):
+        receipt = self.turn(
+            "delegate a wording review",
+            ("fh-delegate 'Review the phrase oak leaf'",),
+            "specialist wording suggestion",
+            "accepted wording",
+        )
+        self.assertEqual(self.server.requests[1][2]["tools"], [])
+        self.assertIn("specialist wording suggestion", str(self.server.requests[2][2]["input"]))
+        self.assertEqual(receipt["answer"], "accepted wording")
+
+    def test_browser_frame_and_credential_metadata(self):
+        import browser_access
+
+        calls = []
+
+        class Service(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                calls.append(data)
+                result = {"lease": "fixture", "tab": "tab-one"}
+                if data.get("op") == "frame":
+                    result["image"] = "ZmFrZQ=="
+                if data.get("action") == "credential_list":
+                    result = {"credentials": [{"name": "fixture-metadata"}]}
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(json.dumps(result).encode())
+
+        for port in (8781, 8782):
+            server = ThreadingHTTPServer(("127.0.0.1", port), Service)
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            self.addCleanup(server.server_close)
+            self.addCleanup(server.shutdown)
+        token = self.root / "browser-config-present"
+        token.touch()
+        with patch.object(browser_access, "TOKEN", token):
+            self.turn(
+                "inspect my browser and list credential names",
+                ("fh-call browser " + shlex.quote(json.dumps(dict(op="frame"))),),
+                ("fh-call credential_list '{}'",),
+                "checked",
+            )
+        parts = next(
+            i["output"]
+            for i in self.server.requests[1][2]["input"]
+            if i.get("type") == "function_call_output"
+        )
+        self.assertEqual(parts[-1], {"type": "input_image", "image_url": "data:image/jpeg;base64,ZmFrZQ=="})
+        self.assertIn("fixture-metadata", str(self.server.requests[-1][2]["input"]))
+        self.assertEqual(len(set((c["turn"], c["runner"]) for c in calls)), 1)

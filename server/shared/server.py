@@ -119,6 +119,9 @@ class Handler(BaseHTTPRequestHandler):
                     role,_,_=self.credentials(db)
                     result=library.store_upload(root,db,data,key,size,role)
                 self.reply(200,json.dumps(result).encode())
+            elif mode=="media":
+                from browser_documents import send_video
+                send_video(self, library.objects(root)/row["hash"], row["path"])
             elif mode=="preview":
                 result=preview(library.objects(root)/row["hash"],row["path"],int(data.get("page",1)))
                 self.reply(200,json.dumps(result,ensure_ascii=False).encode())
@@ -133,7 +136,7 @@ class Handler(BaseHTTPRequestHandler):
         path=urlsplit(self.path).path
         if path.rstrip("/") in ("/shared/manual-chrome","/shared/manual-chrome/vnc.html"):
             return self.redirect("/shared/?browser=1")
-        if path in ("/shared/file","/shared/preview"):
+        if path in ("/shared/file","/shared/preview","/shared/media"):
             return self.file_request(path.rsplit("/",1)[1])
         if path in ("/shared/auth/github/start",CALLBACK):
             return self.github(path)

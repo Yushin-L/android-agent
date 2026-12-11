@@ -246,6 +246,22 @@ def prepare_inputs(root,db,space,prompt):
     return notes
 
 
+def input_versions(root, space, files):
+    """Fingerprint referenced working files so shell-based edits can use the existing archive path."""
+    versions = {}
+    for item in files:
+        path = item["workingPath"]
+        *parents, name = parts(path)
+        try:
+            with folder_fd(root, space, parents) as directory:
+                info = os.stat(name, dir_fd=directory, follow_symlinks=False)
+                if stat.S_ISREG(info.st_mode):
+                    versions[path] = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+    return versions
+
+
 def archive_outputs(root,db,space,turn,changed):
     """Archive delivered files and link exact versions before marking the turn complete."""
     base=root/"workspaces"/space

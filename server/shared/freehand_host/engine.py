@@ -1,0 +1,459 @@
+"""One upstream FreeHand loop per host session, with tools bound to its active turn."""
+
+import base64
+import json
+import mimetypes
+import os
+import shlex
+import threading
+import stat
+from contextlib import ExitStack
+import uuid
+from pathlib import Path
+
+from upstream.compaction import SummaryRequest
+from upstream.providers import Responses
+from upstream.agent import Agent, Cancelled, truncate_middle, write_json
+from wire import Peer
+
+PROMPT = Path(__file__).with_name("upstream") / "prompt.md"
+HOST_GUIDE = """
+Use the bash tool with these host commands as standalone calls:
+fh-tools lists registered host tools and their schemas.
+fh-enable web_search or fh-enable image_generation makes the corresponding Responses tool available on your next call.
+Use hosted tools only when the user's task calls for them. For a generated image, report the saved workspace path.
+If the user requests delegation, fh-delegate 'TASK AND MATERIAL' asks a separate model call for an independent
+read-only analysis. Supply the relevant material and summarize the result in the main conversation.
+fh-call NAME '{"key":"value"}' invokes a listed tool on this host.
+fh-context read returns your editable transcript.json. fh-context replace '<JSON array of items>' replaces
+the saved items of this session. Keep important user constraints. The host preserves its separate user-visible
+turn ledger. Ordinary shell commands operate in the workspace under the host's execution policy.
+"""
+API = "https://api.openai.com/v1"
+PLAN = "https://chatgpt.com/backend-api/codex"
+
+
+def unique():
+    return str(uuid.uuid4())
+
+
+def workspace_file(cwd, relative, limit):
+    # Open each path component relative to its directory, including the last one. A concurrent
+    # workspace writer must never turn an attachment or instruction read into a private host read.
+    parts = Path(relative).parts
+    if not parts or Path(relative).is_absolute() or ".." in parts:
+        raise ValueError("Invalid workspace file")
+    with ExitStack() as stack:
+        directory = os.open(cwd, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        stack.callback(os.close, directory)
+        for part in parts[:-1]:
+            directory = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
+            stack.callback(os.close, directory)
+        fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+        with os.fdopen(fd, "rb") as stream:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise ValueError("Expected a regular workspace file")
+            data = stream.read(limit + 1)
+            if len(data) > limit:
+                raise ValueError("Workspace file too large")
+            return data
+
+
+class HostResponses(Responses):
+    def digest(self, response, keep_reasoning=True):
+        # Hosted image output can be several MiB and is already saved by the event handler.
+        # The model receives the local path instead of replaying the base64 result.
+        output = []
+        for item in response.get("output", []):
+            if item.get("type") == "image_generation_call":
+                continue
+            output.append(item)
+        return super().digest(dict(response, output=output), keep_reasoning)
+
+
+def checked_input(items, cwd):
+    text, images = [], []
+    for item in items:
+        if item["type"] == "text":
+            text.append(item["text"])
+        elif item["type"] == "localImage":
+            path = Path(item["path"])
+            relative = path.relative_to(cwd) if path.is_absolute() else path
+            mime = mimetypes.guess_type(path.name)[0] or ""
+            if not mime.startswith("image/"):
+                raise ValueError("Unsupported image")
+            images.append(
+                {
+                    "type": "input_image",
+                    "image_url": f"data:{mime};base64,"
+                    + base64.b64encode(workspace_file(cwd, relative, 24 * 1024 * 1024)).decode("ascii"),
+                }
+            )
+        else:
+            raise ValueError("Unsupported input")
+    return "\n\n".join(text), images
+
+
+class HostAgent(Agent):
+    def __init__(self, session, turn, request):
+        super().__init__(session.directory)
+        self.session, self.turn, self.request = session, turn, request
+        self.command_id = None
+        self.servers = {}
+        self.specs = {s["name"]: s for s in session.options.get("dynamicTools", [])}
+        self.routes = {}
+        self.process_lock = threading.Lock()
+        self.stream_listener = self.stream_event
+        self.parts = {}
+        self.output_items = set()
+        self.hosted = set()
+        self.generated = set()
+
+    @property
+    def tools(self):
+        return super().tools + [{"type": name} for name in sorted(self.hosted)]
+
+    def start(self):
+        resumed = super().start()
+        self.provider = HostResponses()
+        return resumed
+
+    def credentials(self, force_refresh=False):
+        if self.session.host.fixture:
+            return None, "none"
+        # The existing account UI and its broker own refresh. Only use the access credential for its
+        # matching official service. Never copy the account store, refresh token or key into the session.
+        self.session.host.utility.call("account/read", {"refreshToken": force_refresh})
+        file = Path(os.environ.get("CODEX_HOME", str(Path.home() / ".codex"))) / "auth.json"
+        account = json.loads(file.read_text())
+        settings = (self._summary_request or self).cfg
+        if account.get("OPENAI_API_KEY"):
+            settings["api_base"] = API
+            return account["OPENAI_API_KEY"], "api_key"
+        token = (account.get("tokens") or {}).get("access_token")
+        if not token:
+            raise ValueError("Sign in on this host")
+        settings["api_base"] = PLAN
+        self.account_id = account["tokens"].get("account_id")
+        return token, "chatgpt"
+
+    def open_tools(self):
+        for key, spec in self.session.options.get("config", {}).items():
+            if key not in ("mcp_servers.paired_phone", "mcp_servers.shared_browser"):
+                continue
+            server = key.split(".", 1)[1]
+            peer = self.servers[server] = Peer([spec["command"], *spec["args"]])
+            peer.call(
+                "initialize",
+                {
+                    "protocolVersion": "2024-11-05",
+                    "capabilities": {},
+                    "clientInfo": {"name": "FreeHand", "version": "0.1.5"},
+                },
+            )
+            peer.send({"method": "notifications/initialized"})
+            for tool in peer.call("tools/list", {})["tools"]:
+                self.routes[tool["name"]] = server
+                self.specs[tool["name"]] = tool
+
+    def close_tools(self):
+        for peer in self.servers.values():
+            peer.close()
+
+    def stream_event(self, event, data):
+        if self._compacting:
+            return
+        if event == "response.output_text.delta":
+            key = data.get("item_id") or "message"
+            item = self.parts.setdefault(key, {"id": unique(), "type": "agentMessage", "text": ""})
+            delta = data.get("delta", "")
+            item["text"] += delta
+            self.session.event("item/agentMessage/delta", self.turn, itemId=item["id"], delta=delta)
+        elif event == "response.output_item.done":
+            remote = data.get("item", {})
+            if remote.get("type") == "web_search_call":
+                action = remote.get("action", {})
+                self.session.item(
+                    self.turn,
+                    dict(type="webSearch", id=unique(), action=action, query=action.get("query", "")),
+                )
+            if remote.get("type") == "image_generation_call" and remote.get("result"):
+                self.save_image(remote)
+            if remote.get("type") == "message" and remote.get("role") == "assistant":
+                key = remote.get("id") or "message"
+                item = self.parts.pop(key, {"id": unique(), "type": "agentMessage", "text": ""})
+                text = "".join(
+                    part.get("text", "")
+                    for part in remote.get("content", [])
+                    if part.get("type") == "output_text"
+                )
+                item["text"] = text or item["text"]
+                self.session.item(self.turn, item)
+                self.output_items.add(item["text"])
+
+    def save_image(self, remote):
+        key = remote.get("id")
+        if key in self.generated:
+            return
+        raw = remote["result"]
+        if not isinstance(raw, str) or len(raw) > 32 * 1024 * 1024:
+            raise ValueError("Generated image too large")
+        image = base64.b64decode(raw, validate=True)
+        if not image.startswith(b"\x89PNG\r\n\x1a\n"):
+            raise ValueError("Expected a generated PNG")
+        name = "generated-" + unique() + ".png"
+        folders = self.session.options.get("freehandOutputDirectory", [])
+        with ExitStack() as stack:
+            directory = os.open(self.session.cwd, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            stack.callback(os.close, directory)
+            for component in folders:
+                if not component or component in (".", "..") or "/" in component:
+                    raise ValueError("Invalid output directory")
+                try:
+                    os.mkdir(component, 0o700, dir_fd=directory)
+                except FileExistsError:
+                    pass
+                directory = os.open(
+                    component, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory
+                )
+                stack.callback(os.close, directory)
+            fd = os.open(
+                name, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600, dir_fd=directory
+            )
+            with os.fdopen(fd, "wb") as f:
+                f.write(image)
+        path = Path(*folders) / name
+        self.generated.add(key)
+        self.hosted.discard("image_generation")
+        self.notes.append("Generated image saved in the workspace: " + str(path))
+        self.session.item(
+            self.turn,
+            dict(
+                id=unique(),
+                type="imageGeneration",
+                status="completed",
+                savedPath=str(self.session.cwd / path),
+            ),
+        )
+
+    def finish_output(self, text):
+        for item in self.parts.values():
+            self.session.item(self.turn, item)
+            self.output_items.add(item["text"])
+        self.parts.clear()
+        if text and text not in self.output_items:
+            self.session.item(self.turn, {"id": unique(), "type": "agentMessage", "text": text})
+        self.output_items.clear()
+
+    def cancel(self):
+        super().cancel()
+        with self.process_lock:
+            pid = self.command_id
+        for peer in tuple(self.servers.values()):
+            if peer.process.poll() is None:
+                peer.process.terminate()
+        if pid:
+            try:
+                self.session.host.utility.call("command/exec/terminate", {"processId": pid}, timeout=3)
+            except Exception:
+                pass
+
+    def delegate(self, task):
+        if not task.strip():
+            raise ValueError("A delegated task is required")
+        child = SummaryRequest(self)
+        child.prompt = (
+            "Perform this delegated analysis. Return your findings to the parent agent. You have no tools."
+        )
+        child.items = [self.provider.user([{"type": "input_text", "text": task}])]
+        item = dict(
+            id=unique(),
+            type="dynamicToolCall",
+            tool="delegate",
+            arguments={"task": task},
+            status="inProgress",
+        )
+        self.session.event("item/started", self.turn, item=item)
+        self._summary_request = child
+        self._compacting = (
+            True  # Independent output is returned as a tool result, not a main conversation delta.
+        )
+        try:
+            response = self.call_model()
+            self.account(response)
+            _, calls, answer = self.provider.digest(response)
+            if calls or not answer.strip():
+                raise ValueError("Delegated analysis returned no answer")
+            self.session.item(
+                self.turn,
+                dict(
+                    item,
+                    status="completed",
+                    success=True,
+                    contentItems=[{"type": "inputText", "text": answer}],
+                ),
+            )
+            return answer
+        finally:
+            self._compacting = False
+            self._summary_request = None
+
+    def tool_bash(self, args, k):
+        cmd = args["command"].strip()
+        name = cmd.split(maxsplit=1)[0] if cmd else ""
+        if name in ("fh-context", "fh-tools", "fh-call", "fh-enable", "fh-delegate"):
+            parts = shlex.split(cmd)
+            if len(parts) == 2 and parts[0] == "fh-delegate":
+                return self.delegate(parts[1])
+            if (
+                len(parts) == 2
+                and parts[0] == "fh-enable"
+                and parts[1] in ("web_search", "image_generation")
+            ):
+                self.hosted.add(parts[1])
+                return parts[1] + " enabled for this turn"
+            if parts == ["fh-tools"]:
+                return json.dumps(list(self.specs.values()), ensure_ascii=False)
+            if parts == ["fh-context", "read"]:
+                return (self.h / "transcript.json").read_text()
+            if len(parts) == 3 and parts[:2] == ["fh-context", "replace"]:
+                items = json.loads(parts[2])
+                if not isinstance(items, list) or not all(isinstance(i, dict) for i in items):
+                    raise ValueError("Expected transcript items")
+                write_json(self.h / "transcript.json", {"items": items})
+                return "Updated transcript.json"
+            if len(parts) == 3 and parts[0] == "fh-call" and parts[1] in self.specs:
+                payload = json.loads(parts[2])
+                if not isinstance(payload, dict):
+                    raise ValueError("Expected a JSON object")
+                return self.host_tool(parts[1], payload)
+            raise ValueError("Unknown host command")
+        session = self.session
+        timeout = max(1, min(86400, int(args.get("timeout_s") or 120)))
+        shell = "/system/bin/sh" if session.host.android else "/bin/bash"
+        pid = unique()
+        item = {
+            "type": "commandExecution",
+            "id": pid,
+            "command": cmd,
+            "cwd": str(session.cwd),
+            "status": "inProgress",
+        }
+        session.event("item/started", self.turn, item=item)
+        params = {
+            "command": [shell, "-c", cmd],
+            "processId": pid,
+            "cwd": str(session.cwd),
+            "timeoutMs": timeout * 1000,
+            "outputBytesCap": 64000,
+        }
+        if session.host.android:
+            policy = self.request.get("sandboxPolicy")
+            if not policy:
+                raise ValueError("Missing Android shell policy")
+            params["sandboxPolicy"] = policy
+            if (
+                self.request.get("approvalPolicy") not in ("never", None)
+                and self.request.get("approvalsReviewer") != "auto_review"
+            ):
+                decision = session.host.request(
+                    "item/commandExecution/requestApproval",
+                    session.scope(self.turn, itemId=pid, command=cmd),
+                    self,
+                )
+                if decision.get("decision") not in ("accept", "acceptForSession"):
+                    session.item(self.turn, dict(item, status="declined"))
+                    return "Command declined"
+        elif not session.options.get("permissions"):
+            params["sandboxPolicy"] = {
+                "type": "workspaceWrite",
+                "writableRoots": [str(session.cwd)],
+                "networkAccess": False,
+            }
+        if not session.host.android:
+            params["env"] = {
+                "PATH": "/usr/local/bin:/usr/bin:/bin:" + str(session.cwd / ".local/bin"),
+                "OPENAI_API_KEY": None,
+                "CODEX_API_KEY": None,
+            }
+        # The deployed Ubuntu broker uses the shared permission profile from its trusted configuration.
+        with self.process_lock:
+            self._check_cancel()
+            self.command_id = pid
+        try:
+            result = session.host.utility.call("command/exec", params, timeout=timeout + 10)
+        finally:
+            with self.process_lock:
+                self.command_id = None
+        output = result["stdout"] + result["stderr"]
+        code = result["exitCode"]
+        session.item(
+            self.turn,
+            dict(
+                item,
+                status="completed" if code == 0 else "failed",
+                exitCode=code,
+                aggregatedOutput=output[-16000:],
+            ),
+        )
+        return truncate_middle(output, 40000, None) + f"\n[exit {code}]"
+
+    def host_tool(self, name, arguments):
+        server = self.routes.get(name)
+        call = unique()
+        session = self.session
+        item = {
+            "id": call,
+            "type": "mcpToolCall" if server else "dynamicToolCall",
+            "tool": name,
+            "arguments": arguments,
+            "status": "inProgress",
+        }
+        if server:
+            item["server"] = server
+        session.event("item/started", self.turn, item=item)
+        if server:
+            result = self.servers[server].call(
+                "tools/call", {"name": name, "arguments": arguments}, timeout=220
+            )
+            ok = not result.get("isError", False)
+            content = result.get("content", [])
+            item["result"] = dict(
+                result, content=[{k: v for k, v in part.items() if k != "data"} for part in content]
+            )
+        else:
+            result = session.host.request(
+                "item/tool/call",
+                session.scope(self.turn, callId=call, tool=name, arguments=arguments, namespace=None),
+                self,
+            )
+            ok = result.get("success", False)
+            content = result.get("contentItems", [])
+            item["contentItems"] = content
+            item["success"] = ok
+        self._check_cancel()
+        session.item(self.turn, dict(item, status="completed" if ok else "failed"))
+        images = [
+            part
+            for part in content
+            if part.get("type") == "image"
+            and part.get("mimeType") in ("image/png", "image/jpeg", "image/webp", "image/gif")
+        ]
+        summary = json.dumps(
+            {"success": ok, "content": [part for part in content if part.get("type") != "image"]},
+            ensure_ascii=False,
+        )
+        if images:
+            # Responses accepts multimodal function_call_output. Sending base64 as ordinary
+            # shell output would consume text tokens and the model would not see the frame.
+            return [
+                {"type": "input_text", "text": summary},
+                *[
+                    {
+                        "type": "input_image",
+                        "image_url": "data:" + part["mimeType"] + ";base64," + part["data"],
+                    }
+                    for part in images
+                ],
+            ]
+        return summary

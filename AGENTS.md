@@ -1,5 +1,11 @@
 # Android Agent 작업 규칙
 
+## M11 실험 브랜치
+
+- `/home/opc/android-agent` 한 클론에서 작업한다. `main`은 Codex 운영 소스의 기준이고, Ubuntu·Android FreeHand 구현과 비교 시험은 `feature/m11-freehand-harness`에서 진행한다. [M11](https://github.com/Yushin-L/android-agent/milestone/12) · [검증 기준 #97](https://github.com/Yushin-L/android-agent/issues/97)
+- 후보 이미지는 커밋별 고유 태그로 빌드하고 임시 컨테이너와 테스트 DB로 확인한다. 운영 배포 시 검증한 이미지 참조를 명시적으로 선택한다.
+- 실사용 결과를 본 뒤 사용자가 채택하면 병합과 배포를 진행한다. 보류하거나 실험을 끝내면 결과를 이슈에 남기고 운영은 Codex로 계속한다.
+
 ## 작업 원본
 
 - GitHub 저장소: https://github.com/Yushin-L/android-agent

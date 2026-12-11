@@ -306,7 +306,7 @@ final class SharedPhone {
             c.setConnectTimeout(6000);c.setReadTimeout(15000);c.setInstanceFollowRedirects(false);
             c.setRequestMethod("POST");c.setDoOutput(true);c.setRequestProperty("Content-Type","application/json");
             c.setRequestProperty("Authorization","Bearer "+config.getString("token"));
-            byte[] bytes=fields.put("action",action).toString().getBytes(StandardCharsets.UTF_8);
+            byte[] bytes=fields.put("action",action).put("harness","freehand").toString().getBytes(StandardCharsets.UTF_8);
             c.setFixedLengthStreamingMode(bytes.length);
             try(OutputStream out=c.getOutputStream()){out.write(bytes);}
             if(c.getResponseCode()!=200)throw new IOException("공유 서버 응답 "+c.getResponseCode());

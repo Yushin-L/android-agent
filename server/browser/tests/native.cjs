@@ -66,6 +66,16 @@ async function main(){
   await rpc(human,'key',{key:'Control+a'});
   await rpc(human,'text',{text:'서울 메모 42'});
   assert.equal(await page.locator('textarea').inputValue(),'서울 메모 42','native Korean input');
+  await rpc(human,'key',{key:'Home'});await rpc(human,'key',{key:'Delete'});
+  assert.equal(await page.locator('textarea').inputValue(),'울 메모 42');
+  await rpc(human,'text',{text:'서'});await rpc(human,'key',{key:'End'});
+  await rpc(human,'key',{key:'Enter'});await rpc(human,'text',{text:'A'});
+  assert.equal(await page.locator('textarea').inputValue(),'서울 메모 42\nA');
+  await rpc(human,'key',{key:'Backspace'});await rpc(human,'key',{key:'Backspace'});
+  await rpc(human,'key',{key:'Tab'});
+  assert.ok(await page.locator('a').evaluate(a=>a===document.activeElement));
+  await rpc(human,'key',{key:'Shift+Tab'});
+  assert.ok(await page.locator('textarea').evaluate(t=>t===document.activeElement));
  }
  await page.evaluate(()=>{document.body.style.minHeight='3000px';document.querySelector('a').removeAttribute('target');});
  await page.locator('a').evaluate(a=>a.href='https://middle-fixture.test/받기');

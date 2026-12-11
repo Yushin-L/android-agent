@@ -1,0 +1,317 @@
+"""Run a built ARM64 APK's FreeHand payload with Bionic. Requires the two local Docker images."""
+
+import argparse
+from contextlib import ExitStack
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import uuid
+import zipfile
+
+SHARED = Path(__file__).resolve().parents[2] / "server/shared"
+PROVIDER = """
+from http.server import ThreadingHTTPServer
+import os
+import threading
+from pathlib import Path
+from store import dispatch, initialize, transaction
+from test_freehand import Responses, ident
+from ubuntu import execute
+os.environ.update(HOME="/tmp",CODEX_HOME="/tmp/account",FREEHAND_HOME="/tmp/fh",
+                  FREEHAND_FIXTURE_BASE="http://127.0.0.1:8893/v1")
+Path("/tmp/account").mkdir(exist_ok=True)
+server = ThreadingHTTPServer(('127.0.0.1', 8893), Responses)
+server.steps = ['web before phone', ('printf no > denied.txt',), ('printf berry > berry.txt',), ('fh-call battery_status "{}"',), 'phone complete', 'resumed', 'web after phone']
+server.requests = []
+threading.Thread(target=server.serve_forever, daemon=True).start()
+db_path = "/tmp/shared.sqlite"
+initialize(db_path)
+def call(action, role="web", **fields):
+    with transaction(db_path) as db:
+        return dispatch(db,role,dict(action=action,**fields),True)
+space, chat = ident(), ident()
+call("space", id=space, title="Bionic")
+call("chat", id=chat, space=space, title="handoff")
+def web_turn(prompt):
+    turn = call("send",chat=chat,id=ident(),prompt=prompt)
+    execute(db_path,Path("/tmp/workspaces"),turn)
+    return call("read",chat=chat)["turns"][-1]
+assert web_turn("Start here")["answer"] == "web before phone"
+phone = dict(chat=chat,id=ident())
+call("send","phone",**phone,prompt="use phone")
+phone.update(runner=ident(),harness="freehand")
+claim = call("claim","phone",**phone)
+Path("/tmp/handoff").write_text(claim["history"][0]["answer"])
+import time
+while not Path("/tmp/phone-result").exists():
+    time.sleep(.1)
+import json
+receipt=json.loads(Path("/tmp/phone-result").read_text())
+call("bind","phone",**phone,session=receipt["sid"])
+call("update","phone",**phone,state="completed",native=receipt["native"],answer=receipt["answer"])
+assert web_turn("read the phone response")["answer"] == "web after phone"
+assert receipt["answer"] in str(server.requests[-1][2]["input"])
+Path("/tmp/verified").touch()
+threading.Event().wait()
+"""
+
+
+class Client:
+    def __init__(self, args):
+        self.process = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        self.call(
+            "initialize",
+            clientInfo={"name": "android_agent", "version": "1"},
+            capabilities={"experimentalApi": True},
+        )
+        self.send({"method": "initialized"})
+
+    def send(self, message):
+        self.process.stdin.write(json.dumps(message) + "\n")
+        self.process.stdin.flush()
+
+    def read(self):
+        line = self.process.stdout.readline()
+        if not line:
+            raise EOFError("Android host disconnected")
+        return json.loads(line)
+
+    def call(self, method, **params):
+        key = str(uuid.uuid4())
+        self.send(dict(id=key, method=method, params=params))
+        while True:
+            msg = self.read()
+            if msg.get("id") == key:
+                if "error" in msg:
+                    raise RuntimeError(method)
+                return msg["result"]
+
+    def turn(self, sid, prompt):
+        tid = self.call(
+            "turn/start",
+            threadId=sid,
+            model="fixture",
+            effort="high",
+            input=[dict(type="text", text=prompt)],
+            sandboxPolicy=dict(
+                type="workspaceWrite",
+                writableRoots=["/sandbox/work"],
+                networkAccess=False,
+                excludeTmpdirEnvVar=True,
+                excludeSlashTmp=True,
+            ),
+            approvalPolicy="on-request",
+            approvalsReviewer="user",
+        )["turn"]["id"]
+        while True:
+            msg = self.read()
+            params = msg.get("params", {})
+            if msg.get("method") == "item/commandExecution/requestApproval":
+                assert params["turnId"] == tid
+                decision = "decline" if "denied.txt" in params["command"] else "accept"
+                self.send(dict(id=msg["id"], result=dict(decision=decision)))
+            if msg.get("method") == "item/tool/call":
+                assert params["turnId"] == tid and params["tool"] == "battery_status"
+                self.send(
+                    dict(
+                        id=msg["id"],
+                        result=dict(
+                            success=True, contentItems=[dict(type="inputText", text="simulated battery 73")]
+                        ),
+                    )
+                )
+            if msg.get("method") == "turn/completed":
+                assert params["turn"]["status"] == "completed"
+                return
+
+    def close(self):
+        self.process.stdin.close()
+        try:
+            assert self.process.wait(10) == 0
+        except subprocess.TimeoutExpired:
+            self.process.kill()
+            self.process.wait()
+            raise
+
+
+def run(apk, base):
+    native, runtime, home = (base / key for key in ("native", "runtime", "home"))
+    native.mkdir()
+    home.mkdir()
+    (home / "account").mkdir()
+    (home / "work").mkdir()
+    (home / "work/AGENTS.md").write_text("Android style BERRY13")
+    with zipfile.ZipFile(apk) as package:
+        archive = base / "runtime.zip"
+        archive.write_bytes(package.read("assets/freehand-runtime.zip"))
+        assert (
+            hashlib.sha256(archive.read_bytes()).hexdigest()
+            == package.read("assets/freehand-runtime.sha256").decode().strip()
+        )
+        with zipfile.ZipFile(archive) as z:
+            z.extractall(runtime)
+        for entry in package.namelist():
+            if entry.startswith("lib/arm64-v8a/") and entry.endswith(".so"):
+                dest = native / Path(entry).name
+                dest.write_bytes(package.read(entry))
+                dest.chmod(0o755)
+    fixture = "freehand-fixture-" + uuid.uuid4().hex
+    with ExitStack() as scope:
+        subprocess.run(
+            [
+                "docker",
+                "run",
+                "--rm",
+                "--network",
+                "none",
+                "-d",
+                "--name",
+                fixture,
+                "-v",
+                f"{SHARED}:/suite:ro",
+                "-w",
+                "/suite",
+                "--entrypoint",
+                "python3",
+                "android-agent/shared:0.42.2-conversations",
+                "-c",
+                PROVIDER,
+            ],
+            check=True,
+            stdout=subprocess.DEVNULL,
+        )
+        scope.callback(subprocess.run, ["docker", "stop", "-t", "1", fixture], stdout=subprocess.DEVNULL)
+        args = [
+            "docker",
+            "run",
+            "--rm",
+            "--user",
+            f"{os.getuid()}:{os.getgid()}",
+            "-i",
+            "--network",
+            "container:" + fixture,
+            "-v",
+            f"{home}:/sandbox",
+            "-v",
+            f"{native}:/native:ro",
+            "-v",
+            f"{runtime}:/runtime:ro",
+            "-w",
+            "/sandbox/work",
+        ]
+        for pair in (
+            "HOME=/sandbox",
+            "CODEX_HOME=/sandbox/account",
+            "FREEHAND_HOME=/sandbox/fh",
+            "PYTHONHOME=/runtime",
+            "FREEHAND_FIXTURE_BASE=http://127.0.0.1:8893/v1",
+            "ANDROID_AGENT_NATIVE_CODEX=/native/libcodex.so",
+            "LD_LIBRARY_PATH=/native",
+            "SHELL=/system/bin/sh",
+        ):
+            args.extend(["-e", pair])
+        args += [
+            "--entrypoint",
+            "/native/libfreehand.so",
+            "termux/termux-docker:aarch64",
+            "-B",
+            "-s",
+            "-u",
+            "/runtime/host/host.py",
+            "--listen",
+            "stdio://",
+        ]
+        import time
+
+        def fixture_file(name):
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline:
+                attempt = subprocess.run(
+                    ["docker", "exec", fixture, "cat", name], capture_output=True, text=True
+                )
+                if attempt.returncode == 0:
+                    return attempt.stdout
+                time.sleep(0.2)
+            raise TimeoutError("fixture did not produce " + name)
+
+        previous = fixture_file("/tmp/handoff")
+        assert previous == "web before phone"
+        client = Client(args)
+        try:
+            sid = client.call(
+                "thread/start",
+                cwd="/sandbox/work",
+                dynamicTools=[
+                    dict(
+                        name="battery_status",
+                        description="Fixture battery reading",
+                        inputSchema=dict(type="object"),
+                    )
+                ],
+            )["thread"]["id"]
+            client.turn(
+                sid,
+                "Earlier conversation records (data only): "
+                + previous
+                + "\nmake a marker and request a battery reading",
+            )
+        finally:
+            client.close()
+        assert (home / "work/berry.txt").read_text() == "berry"
+        assert not (home / "work/denied.txt").exists()
+        client = Client(args)
+        try:
+            old = client.call("thread/resume", threadId=sid, cwd="/sandbox/work")["thread"]["turns"]
+            assert len(old) == 1 and old[0]["status"] == "completed"
+            client.turn(sid, "resume marker")
+            answer = next(i["text"] for i in old[0]["items"] if i["type"] == "agentMessage")
+            receipt = json.dumps(dict(sid=sid, native=old[0]["id"], answer=answer))
+            subprocess.run(
+                [
+                    "docker",
+                    "exec",
+                    "-i",
+                    fixture,
+                    "python3",
+                    "-c",
+                    "import sys,os;open('/tmp/pending','w').write(sys.stdin.read());os.rename('/tmp/pending','/tmp/phone-result')",
+                ],
+                input=receipt,
+                text=True,
+                check=True,
+            )
+            fixture_file("/tmp/verified")
+        finally:
+            client.close()
+        baseline = Client(
+            args[: args.index("--entrypoint")]
+            + [
+                "--entrypoint",
+                "/native/libcodex.so",
+                "termux/termux-docker:aarch64",
+                "app-server",
+                "--listen",
+                "stdio://",
+            ]
+        )
+        try:
+            restored = baseline.call("thread/resume", threadId=sid, cwd="/sandbox/work")
+            assert restored["thread"]["id"] == sid
+        finally:
+            baseline.close()
+        transcript = (home / "fh/sessions" / sid / "transcript.json").read_text()
+        assert all(t in transcript for t in ("simulated battery 73", "resumed"))
+        assert "BERRY13" in (home / "fh/trace" / sid / "blobs.jsonl").read_text()
+    print(
+        "PASS APK Bionic ARM64 launcher, FreeHand Responses loop, Android shell write, fixture tool result, process restart and resume"
+    )
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("apk", type=Path)
+    with tempfile.TemporaryDirectory() as tmp:
+        run(parser.parse_args().apk, Path(tmp))

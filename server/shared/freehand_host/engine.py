@@ -373,6 +373,7 @@ class HostAgent(Agent):
         if not session.host.android:
             params["env"] = {
                 "PATH": "/usr/local/bin:/usr/bin:/bin:" + str(session.cwd / ".local/bin"),
+                "GH_CONFIG_DIR": str(session.cwd / ".config" / "gh"),
                 "OPENAI_API_KEY": None,
                 "CODEX_API_KEY": None,
             }

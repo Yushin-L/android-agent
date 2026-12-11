@@ -19,6 +19,14 @@ final class SharedCatalog {
             id=row.getString("id");
         }
     }
+    static String chatTitle(JSONObject chat){
+        String title=chat.optString("title","새 대화");
+        if(!chat.isNull("firstPrompt")&&(title.equals("새 대화")||title.matches("대화 [0-9].*"))){
+            String prompt=chat.optString("firstPrompt").trim().replaceAll("\\s+"," ");
+            if(!prompt.isEmpty())return prompt;
+        }
+        return title;
+    }
     final Map<String,Space> spaces=new LinkedHashMap<>();
 
     SharedCatalog(JSONObject response)throws JSONException {

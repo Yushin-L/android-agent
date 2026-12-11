@@ -35,6 +35,9 @@ public class AgentActivity extends Activity {
     private boolean floatingRequested;
     private long navigationRevision;
     private boolean widgetPrepared,composerFocused;
+    private String widgetPickerSpace;
+    private Runnable showWidgetWorkspaces;
+    private Object pendingWidgetChoice;
     private int widgetId=-1;
     private String widgetAction="compose",draftBaseline="";
     private final java.util.Set<String> creatingSessions=new java.util.HashSet<>();
@@ -69,7 +72,10 @@ public class AgentActivity extends Activity {
         if(saved!=null){workspace=saved.getString("workspace","");session=saved.getString("session","");screen=saved.getString("screen","home");settingsPage=saved.getString("settingsPage","");settingsReturn=saved.getString("settingsReturn","home");settingsDiagnostics=saved.getBoolean("settingsDiagnostics");Bundle positions=saved.getBundle("settingsPositions");if(positions!=null)settingsPositions=positions;}
         if(saved==null&&!widgetComposer()){SharedPreferences last=getSharedPreferences("navigation",0);workspace=last.getString("workspace","");session=last.getString("session","");if(!workspace.isEmpty())screen="chat";}
         widgetId=getIntent().getIntExtra("widgetId",-1);widgetAction=getIntent().getStringExtra("widgetAction");if(widgetAction==null)widgetAction="compose";
-        if(saved!=null)widgetAction=saved.getString("widgetAction",widgetAction);
+        if(saved!=null){
+            widgetAction=saved.getString("widgetAction",widgetAction);
+            widgetPickerSpace=saved.getString("widgetPickerSpace");
+        }
         widgetPrepared=saved!=null&&saved.getBoolean("widgetPrepared",false);
         navigationRevision=getSharedPreferences("navigation",0).getLong("revision",0);
         notificationSession=getIntent().getStringExtra("session");
@@ -144,6 +150,7 @@ public class AgentActivity extends Activity {
         notificationSession="";
     }
     @Override protected void onNewIntent(Intent intent){
+        widgetPickerSpace=null;showWidgetWorkspaces=null;pendingWidgetChoice=null;
         super.onNewIntent(intent);saveUi();setIntent(intent);if(widgetComposer()){input=null;widgetId=intent.getIntExtra("widgetId",-1);widgetAction=intent.getStringExtra("widgetAction");if(widgetAction==null)widgetAction="compose";widgetPrepared=false;composerFocused=false;getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);}floatingRequested=floatingChat();notificationSession=floatingRequested||widgetComposer()?"":intent.getStringExtra("session");
         if(appsDialog!=null){appsDialog.dismiss();appsDialog=null;}
         if(service!=null){if(widgetComposer())prepareWidget();else restoreLocation();if(isFinishing())return;if(floatingRequested)prepareFloating();render();if(!session.isEmpty())loadSession();}
@@ -232,6 +239,7 @@ public class AgentActivity extends Activity {
         @Override public void draw(android.graphics.Canvas canvas){
             android.graphics.Rect b=getBounds();canvas.save();canvas.translate(b.left,b.top);canvas.scale(b.width()/24f,b.height()/24f);paint.setStrokeWidth(1.8f);paint.setStrokeCap(android.graphics.Paint.Cap.ROUND);paint.setStyle(android.graphics.Paint.Style.STROKE);
             if(kind.equals("list")){canvas.drawLine(4,6,20,6,paint);canvas.drawLine(4,12,20,12,paint);canvas.drawLine(4,18,20,18,paint);}
+            else if(kind.equals("back")){canvas.drawLine(4,12,20,12,paint);canvas.drawLine(4,12,11,5,paint);canvas.drawLine(4,12,11,19,paint);}
             else if(kind.equals("more")){paint.setStyle(android.graphics.Paint.Style.FILL);for(int y=5;y<=19;y+=7)canvas.drawCircle(12,y,1.5f,paint);}
             else if(kind.equals("plus")){canvas.drawLine(5,12,19,12,paint);canvas.drawLine(12,5,12,19,paint);}
             else if(kind.equals("send")){canvas.drawLine(12,19,12,5,paint);canvas.drawLine(6,11,12,5,paint);canvas.drawLine(12,5,18,11,paint);}
@@ -333,6 +341,7 @@ public class AgentActivity extends Activity {
         });
     }
     private void render(){
+        showWidgetWorkspaces=null;
         watchShared();
         if(service!=null)service.visible(this,workspace,session,resumed&&screen.equals("chat"));
         for(MarkdownView view:markdownViews.values())view.release();markdownViews.clear();
@@ -367,15 +376,23 @@ public class AgentActivity extends Activity {
         }
         if(widgetComposer()){View spacer=new View(this);root.addView(spacer,new LinearLayout.LayoutParams(-1,0,1));spacer.setOnClickListener(v->collapseChat());}
         body=column();int gutter=getResources().getConfiguration().screenWidthDp>=600?48:16;body.setPadding(dp(gutter),dp(8),dp(gutter),dp(8));root.addView(body,widgetComposer()?new LinearLayout.LayoutParams(-1,screen.equals("chat")?-2:Math.round(getResources().getDisplayMetrics().heightPixels*0.65f)):new LinearLayout.LayoutParams(-1,0,1));
+        TextView widgetHeading=null;
+        ImageButton widgetBack=null;
         if(widgetComposer()){
             GradientDrawable panel=new GradientDrawable();panel.setColor(bg);panel.setCornerRadii(new float[]{dp(20),dp(20),dp(20),dp(20),0,0,0,0});body.setBackground(panel);
             LinearLayout header=new LinearLayout(this);header.setGravity(Gravity.CENTER_VERTICAL);body.addView(header);
-            TextView label=text(screen.equals("settings")?"설정":screen.equals("chat")?"메시지 작성":"대화 선택",17);header.addView(label,new LinearLayout.LayoutParams(0,-2,1));
+            if(screen.equals("widgetPicker")){
+                widgetBack=iconButton(header,"작업공간 목록으로 돌아가기","back",this::onBackPressed);
+                widgetBack.setVisibility(widgetPickerSpace==null?View.GONE:View.VISIBLE);
+            }
+            widgetHeading=text(screen.equals("settings")?"설정":screen.equals("chat")?"메시지 작성":widgetPickerSpace==null?"작업공간 선택":"대화 선택",17);
+            widgetHeading.setAccessibilityHeading(true);
+            header.addView(widgetHeading,new LinearLayout.LayoutParams(0,-2,1));
             Button cancel=button(header,"취소",this::collapseChat);cancel.setLayoutParams(new LinearLayout.LayoutParams(-2,-2));
         }
         if(service==null){body.addView(text("연결 준비 중…",17));return;}
         if(service.store==null){body.addView(text(service.error,17));return;}
-        if(widgetComposer()&&screen.equals("widgetPicker")){widgetPicker();return;}
+        if(widgetComposer()&&screen.equals("widgetPicker")){widgetPicker(widgetHeading,widgetBack);return;}
         try {if(screen.equals("settings"))settings();else if(screen.equals("chat")&&!workspace.isEmpty())chat();else home();}
         catch(Exception e){body.addView(text("화면을 불러오지 못했습니다. 목록으로 돌아가 다시 열어 주세요.",17));button(body,"쓰레드 목록",()->{screen="home";render();});}
     }
@@ -504,7 +521,7 @@ public class AgentActivity extends Activity {
         }
         suggestions.setVisibility(suggestions.getChildCount()==0?View.GONE:View.VISIBLE);
     }
-    private void widgetPicker(){
+    private void widgetPicker(TextView heading,ImageButton back){
         ScrollView list=new ScrollView(this);
         LinearLayout rows=column();list.addView(rows);body.addView(list);
         JSONObject cfg=service.sharedPhone.config.read();
@@ -526,25 +543,45 @@ public class AgentActivity extends Activity {
                     }
                 }catch(Exception missing){/* The saved conversation is no longer available. */}
             }
-            for(SharedCatalog.Space space:catalog.spaces.values()){
-                if(widgetAction.equals("new")){
-                    button(rows,space.record.optString("title"),()->chooseWidgetChat(cfg,space,null));continue;
-                }
-                rows.addView(text(space.record.optString("title"),18));
+            ScrollView chatList=new ScrollView(this);
+            LinearLayout chatRows=column();
+            chatList.addView(chatRows);body.addView(chatList);
+            showWidgetWorkspaces=()->{
+                widgetPickerSpace=null;
+                heading.setText("작업공간 선택");back.setVisibility(View.GONE);
+                chatList.setVisibility(View.GONE);list.setVisibility(View.VISIBLE);
+            };
+            java.util.function.Consumer<SharedCatalog.Space> showChats=space->{
+                widgetPickerSpace=space.id;
+                heading.setText(space.record.optString("title")+" · 대화 선택");back.setVisibility(View.VISIBLE);
+                list.setVisibility(View.GONE);chatRows.removeAllViews();
                 for(JSONObject chat:space.chats){
-                    String title=SharedCatalog.chatTitle(chat);
-                    Button row=button(rows,title,()->chooseWidgetChat(cfg,space,chat));
-                    row.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);row.setMaxLines(2);row.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                    widgetPickerRow(chatRows,SharedCatalog.chatTitle(chat),()->chooseWidgetChat(cfg,space,chat));
                 }
-                if(space.chats.isEmpty())rows.addView(text("대화가 없습니다.",16));
+                if(space.chats.isEmpty())chatRows.addView(text("대화가 없습니다.",16));
+                chatList.setVisibility(View.VISIBLE);chatList.scrollTo(0,0);
+            };
+            for(SharedCatalog.Space space:catalog.spaces.values()){
+                widgetPickerRow(rows,space.record.optString("title"),()->{
+                    if(widgetAction.equals("new"))chooseWidgetChat(cfg,space,null);
+                    else showChats.accept(space);
+                });
             }
             if(catalog.spaces.isEmpty())rows.addView(text("작업공간이 없습니다.",16));
+            SharedCatalog.Space restored=catalog.spaces.get(widgetPickerSpace);
+            if(restored!=null&&!widgetAction.equals("new"))showChats.accept(restored);
+            else showWidgetWorkspaces.run();
         });
     }
-    private boolean choosingWidgetChat;
+    private void widgetPickerRow(LinearLayout rows,String title,Runnable action){
+        Button row=button(rows,title,action);
+        row.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
+        row.setMaxLines(2);row.setEllipsize(android.text.TextUtils.TruncateAt.END);
+    }
     private void chooseWidgetChat(JSONObject cfg,SharedCatalog.Space space,JSONObject chat){
-        if(choosingWidgetChat)return;
-        choosingWidgetChat=true;
+        if(pendingWidgetChoice!=null)return;
+        Object choice=new Object();
+        pendingWidgetChoice=choice;
         Intent entry=getIntent();
         final String[] target=new String[2];
         service.submit(()->{
@@ -558,7 +595,8 @@ public class AgentActivity extends Activity {
             if(!chat.getString("id").equals(service.sharedPhone.linkedChat(cfg,target[1]))||
                 !space.id.equals(service.sharedPhone.sharedSpace(cfg,target[0])))throw new java.io.IOException("대화 선택 변경");
         },error->{
-            choosingWidgetChat=false;
+            if(pendingWidgetChoice!=choice)return;
+            pendingWidgetChoice=null;
             if(isFinishing()||isDestroyed()||getIntent()!=entry||!ChatWidget.valid(this,widgetId))return;
             try{service.sharedPhone.requireCurrentLink(cfg);}
             catch(Exception changed){toast("공유 서버 연결이 바뀌었습니다.");render();return;}
@@ -1119,8 +1157,15 @@ body.addView(text("이 쓰레드의 대화에 적용됩니다. /permissions로�
     private boolean draftChanged(){try{JSONArray all=service.store.get(workspace).getJSONArray("sessions");for(int i=0;i<all.length();i++){JSONObject item=all.getJSONObject(i);if(session.equals(item.getString("id")))return !draftBaseline.equals(item.optString("draft"));}}catch(Exception ignored){}return false;}
     private int draftScroll(){try{JSONArray all=service.store.get(workspace).getJSONArray("sessions");for(int i=0;i<all.length();i++)if(session.equals(all.getJSONObject(i).getString("id")))return all.getJSONObject(i).optInt("scrollY");}catch(Exception ignored){}return 0;}
     private void toast(String value){Toast.makeText(this,value,Toast.LENGTH_SHORT).show();}
-    @Override protected void onSaveInstanceState(Bundle state){saveUi();state.putString("workspace",workspace);state.putString("session",session);state.putString("screen",screen);state.putString("settingsPage",settingsPage);state.putString("settingsReturn",settingsReturn);state.putBundle("settingsPositions",settingsPositions);state.putBoolean("settingsDiagnostics",settingsDiagnostics);state.putBoolean("floatingRequested",floatingRequested);state.putBoolean("widgetPrepared",widgetPrepared);state.putString("widgetAction",widgetAction);state.putParcelableArrayList("nativeResults",new java.util.ArrayList<>(nativeResults));fileUi.save(state);super.onSaveInstanceState(state);}
-    @Override public void onBackPressed(){if(this instanceof SharedSettingsActivity&&(!screen.equals("settings")||settingsPage.isEmpty()||getIntent().getBooleanExtra("deviceLeaf",false))){finish();return;}if(screen.equals("settings")){settingsBack();return;}if(widgetComposer()){collapseChat();return;}if(floatingChat()&&screen.equals("chat")){collapseChat();return;}if(!screen.equals("home")){saveUi();screen="home";render();}else if(floatingChat())collapseChat();else super.onBackPressed();}
+    @Override protected void onSaveInstanceState(Bundle state){saveUi();state.putString("workspace",workspace);state.putString("session",session);state.putString("screen",screen);state.putString("settingsPage",settingsPage);state.putString("settingsReturn",settingsReturn);state.putBundle("settingsPositions",settingsPositions);state.putBoolean("settingsDiagnostics",settingsDiagnostics);state.putBoolean("floatingRequested",floatingRequested);state.putBoolean("widgetPrepared",widgetPrepared);state.putString("widgetAction",widgetAction);state.putString("widgetPickerSpace",widgetPickerSpace);state.putParcelableArrayList("nativeResults",new java.util.ArrayList<>(nativeResults));fileUi.save(state);super.onSaveInstanceState(state);}
+    @Override public void onBackPressed(){
+        if(screen.equals("widgetPicker")&&widgetPickerSpace!=null){
+            pendingWidgetChoice=null;
+            if(showWidgetWorkspaces!=null)showWidgetWorkspaces.run();
+            else{widgetPickerSpace=null;render();}
+            return;
+        }
+        if(this instanceof SharedSettingsActivity&&(!screen.equals("settings")||settingsPage.isEmpty()||getIntent().getBooleanExtra("deviceLeaf",false))){finish();return;}if(screen.equals("settings")){settingsBack();return;}if(widgetComposer()){collapseChat();return;}if(floatingChat()&&screen.equals("chat")){collapseChat();return;}if(!screen.equals("home")){saveUi();screen="home";render();}else if(floatingChat())collapseChat();else super.onBackPressed();}
     @Override protected void onResume(){super.onResume();resumed=true;watchShared();if(service!=null){service.visible(this,workspace,session,screen.equals("chat"));if(floatingChat())service.floating.panelVisible(true);if(adoptNavigation())return;if(screen.equals("chat")&&input!=null&&draftChanged()){input=null;render();return;}if(screen.equals("settings")||screen.equals("home"))render();else refresh();}}
     @Override protected void onPause(){resumed=false;watchShared();if(service!=null)service.visible(this,workspace,session,false);saveUi();super.onPause();}
     @Override protected void onStop(){super.onStop();if(floatingChat()&&service!=null)service.floating.panelVisible(false);}

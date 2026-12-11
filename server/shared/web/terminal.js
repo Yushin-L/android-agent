@@ -19,15 +19,19 @@
   const body=JSON.stringify({action:'terminal',op:'close',chat:s.chat,id:s.id});
   fetch('api',{method:'POST',headers:{'Content-Type':'application/json'},body,keepalive:true}).catch(()=>{});
  }
- function close(){
+ function hide(){
   if(panel.hidden)return;
-  const s=current;
-  current=null;
-  frame.onload=null;
-  s?.observer?.disconnect();s?.term?.dispose();release(s);
-  frame.removeAttribute('src');
   panel.hidden=true;byId('app').classList.remove('terminalOpen');layout();
   toggle.setAttribute('aria-expanded','false');toggle.title=toggle.ariaLabel='터미널 열기';
+ }
+ function close(){
+  hide();
+  const s=current;
+  if(!s)return;
+  current=null;
+  frame.onload=null;
+  s.observer?.disconnect();s.term?.dispose();release(s);
+  frame.removeAttribute('src');
  }
  function ended(s,message){
   if(current!==s||s.ended)return;
@@ -77,7 +81,8 @@
    theme:{background:'#13221d',foreground:'#e3eee7',cursor:'#a3e3b5',selectionBackground:'#385447'}});
   s.term=term;
   const fit=new win.FitAddon.FitAddon();
-  term.loadAddon(fit);term.open(win.document.getElementById('screen'));fit.fit();
+  term.loadAddon(fit);term.open(win.document.getElementById('screen'));
+  if(!panel.hidden)fit.fit();
   const result=await call(s,'open',{cols:term.cols,rows:term.rows});
   s.id=result.id;
   if(current!==s){release(s);return;}
@@ -91,31 +96,35 @@
    }
   });
   s.observer.observe(frame);
-  term.focus();await receive(s);
+  if(!panel.hidden)term.focus();
+  await receive(s);
  }
  function open(){
   if(!selected)return;
   if(!byId('browserPanel').hidden)window.closeSharedBrowser();
   if(!byId('filePanel').hidden)byId('toggleFiles').click();
-  close();
-  const s={chat:selected,id:'',pending:'',sending:false,seq:0};current=s;
   panel.hidden=false;byId('app').classList.add('terminalOpen');layout();
-  status.textContent='연결 중…';retry.hidden=true;interrupt.disabled=true;
   toggle.setAttribute('aria-expanded','true');toggle.title=toggle.ariaLabel='터미널 닫기';
+  if(current){
+   if(current.ended)retry.focus();else current.term?.focus();
+   return;
+  }
+  const s={chat:selected,id:'',pending:'',sending:false,seq:0};current=s;
+  status.textContent='연결 중…';retry.hidden=true;interrupt.disabled=true;
   frame.onload=()=>{
    if(current===s&&frame.contentWindow.location.pathname.endsWith('/terminal-frame.html'))
     connect(s).catch(error=>ended(s,error.message));
   };
   frame.src='terminal-frame.html';
  }
- window.closeSharedTerminal=close;
+ window.hideSharedTerminal=hide;
  window.terminalPanelSync=(role,chat)=>{
   const next=role==='web'?chat:'';
   if(next!==selected)close();
   selected=next;toggle.hidden=role!=='web';toggle.disabled=!next;
  };
  toggle.onclick=()=>{if(panel.hidden)open();else{close();toggle.focus();}};
- retry.onclick=open;
+ retry.onclick=()=>{close();open();};
  interrupt.onclick=()=>{if(current){input(current,'\x03');current.term?.focus();}};
  window.addEventListener('pagehide',close);
  narrow.addEventListener('change',layout);

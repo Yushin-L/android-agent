@@ -89,7 +89,7 @@ public final class AgentService extends Service implements AppServerConnection.L
     private final ConcurrentMap<String,String> fileStatus=new ConcurrentHashMap<>();
     public String fileStatus(String id){return fileStatus.getOrDefault(id, "");}
     public SessionController sessions;
-    public volatile String error="",loginUrl="",loginCode="",account="로그인 확인 중";
+    public volatile String error="",loginUrl="",account="로그인 확인 중";
     private volatile String loginId="";
     private volatile boolean destroyed,stopped;
     private volatile int generation;
@@ -251,17 +251,17 @@ public final class AgentService extends Service implements AppServerConnection.L
         JSONObject value=rpc().call("account/read",new JSONObject().put("refreshToken",false),15000).optJSONObject("account");
         account=value!=null&&"chatgpt".equals(value.optString("type"))?"ChatGPT 연결됨":"로그인이 필요합니다";changed();
     }
-    public void login(boolean device) throws Exception {
+    public void login() throws Exception {
         if(!loginId.isEmpty())rpc().call("account/login/cancel",new JSONObject().put("loginId",loginId),15000);
-        JSONObject value=rpc().call("account/login/start",new JSONObject().put("type",device?"chatgptDeviceCode":"chatgpt"),45000);
-        String candidate=value.getString(device?"verificationUrl":"authUrl");android.net.Uri uri=android.net.Uri.parse(candidate);
+        JSONObject value=rpc().call("account/login/start",new JSONObject().put("type","chatgpt"),45000);
+        String candidate=value.getString("authUrl");android.net.Uri uri=android.net.Uri.parse(candidate);
         if(!"https".equals(uri.getScheme())||!("auth.openai.com".equals(uri.getHost())||"chatgpt.com".equals(uri.getHost())))throw new IOException("INVALID_LOGIN_URL");
-        loginId=value.getString("loginId");loginUrl=candidate;loginCode=device?value.getString("userCode"):"";changed();
+        loginId=value.getString("loginId");loginUrl=candidate;changed();
     }
     public void logout() throws Exception {
         JSONArray all=store.list();
         for(int i=0;i<all.length();i++){JSONArray ids=all.getJSONObject(i).getJSONArray("sessions");for(int j=0;j<ids.length();j++)if(sessions.busy(ids.getJSONObject(j).getString("id")))throw new IOException("ACTIVE_TURNS");}
-        rpc().call("account/logout",new JSONObject(),15000);loginUrl="";loginCode="";loginId="";refreshAccount();
+        rpc().call("account/logout",new JSONObject(),15000);loginUrl="";loginId="";refreshAccount();
     }
     public JSONArray models() throws Exception {
         JSONArray result=new JSONArray();String cursor="";Set<String> seen=new HashSet<>();
@@ -414,7 +414,7 @@ public final class AgentService extends Service implements AppServerConnection.L
     @Override public void notification(String method,JSONObject params){
         try {
             if(method.equals("account/login/completed")){
-                if(loginId.equals(params.optString("loginId"))){loginUrl="";loginCode="";loginId="";
+                if(loginId.equals(params.optString("loginId"))){loginUrl="";loginId="";
                     if(params.optBoolean("success"))submit(this::refreshAccount,e->{if(e!=null)account="계정 확인 실패";});
                     else {account="로그인 실패 · 다시 시도해 주세요";changed();}}
             } else {
@@ -432,7 +432,7 @@ public final class AgentService extends Service implements AppServerConnection.L
                         }
                     }
                 }
-                }catch(Exception persistenceFailure){error="실행 상태 저장 실패 · Codex 기록을 확인해 주세요";}
+                }catch(Exception persistenceFailure){error="실행 상태 저장 실패 · FreeHand 기록을 확인해 주세요";}
                 sessions.notification(method,params);
                 if(method.equals("item/completed")&&params.optJSONObject("item")!=null&&params.getJSONObject("item").optString("type").equals("imageGeneration")){String thread=params.optString("threadId");submit(()->retainImages(thread),e->{});}
                 if(method.equals("turn/completed")){String thread=params.optString("threadId");for(Question q:questions.values())if(q.thread.equals(thread))q.answer.complete(q.approval?new JSONObject().put("decision","cancel"):new JSONObject().put("answers",new JSONObject()));}
@@ -481,7 +481,7 @@ public final class AgentService extends Service implements AppServerConnection.L
     @Override public void disconnected(){
         if(sessions!=null){for(String id:sessions.activeSessions()){uncertain(id);if(lifetime!=null)lifetime.notice(id,"연결이 끊겼습니다","대화를 열어 실행 결과를 확인하세요. 요청은 자동 재전송되지 않습니다");}sessions.disconnected();}
         for(Question q:questions.values())q.answer.completeExceptionally(new IOException("CONNECTION_CLOSED"));
-        loginUrl="";loginCode="";loginId="";changed();
+        loginUrl="";loginId="";changed();
     }
     @Override public void onDestroy(){closeRemote();if(sharedPhone!=null)sharedPhone.close();if(widgetUpdates!=null)widgetUpdates.close();if(floating!=null)floating.close();destroyed=true;if(androidEvents!=null)androidEvents.close();if(androidSdk!=null)androidSdk.close();listeners.clear();if(connection!=null)connection.close();worker.shutdownNow();if(lifetime!=null)lifetime.stop();if(remoteDiagnostics!=null)remoteDiagnostics.close();super.onDestroy();}
 }

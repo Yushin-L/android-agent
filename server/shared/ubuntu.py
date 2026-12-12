@@ -38,11 +38,9 @@ def input_items(history, prompt, shared_id=None):
 
 
 class Rpc:
-    def __init__(self, cwd, harness=None):
-        harness = harness or os.environ.get("ANDROID_AGENT_HARNESS", "freehand")
-        commands = {"freehand":[sys.executable, str(Path(__file__).with_name("freehand_host") / "host.py")],
-                    "codex":["codex","app-server"]}
-        self.process = subprocess.Popen(commands[harness],cwd=cwd,stdin=subprocess.PIPE,
+    def __init__(self, cwd):
+        command = [sys.executable, str(Path(__file__).with_name("freehand_host") / "host.py")]
+        self.process = subprocess.Popen(command,cwd=cwd,stdin=subprocess.PIPE,
                                         stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True)
         self.writer = threading.Lock()
         self.next_id = 0
@@ -136,7 +134,7 @@ def resolve_model(catalog,model,effort):
 
 
 def execute(db_path, root, turn, rpc_type=Rpc):
-    base={"harness":os.environ.get("ANDROID_AGENT_HARNESS","freehand"),"chat":turn["chat"],"id":turn["id"],"runner":str(uuid.uuid4())}
+    base={"harness":"freehand","chat":turn["chat"],"id":turn["id"],"runner":str(uuid.uuid4())}
     def action(name, **fields):
         with transaction(db_path) as db:
             return dispatch(db,"web",dict(base,action=name,**fields),True)
@@ -169,7 +167,7 @@ def execute(db_path, root, turn, rpc_type=Rpc):
         rpc.init()
         preference=claimed["modelSettings"]
         selection={}
-        if not compact and (preference is not None or base["harness"]=="freehand"):
+        if not compact:
             try:
                 catalog=model_catalog(rpc)
             except (EOFError,RuntimeError,KeyError,OSError,ValueError) as exc:
@@ -179,8 +177,7 @@ def execute(db_path, root, turn, rpc_type=Rpc):
         # The model can create the directory itself when it produces a deliverable.
         file_guide=" For edits to an existing shared file use its workspace-relative workingPath; .shared-inputs contains historical attachment copies. For new deliverables other than the workspace skill index and procedures, save files you generate with shell or scripts in "+destination+"/ inside the workspace so they appear in the conversation's file panel."
         params={"cwd":str(cwd),"sandbox":"workspace-write","approvalPolicy":"never","developerInstructions":GUIDE+file_guide}
-        if base["harness"]=="freehand":
-            params["freehandOutputDirectory"]=["shared-results",turn["id"]]
+        params["freehandOutputDirectory"]=["shared-results",turn["id"]]
         params["config"]={"mcp_servers.paired_phone":{
             "command":sys.executable,"args":[str(Path(__file__).with_name("phone_tool.py").resolve()),
                                              str(Path(db_path).resolve()),turn["id"],base["runner"]],
@@ -337,7 +334,7 @@ def recover_activity(db_path,root):
     for (space,session,harness),group in groupby(rows,lambda row:(row["space"],row["session"],row["harness"])):
         rpc=None
         try:
-            rpc=Rpc(Path(root)/space,harness)
+            rpc=Rpc(Path(root)/space)
             rpc.init()
             native=rpc.call("thread/read",{"threadId":session,"includeTurns":True})["thread"]["turns"]
             items={t["id"]:t["items"] for t in native}
@@ -354,7 +351,7 @@ def recover_activity(db_path,root):
 
 
 def reconcile(db_path, root):
-    # Read durable Codex evidence after a crash; never ask Codex to repeat the prompt.
+    # Recover recorded outcomes without resubmitting prompts.
     with transaction(db_path) as db:
         rows=list(db.execute("""SELECT t.*,b.session,c.space FROM turns t JOIN chats c ON c.id=t.chat
             LEFT JOIN bindings b ON b.chat=t.chat AND b.host=(CASE t.harness WHEN 'freehand' THEN t.host||'/freehand' ELSE t.host END) WHERE t.host='web'
@@ -366,7 +363,7 @@ def reconcile(db_path, root):
         try:
             native=t["native"]
             if t["session"]:
-                rpc=Rpc(Path(root)/t["space"],t["harness"])
+                rpc=Rpc(Path(root)/t["space"])
                 rpc.init()
                 recorded=rpc.call("thread/read",{"threadId":t["session"],"includeTurns":True})["thread"]["turns"]
                 def matches(row):

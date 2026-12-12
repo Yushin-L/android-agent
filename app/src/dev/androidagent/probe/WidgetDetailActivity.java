@@ -6,7 +6,7 @@ import android.os.*;
 import android.widget.*;
 import org.json.*;
 
-/** Resolve identifiers against the widget cache and Codex source; never accept source text in an Intent. */
+/** Resolve identifiers against the widget cache and FreeHand source; never accept source text in an Intent. */
 public final class WidgetDetailActivity extends Activity {
     private AgentService service;private boolean bound;private MarkdownView markdown;
     private final ServiceConnection binding=new ServiceConnection(){

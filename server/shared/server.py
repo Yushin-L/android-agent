@@ -215,6 +215,16 @@ class Handler(BaseHTTPRequestHandler):
                 require(origin==self.server.origin,"출처 확인 실패",403)
             action=data.get("action")
             cookie=None
+            if action in ("model_login", "model_login_status", "model_logout"):
+                with browser_access.read_access(self.server.db_path) as db:
+                    role,_,session=self.credentials(db)
+                    require(role=="web" and session and origin==self.server.origin,"웹 소유자 로그인 필요",403)
+                try:
+                    result=self.server.device_login.status(start=action=="model_login",logout=action=="model_logout")
+                except Exception as exc:
+                    raise Error(503,"계정 연결을 처리하지 못했습니다.") from exc
+                self.reply(200,json.dumps(result).encode())
+                return
             if action=="terminal":
                 with browser_access.read_access(self.server.db_path) as db:
                     role, _, session = self.credentials(db)
@@ -274,9 +284,6 @@ class Handler(BaseHTTPRequestHandler):
                     self.terminals.logout(digest(session))
                     response={}
                     cookie=session_cookie("",0)
-                elif action in ("model_login", "model_login_status"):
-                    require(role=="web","웹 연결 권한 필요",403)
-                    response=self.server.device_login.status(start=action=="model_login")
                 elif action in ("file_manifest","sync_mkdir","sync_remove","file_rename","file_move","file_info","folder_info","remove_folder"):
                     import file_sync
                     if action in ("folder_info","remove_folder"):

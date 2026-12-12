@@ -9,7 +9,7 @@ import java.security.KeyStore;
 import javax.crypto.KeyGenerator;
 import javax.crypto.SecretKey;
 
-/** Non-exportable Android Keystore key; ciphertext is outside Codex home and workspace exports. */
+/** Non-exportable Android Keystore key; ciphertext is outside FreeHand home and workspace exports. */
 public final class AndroidCredentials {
     private static final String ALIAS="android-agent.credentials.v1";
     public static CredentialVault open(Context context){

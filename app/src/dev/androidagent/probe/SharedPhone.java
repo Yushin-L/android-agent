@@ -357,7 +357,7 @@ final class SharedPhone {
                 JSONObject t=turns.getJSONObject(i);
                 try{handle(cfg,t);}catch(Exception ignored){/* Reconcile from the durable marker on the next poll. */}
             }
-        }catch(Exception ignored){/* No independent retry of a Codex invocation. */}
+        }catch(Exception ignored){/* No independent retry of a FreeHand invocation. */}
     }
     private void handle(JSONObject cfg,JSONObject t)throws Exception{
         String id=t.getString("id"),state=t.getString("state");

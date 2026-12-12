@@ -1,8 +1,8 @@
 # Android Agent
 
-Android 휴대폰을 에이전트의 실제 작업 환경으로 사용하는 개인용 앱이다. 이 M11 브랜치에서 웹 입력은 Ubuntu의 FreeHand가, 폰 입력은 Android 앱 내부의 FreeHand가 실행한다. 공유 대화와 작업 공간을 유지하며 모델 추론은 원격으로 수행한다. [M11 실험 및 검증 기록](https://github.com/Yushin-L/android-agent/milestone/12) · [런타임 구성과 테스트](server/shared/freehand_host/README.md)
+Android 휴대폰을 에이전트의 실제 작업 환경으로 사용하는 개인용 앱이다. [Codex 실행 파일을 제거한 M11 후보 #107](https://github.com/Yushin-L/android-agent/issues/107)에서 웹 입력은 Ubuntu의 FreeHand가, 폰 입력은 Android 앱 내부의 FreeHand가 실행한다. 공유 대화와 작업 공간을 유지하며 모델 추론은 원격으로 수행한다. [M11 실험 및 검증 기록](https://github.com/Yushin-L/android-agent/milestone/12) · [런타임 구성과 테스트](server/shared/freehand_host/README.md)
 
-현재 배포 버전은 **0.42.2 / versionCode 89**다. 같은 작업 공간의 대화를 독립적으로 실행하고 각각 중지할 수 있다. [0.42.2 배포 및 검증 #62](https://github.com/Yushin-L/android-agent/issues/62#issuecomment-7554726723).
+아래는 이전 버전의 배포 기록이다. **0.42.2 / versionCode 89**에서는 같은 작업 공간의 대화를 독립적으로 실행하고 각각 중지할 수 있다. [0.42.2 배포 및 검증 #62](https://github.com/Yushin-L/android-agent/issues/62#issuecomment-7554726723).
 
 0.41.3부터 응답 중 입력창에서 중지하거나 진행 중인 작업에 추가 메시지를 보낼 수 있다. 브라우저 탭과 공유 웹의 로고, Android 런처에 같은 제비 아이콘을 사용한다. 채팅의 실행 상태 표식이 최근 갱신 여부를 보여주고, 저장된 인증정보를 사용하는 API 호출은 작업 기록에 대상 서버·요청·응답 상태를 표시한다. [배포 및 검증 #78](https://github.com/Yushin-L/android-agent/issues/78). 이번 버전에서도 웹과 폰은 서버의 쓰레드 목록을 공유하고 입력한 기기에서 턴을 실행한다. Android 앱은 웹과 같은 작업 공간 목록·대화·파일·설정을 사용하고, 폰에서 보낸 요청은 폰의 Codex로 실행한다. [앱·웹 UI 통합 #95](https://github.com/Yushin-L/android-agent/issues/95). 각 쓰레드는 루트 `AGENTS.md`에 역할과 스킬 목록을 두고, 웹과 폰에서 같은 `skills/<이름>/SKILL.md`를 읽는다. 대화 화면에는 메시지와 요청에 첨부한 파일이 표시되고, 승인이 필요하면 현재 요청을 확인할 수 있다. [실행 기록과 웹 로그인 전환 #68](https://github.com/Yushin-L/android-agent/issues/68). [공유 대화 UI #67](https://github.com/Yushin-L/android-agent/issues/67) · [APK 다운로드](https://168.107.63.17/android-agent/) · [공유 대화 웹](https://168.107.63.17/shared/). [쓰레드 파일·미리보기 M8](https://github.com/Yushin-L/android-agent/milestone/9) · [공유 대화의 Android 앱 기능 M9](https://github.com/Yushin-L/android-agent/milestone/10).
 

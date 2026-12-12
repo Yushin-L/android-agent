@@ -5,7 +5,7 @@ import java.io.*;
 import java.nio.file.*;
 import java.nio.charset.StandardCharsets;
 
-/** Execution receipts only. Codex remains the transcript owner; nothing here is replayable. */
+/** Execution receipts only. FreeHand remains the transcript owner; nothing here is replayable. */
 public final class ExecutionJournal {
     private final Path path;
     private JSONObject records;

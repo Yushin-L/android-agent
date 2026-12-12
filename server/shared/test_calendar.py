@@ -1,6 +1,5 @@
 import concurrent.futures
 import json
-import os
 import subprocess
 import sys
 import time
@@ -280,8 +279,7 @@ class CalendarTest(unittest.TestCase):
             {"method":"item/completed","params":{"threadId":session,"turnId":native,
                "item":{"id":"reply","type":"agentMessage","text":"조회 결과를 확인했습니다."}}},
             {"method":"turn/completed","params":{"threadId":session,"turn":{"id":native,"status":"completed"}}}]
-        with patch.dict(os.environ,ANDROID_AGENT_HARNESS="freehand"):
-            execute(fx.db,fx.db.parent/"workspaces",rows[1],lambda _:rpc)
+        execute(fx.db,fx.db.parent/"workspaces",rows[1],lambda _:rpc)
         calls=rpc.call.call_args_list
         self.assertEqual([c.args[0] for c in calls],["model/list","thread/resume","turn/start"])
         self.assertEqual(calls[1].args[1]["threadId"],session)

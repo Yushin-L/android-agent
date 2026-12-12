@@ -6,7 +6,7 @@ import java.nio.file.*;
 import java.util.UUID;
 import org.json.*;
 
-/** Only workspace/session mappings and UI state. Transcript ownership stays with Codex. */
+/** Only workspace/session mappings and UI state. Transcript ownership stays with FreeHand. */
 public final class WorkspaceStore {
     private final Path file;
     private JSONObject data;
@@ -33,7 +33,7 @@ public final class WorkspaceStore {
             .put("createdAt", System.currentTimeMillis())));
         return id;
     }
-    /** Delete GUI metadata only; Codex owns and retains the underlying conversation history. */
+    /** Delete GUI metadata only; FreeHand owns and retains the underlying conversation history. */
     public synchronized void delete(String id) throws Exception {
         find(id);
         mutate(() -> {

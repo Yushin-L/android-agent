@@ -618,8 +618,19 @@ async function modelLogin(action){
  el('accountState').textContent=connected?'연결됨':result.state==='waiting'?'연결 중':'미연결';
  el('accountState').classList.toggle('connected',connected);
  el('startModelLogin').hidden=connected||result.state==='waiting';
- el('deviceLink').hidden=!result.code;
- el('modelState').textContent=result.code?'계정 로그인 화면에 코드 '+result.code+'를 입력하세요.':({idle:'에이전트에 사용할 계정을 연결하세요.',waiting:'인증 코드 발급 중…',connected:'이 계정으로 웹 대화의 요청을 실행합니다.',ended:'연결을 마치지 못했습니다. 다시 시도해 주세요.'})[result.state];
+ const link=el('deviceLink');
+ link.hidden=true;link.removeAttribute('href');
+ el('modelLogout').hidden=!connected&&result.state!=='waiting';
+ el('modelLogout').textContent=connected?'계정 연결 해제':'연결 취소';
+ el('modelState').textContent=({idle:'Ubuntu에서 사용할 ChatGPT 계정을 연결하세요.',connected:'이 계정으로 웹 대화의 요청을 실행합니다.',ended:'연결을 마치지 못했습니다. 다시 시도해 주세요.'})[result.state]||'연결 대기 중';
+ if(result.revoked===false)el('modelState').textContent='로그아웃했습니다. 원격 권한 취소는 ChatGPT 설정에서 확인하세요.';
+ if(result.state==='waiting'&&result.url){
+  const url=new URL(result.url);
+  if(url.origin!=='https://auth.openai.com')throw new Error('계정 연결 주소를 확인하세요.');
+  const port=new URL(url.searchParams.get('redirect_uri')).port;
+  el('modelState').textContent='원격 서버를 쓰면 이 컴퓨터의 127.0.0.1:'+port+'를 Ubuntu 실행 환경의 같은 포트로 전달한 뒤 승인하세요.';
+  link.href=url.href;link.hidden=false;
+ }
  if(result.state==='waiting')loginTimer=setTimeout(refreshAccount,2000);
 }
 function refreshAccount(){
@@ -627,7 +638,9 @@ function refreshAccount(){
   el('accountState').textContent='확인 실패';el('accountState').classList.remove('connected');el('modelState').textContent=error.message;
  });
 }
-on('startModelLogin','click',()=>modelLogin('model_login'));
+for(const [id,action] of [['startModelLogin','model_login'],['modelLogout','model_logout']]){
+ on(id,'click',()=>modelLogin(action).catch(error=>{el('modelState').textContent=error.message;}));
+}
 let pairTimer,pairRequest=0;
 function clearPair(){
  pairRequest++;clearInterval(pairTimer);
@@ -935,7 +948,7 @@ async function showDeviceInfo(){
  if(!phoneApp||!el('preferences').open||(!el('deviceAbout').open&&!el('deviceSettings').open))return;
  try{
   const device=await phoneSetting('device_info');
-  el('deviceVersion').textContent='Android Agent '+device.version+' · Android API '+device.sdk+' · Codex '+device.runtime;
+  el('deviceVersion').textContent='Android Agent '+device.version+' · Android API '+device.sdk+' · FreeHand '+device.runtime;
   el('deviceStatus').textContent=(device.running?'에이전트 실행 중':'에이전트 꺼짐')+' · 알림 '+(device.notifications?'허용':'꺼짐')+' · 배터리 '+(device.battery?'제한 없음':'최적화 중');
   el('deviceService').textContent=device.running?'에이전트 종료':'에이전트 시작';
  }catch(error){el('deviceVersion').textContent=el('deviceStatus').textContent=error.message;}

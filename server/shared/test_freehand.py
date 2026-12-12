@@ -1,10 +1,9 @@
-"""Exercise the actual FreeHand host against an offline Responses server and the installed platform broker."""
+"""Exercise the actual FreeHand host against an offline Responses server and the workspace sandbox."""
 
 import json
 import os
 import shlex
 import subprocess
-import shutil
 import tempfile
 import threading
 import unittest
@@ -113,13 +112,11 @@ class FreeHand(unittest.TestCase):
         self.addCleanup(self.server.shutdown)
         home = self.root / "account"
         home.mkdir()
-        (home / "config.toml").write_text(Path(__file__).with_name("permissions.toml").read_text())
         environment = patch.dict(
             os.environ,
             dict(
                 HOME=temp.name,
-                CODEX_HOME=str(home),
-                ANDROID_AGENT_HARNESS="freehand",
+                LEGACY_SESSION_HOME=str(home),
                 FREEHAND_HOME=str(self.root / "fh"),
                 SHARED_PERMISSION_PROFILE="shared",
                 FREEHAND_FIXTURE_BASE=f"http://127.0.0.1:{self.server.server_port}/v1",
@@ -149,8 +146,8 @@ class FreeHand(unittest.TestCase):
     def test_account_catalog_without_broker(self):
         self.server.models = [
             model("private", -1, visibility="hide"),
-            model("other", 3),
             model("new-release", 1, "low"),
+            model("other", 3),
         ]
         with patch.dict(os.environ, {"PATH": str(self.root / "no-programs")}):
             self.assertEqual([m["id"] for m in read_models()], ["new-release", "other"])
@@ -209,7 +206,6 @@ class FreeHand(unittest.TestCase):
         self.assertEqual(request["model"], "gpt-6.3-astra")
         self.assertEqual(request["reasoning"]["effort"], "high")
 
-    @unittest.skipUnless(shutil.which("codex"), "requires installed platform broker")
     def test_shell_uses_workspace_gh_config_across_chats(self):
         for space, marker in ((self.space, "first"), (self.space, "first"), (ident(), "other")):
             workspace = self.workspace.parent / space
@@ -228,7 +224,6 @@ class FreeHand(unittest.TestCase):
             self.assertEqual((workspace / "seen").read_text(), marker)
             (workspace / "seen").unlink()
 
-    @unittest.skipUnless(shutil.which("codex"), "requires installed platform broker")
     def test_shell_context_handoff_recovery_and_rollback(self):
         (self.workspace / "AGENTS.md").write_text("Style marker ELM459")
         r = self.turn(
@@ -261,9 +256,7 @@ class FreeHand(unittest.TestCase):
         inherited = self.call("claim", "phone", **phone)["history"]
         self.assertEqual(inherited[0]["prompt"], "original wording OAK17")
         self.call("bind", "phone", **phone, session=ident())
-        self.call(
-            "update", "phone", **phone, state="completed", native=ident(), answer="phone receipt FIR88"
-        )
+        self.call("update", "phone", **phone, state="completed", native=ident(), answer="phone receipt FIR88")
         self.turn("continue on web", "third reply")
         self.assertIn("phone receipt FIR88", str(requests[-1][2]["input"]))
         self.assertTrue(all(path == "/v1/responses" and auth is None for path, auth, _ in requests))
@@ -279,27 +272,45 @@ class FreeHand(unittest.TestCase):
         self.assertEqual(claim["session"], "")
         self.assertIn("third reply", [row["answer"] for row in claim["history"]])
 
-    @unittest.skipUnless(shutil.which("codex"), "requires installed platform broker")
-    def test_legacy_import_and_return_to_codex(self):
-        home = Path(os.environ["CODEX_HOME"])
-        with (home / "config.toml").open("a") as config:
-            config.write(
-                f'\n[model_providers.fixture]\nname="fixture"\nbase_url="{os.environ["FREEHAND_FIXTURE_BASE"]}"\n'
-                'wire_api="responses"\nrequires_openai_auth=false\nsupports_websockets=false\n'
-            )
-        config = home / "config.toml"
-        config.write_text('model_provider="fixture"\n' + config.read_text())
-        with patch.dict(os.environ, {"ANDROID_AGENT_HARNESS": "codex"}):
-            self.turn("baseline clay", "draft CLAY34")
+    def test_legacy_import_and_recovery(self):
+        sid, native, runner, tid = ident(), ident(), ident(), ident()
+        self.call("send", chat=self.chat, id=tid, prompt="baseline clay")
+        scope = dict(chat=self.chat, id=tid, runner=runner)
+        self.call("claim", **scope)
+        self.call("bind", **scope, session=sid)
+        self.call("update", **scope, state="running", native=native)
+        folder = Path(os.environ["LEGACY_SESSION_HOME"]) / "sessions/2026/12/01"
+        folder.mkdir(parents=True)
+        log = folder / ("rollout-2026-12-01-" + sid + ".jsonl")
+        records = [
+            ("session_meta", dict(id=sid, cwd=str(self.workspace))),
+            ("event_msg", dict(type="task_started", turn_id=native)),
+            (
+                "response_item",
+                dict(type="message", role="user", content=[dict(type="input_text", text="baseline clay")]),
+            ),
+            ("response_item", dict(type="function_call", name="bash", arguments="never replay this")),
+            (
+                "response_item",
+                dict(
+                    type="message", role="assistant", content=[dict(type="output_text", text="draft CLAY34")]
+                ),
+            ),
+            ("event_msg", dict(type="task_complete", turn_id=native)),
+        ]
+        log.write_text("".join(json.dumps(dict(type=k, payload=v)) + "\n" for k, v in records))
+        reconcile(self.db, self.workspace.parent)
+        self.assertEqual(self.server.requests, [])
+        self.assertEqual(self.call("read", chat=self.chat)["turns"][0]["answer"], "draft CLAY34")
         self.turn("continue the draft", "FreeHand revision WILLOW47")
         self.assertIn("draft CLAY34", str(self.server.requests[-1][2]["input"]))
-        with patch.dict(os.environ, {"ANDROID_AGENT_HARNESS": "codex"}):
-            self.turn("return to the original harness", "baseline reopened")
+        self.assertNotIn("never replay this", str(self.server.requests))
+        log.unlink()
+        self.turn("resume without legacy log", "done")
         self.assertIn("FreeHand revision WILLOW47", str(self.server.requests[-1][2]["input"]))
         with transaction(self.db) as db:
             bindings = db.execute("SELECT session FROM bindings WHERE chat=?", (self.chat,)).fetchall()
-        self.assertEqual(len(bindings), 2)
-        self.assertEqual(bindings[0][0], bindings[1][0])
+        self.assertEqual([b[0] for b in bindings], [sid, sid])
 
     def test_compact_preserves_original_and_guidance(self):
         original = "prior draft sentence " * 300

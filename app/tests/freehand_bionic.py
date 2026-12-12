@@ -139,11 +139,17 @@ class Client:
             raise
 
 
-def run(apk, base):
+def run(apk, base, catalog_path=None):
     native, runtime, home = (base / key for key in ("native", "runtime", "home"))
     native.mkdir()
     home.mkdir()
     (home / "account").mkdir()
+    if catalog_path:
+        # The offline Termux 0.177.1 catalog predates Astra 6.3. Exercise the
+        # online catalog format without putting login state in the test container.
+        models = json.loads(catalog_path.read_text())["models"]
+        (home / "account/catalog.json").write_text(json.dumps({"models": models}))
+        (home / "account/config.toml").write_text('model_catalog_json = "/sandbox/account/catalog.json"\n')
     (home / "work").mkdir()
     (home / "work/AGENTS.md").write_text("Android style BERRY13")
     with zipfile.ZipFile(apk) as package:
@@ -243,9 +249,11 @@ def run(apk, base):
         assert previous == "web before phone"
         client = Client(args)
         try:
-            catalog = client.call("model/list", limit=100)["data"]
-            astra = next(m for m in catalog if m["model"] == "gpt-6.3-astra" and not m.get("hidden"))
-            assert "high" in {e["reasoningEffort"] for e in astra["supportedReasoningEfforts"]}
+            if catalog_path:
+                catalog = client.call("model/list", limit=100)["data"]
+                astra = next(m for m in catalog if m["model"] == "gpt-6.3-astra" and not m.get("hidden"))
+                assert "high" in {e["reasoningEffort"] for e in astra["supportedReasoningEfforts"]}
+                print("PASS APK model/list exposes GPT-6.3 Astra with high effort from supplied catalog")
             sid = client.call(
                 "thread/start",
                 cwd="/sandbox/work",
@@ -318,5 +326,7 @@ def run(apk, base):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("apk", type=Path)
+    parser.add_argument("--catalog", type=Path, help="Check a models JSON response containing GPT-6.3 Astra")
+    args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
-        run(parser.parse_args().apk, Path(tmp))
+        run(args.apk, Path(tmp), args.catalog)

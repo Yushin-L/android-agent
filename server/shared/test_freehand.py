@@ -119,6 +119,15 @@ class FreeHand(unittest.TestCase):
         self.assertEqual(self.server.steps, [])
         return receipt
 
+    def test_astra_selection_on_resumed_chat(self):
+        self.turn("start chat", "ready")
+        with transaction(self.db) as db:
+            db.execute("INSERT INTO web_model_settings VALUES(?,?,?)", (self.space, "gpt-6.3-astra", "high"))
+        self.turn("use selected model", "done")
+        request = self.server.requests[-1][2]
+        self.assertEqual(request["model"], "gpt-6.3-astra")
+        self.assertEqual(request["reasoning"]["effort"], "high")
+
     def test_shell_uses_workspace_gh_config_across_chats(self):
         for space, marker in ((self.space, "first"), (self.space, "first"), (ident(), "other")):
             workspace = self.workspace.parent / space

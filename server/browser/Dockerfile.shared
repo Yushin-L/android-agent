@@ -1,5 +1,7 @@
-# M11 candidate. Build from the repository root and tag by Git commit.
+# Build from the repository root with --build-context runtime=<Codex 0.177.3 bin directory>.
 FROM android-agent/shared:0.42.2-conversations
+COPY --from=runtime /codex /codex-code-mode-host /codex-exec-server /usr/local/bin/
+RUN test "$(codex --version)" = "codex-cli 0.177.3"
 COPY server/shared/freehand_host /opt/shared/freehand_host
 COPY server/shared/ubuntu.py server/shared/store.py server/shared/library.py server/shared/server.py server/shared/browser_documents.py /opt/shared/
 COPY server/shared/web /opt/shared/web

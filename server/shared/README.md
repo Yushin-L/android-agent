@@ -25,7 +25,7 @@ python3 /home/opc/android-agent/server/shared/enable-github-login.py
 
 운영 주소는 https://168.107.63.17/shared/ 이다. k3s의 `android-agent-download/shared-codex` Deployment가 Ubuntu 컨테이너 한 개를 관리한다. Traefik은 Kubernetes Service를 거쳐 Pod의 HTTP 서버로 요청을 보낸다. 웹 턴을 접수하면 서버가 같은 컨테이너에서 `codex app-server`를 실행한다.
 
-이미지를 빌드할 때 BuildKit의 `runtime` 컨텍스트에는 같은 ARM64 Codex 배포본의 `bin/codex`와 `bin/codex-code-mode-host`를 파일 이름 그대로 넣는다. Code Mode는 이 보조 실행 파일에서 휴대폰 도구를 검색하고 호출한다.
+공유 서버 이미지와 `server/browser/Dockerfile.shared` 모두 BuildKit의 `--build-context runtime=<배포본의 bin 경로>`를 사용한다. [Codex 0.177.3 ARM64 패키지](https://github.com/openai/codex/releases/tag/rust-v0.177.3)의 `bin` 디렉터리에는 `codex`, `codex-code-mode-host`, `codex-exec-server`가 들어 있다. FreeHand는 이 버전의 `model/list`로 계정에서 선택할 수 있는 모델과 추론 강도를 조회한다.
 
 운영 노드에는 컨테이너 이미지, kubelet의 `profiles/anxious-runner-userns-v1.json` seccomp 프로필, UID/GID 987의 전용 상태 디렉터리가 필요하다. `/var/lib/android-agent-shared/{home,data}`에 SELinux `container_file_t:s0:c717,c963` 라벨을 적용한다. 단일 노드에 고정한 Deployment는 Pod 교체 후에도 같은 로그인·DB·작업 파일을 사용한다. 
 

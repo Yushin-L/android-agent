@@ -10,7 +10,7 @@ Linux ARM64와 Docker가 필요하다. 프로젝트 루트에서 실행한다.
 ```sh
 docker build -t android-agent-probe-builder:api35 app
 mkdir -p app/downloads
-curl -fL https://packages.termux.dev/apt/termux-main/pool/main/c/codex/codex_0.172.0_aarch64.deb -o app/downloads/codex_0.172.0_aarch64.deb
+curl -fL https://packages.termux.dev/apt/termux-main/pool/main/c/codex/codex_0.177.1_aarch64.deb -o app/downloads/codex_0.177.1_aarch64.deb
 curl -fL https://packages.termux.dev/apt/termux-main/pool/main/o/openssl/openssl_1:3.6.5_aarch64.deb -o app/downloads/openssl_1:3.6.5_aarch64.deb
 python3 app/prepare_android_payload.py
 python3 app/prepare_markdown.py

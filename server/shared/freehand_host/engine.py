@@ -14,6 +14,7 @@ from pathlib import Path
 from upstream.compaction import SummaryRequest
 from upstream.providers import Responses
 from upstream.agent import Agent, Cancelled, truncate_middle, write_json
+from catalog import API, PLAN, credentials
 from wire import Peer
 
 PROMPT = Path(__file__).with_name("upstream") / "prompt.md"
@@ -29,8 +30,6 @@ fh-context read returns your editable transcript.json. fh-context replace '<JSON
 the saved items of this session. Keep important user constraints. The host preserves its separate user-visible
 turn ledger. Ordinary shell commands operate in the workspace under the host's execution policy.
 """
-API = "https://api.openai.com/v1"
-PLAN = "https://chatgpt.com/backend-api/codex"
 
 
 def unique():
@@ -119,23 +118,10 @@ class HostAgent(Agent):
         return resumed
 
     def credentials(self, force_refresh=False):
-        if self.session.host.fixture:
-            return None, "none"
-        # The existing account UI and its broker own refresh. Only use the access credential for its
-        # matching official service. Never copy the account store, refresh token or key into the session.
-        self.session.host.utility.call("account/read", {"refreshToken": force_refresh})
-        file = Path(os.environ.get("CODEX_HOME", str(Path.home() / ".codex"))) / "auth.json"
-        account = json.loads(file.read_text())
+        token, kind, self.account_id = credentials(self.session.host, force_refresh)
         settings = (self._summary_request or self).cfg
-        if account.get("OPENAI_API_KEY"):
-            settings["api_base"] = API
-            return account["OPENAI_API_KEY"], "api_key"
-        token = (account.get("tokens") or {}).get("access_token")
-        if not token:
-            raise ValueError("Sign in on this host")
-        settings["api_base"] = PLAN
-        self.account_id = account["tokens"].get("account_id")
-        return token, "chatgpt"
+        settings["api_base"] = self.session.host.fixture or (API if kind == "api_key" else PLAN)
+        return token, kind
 
     def open_tools(self):
         for key, spec in self.session.options.get("config", {}).items():

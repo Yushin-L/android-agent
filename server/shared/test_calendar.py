@@ -1,5 +1,6 @@
 import concurrent.futures
 import json
+import os
 import subprocess
 import sys
 import time
@@ -272,14 +273,21 @@ class CalendarTest(unittest.TestCase):
         from ubuntu import execute
         native=str(uuid.uuid4())
         rpc=Mock()
-        rpc.call.side_effect=[{"thread":{"id":session}},{"turn":{"id":native}}]
+        default={"model":"fixture","isDefault":True,"defaultReasoningEffort":"low",
+                 "supportedReasoningEfforts":[{"reasoningEffort":"low"}]}
+        rpc.call.side_effect=[{"data":[default]},{"thread":{"id":session}},{"turn":{"id":native}}]
         rpc.events=[
             {"method":"item/completed","params":{"threadId":session,"turnId":native,
                "item":{"id":"reply","type":"agentMessage","text":"조회 결과를 확인했습니다."}}},
             {"method":"turn/completed","params":{"threadId":session,"turn":{"id":native,"status":"completed"}}}]
-        execute(fx.db,fx.db.parent/"workspaces",rows[1],lambda _:rpc)
-        self.assertEqual(rpc.call.call_args_list[0].args[0],"thread/resume")
-        self.assertIn(context,[p["text"] for p in rpc.call.call_args_list[1].args[1]["input"]])
+        with patch.dict(os.environ,ANDROID_AGENT_HARNESS="freehand"):
+            execute(fx.db,fx.db.parent/"workspaces",rows[1],lambda _:rpc)
+        calls=rpc.call.call_args_list
+        self.assertEqual([c.args[0] for c in calls],["model/list","thread/resume","turn/start"])
+        self.assertEqual(calls[1].args[1]["threadId"],session)
+        submitted=calls[2].args[1]
+        self.assertEqual((submitted["model"],submitted["effort"]),("fixture","low"))
+        self.assertIn(context,[p["text"] for p in submitted["input"]])
         with transaction(fx.db) as db:
             saved=db.execute("SELECT state,answer FROM turns WHERE id=?",(rows[1]["id"],)).fetchone()
             self.assertEqual(tuple(saved),("completed","조회 결과를 확인했습니다."))

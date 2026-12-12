@@ -10,6 +10,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import UUID
 
+import catalog
 from engine import (
     Cancelled,
     HOST_GUIDE,
@@ -84,8 +85,7 @@ class Conversation:
             model = agent.request.get("model") or self.options.get("model")
             effort = agent.request.get("effort")
             if not model:
-                catalog = self.host.utility.call("model/list", {"limit": 100})["data"]
-                default = next(m for m in catalog if m.get("isDefault"))
+                default = self.host.default_model()
                 model = default["model"]
                 effort = effort or default.get("defaultReasoningEffort")
             agent.cfg.update(
@@ -214,10 +214,51 @@ class Host:
         self.pending = {}
         self.requests_lock = threading.Lock()
         self.conversations = {}
-        self.utility = Peer(
-            [os.environ.get("ANDROID_AGENT_NATIVE_CODEX") or "codex", "app-server", *sys.argv[1:]],
-            lambda m: self.send(m) if m["method"].startswith("account/") else None,
-        )
+        self._utility = None
+        self._utility_lock = threading.Lock()
+        self._client = None
+        self._catalog_page = None
+
+    @property
+    def utility(self):
+        # Catalog reads, ordinary inference and FreeHand history can run without a child process.
+        with self._utility_lock:
+            if self._utility is None:
+                peer = Peer(
+                    [os.environ.get("ANDROID_AGENT_NATIVE_CODEX") or "codex", "app-server", *sys.argv[1:]],
+                    lambda m: self.send(m) if m["method"].startswith("account/") else None,
+                )
+                try:
+                    peer.call("initialize", self._client, timeout=10)
+                    peer.send({"method": "initialized"})
+                except Exception:
+                    peer.close()
+                    raise
+                self._utility = peer
+            return self._utility
+
+    def default_model(self):
+        # Background compaction must not disturb a picker that is paging through a snapshot.
+        rows = catalog.fetch(self)
+        if rows is None:
+            rows = self.utility.call("model/list", {"limit": 100})["data"]
+        return next(m for m in rows if m.get("isDefault") and not m.get("hidden"))
+
+    def models(self, params):
+        limit = max(1, min(100, int(params.get("limit", 100))))
+        cursor = params.get("cursor")
+        if cursor and self._catalog_page and self._catalog_page[0] == cursor:
+            rows = self._catalog_page[1]
+        else:
+            self._catalog_page = None
+            rows = catalog.fetch(self)
+            if rows is None:
+                return self.utility.call("model/list", params)
+            if cursor:
+                raise ValueError("Unknown catalog cursor")
+        cursor = unique() if len(rows) > limit else None
+        self._catalog_page = (cursor, rows[limit:]) if cursor else None
+        return {"data": rows[:limit], "nextCursor": cursor}
 
     def send(self, msg):
         with self.out:
@@ -333,18 +374,22 @@ class Host:
             result = {"turn": {"id": turn["id"], "status": "inProgress"}}
         elif method in ("turn/interrupt", "turn/steer"):
             result = self.session(p["threadId"]).control(method, p)
+        elif method == "initialize":
+            self._client = p
+            result = {"userAgent": "FreeHand/0.1.5"}
         elif method == "initialized":
-            self.utility.send(msg)
             return
+        elif method == "model/list":
+            result = self.models(p)
         elif method in (
-            "initialize",
-            "model/list",
             "command/exec",
             "account/read",
             "account/login/start",
             "account/login/cancel",
             "account/logout",
         ):
+            if method.startswith("account/"):
+                self._catalog_page = None
             result = self.utility.call(method, p)
         else:
             raise ValueError("Unsupported method")
@@ -378,7 +423,9 @@ class Host:
             for s in self.conversations.values():
                 if s.active:
                     s.active.cancel()
-            self.utility.close()
+            with self._utility_lock:
+                if self._utility:
+                    self._utility.close()
 
 
 if __name__ == "__main__":

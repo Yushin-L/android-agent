@@ -5,7 +5,7 @@
 
 ## 빌드
 
-Linux ARM64와 Docker가 필요하다. 프로젝트 루트에서 실행한다.
+Linux ARM64와 Docker가 필요하다. [FreeHand 런타임 빌드](../server/shared/freehand_host/README.md)에 명시된 Python과 NDK 파일을 `app/downloads/`에 준비한 뒤 프로젝트 루트에서 실행한다.
 
 ```sh
 docker build -t android-agent-probe-builder:api35 app
@@ -13,12 +13,13 @@ mkdir -p app/downloads
 curl -fL https://packages.termux.dev/apt/termux-main/pool/main/c/codex/codex_0.177.1_aarch64.deb -o app/downloads/codex_0.177.1_aarch64.deb
 curl -fL https://packages.termux.dev/apt/termux-main/pool/main/o/openssl/openssl_1:3.6.5_aarch64.deb -o app/downloads/openssl_1:3.6.5_aarch64.deb
 python3 app/prepare_android_payload.py
+python3 app/prepare_freehand.py
 python3 app/prepare_markdown.py
 python3 app/prepare_script.py
 docker run --rm --network none --user "$(id -u):$(id -g)" -v "$PWD/app:/work" android-agent-probe-builder:api35
 ```
 
-출력: `app/artifacts/android-agent-0.35.1-arm64.apk`. 빌드 과정에서 로컬 개발 서명키를 만든다.
+빌드 결과는 `app/artifacts/android-agent-m11-freehand-arm64.apk`다. 빌드 과정에서 로컬 개발 서명키를 만든다.
 Termux 패키지의 SHA-256을 검사한 뒤 APK에서 추출할 수 있게 helper와 OpenSSL 라이브러리 이름을 동일 길이로 교체한다.
 출처·원본/수정 SHA-256는 `assets/runtime-provenance.json`에 기록된다.
 Codex의 Apache-2.0 고지는 `assets/CODEX-LICENSE`, `CODEX-NOTICE`에 포함된다.
@@ -36,7 +37,7 @@ Codex의 Apache-2.0 고지는 `assets/CODEX-LICENSE`, `CODEX-NOTICE`에 포함�
 ## 서버 검증
 
 ```sh
-docker run --rm --network none --user "$(id -u):$(id -g)" -v "$PWD/app:/work" --entrypoint bash android-agent-probe-builder:api35 test-inside.sh
+docker run --rm --network none --user "$(id -u):$(id -g)" -v "$PWD/app:/work" -v "$PWD/server:/server:ro" -e SKILLS_SERVER_PATH=/server/skills/server.py --entrypoint bash android-agent-probe-builder:api35 test-inside.sh
 ```
 
 작업 공간 소유권·저장 실패 롤백, RPC 응답 분리, 세션별 스트리밍·중단·기록 조회를 검증한다. `RealSessionTest`는 `CODEX_CONTROL_BINARY`로 지정한 Linux 실행 파일이 있을 때만 실행한다. 별도 읽기 전용 볼륨으로 파일을 제공하고 `--network none`을 유지한다. 임시 CODEX_HOME을 사용하고 호스트 인증은 사용하지 않는다. Linux 결과는 Android 실행 증거가 아니다.
@@ -63,7 +64,7 @@ Pretendard 1.3.9 글꼴 원본과 SIL OFL은 assets에 포함된다. 폰트 출�
 
 Android 앱 UID의 접근 범위에서 실행한다. 참조 런타임의 플랫폼 sandbox 선택에는 Android용 별도 프로세스 격리가 없으므로 `workspace-write` 이름을 쓰레드 간 OS 보안 경계라고 설명하지 않는다. 다른 앱의 비공개 파일 접근 권한을 얻는 기능도 아니다.
 
-앱 서버 연결 시 `command/exec`로 임시 폴더에 생성→복사→이동→읽기를 수행하고 정리한다. 설정/진단의 `shellProbe=PASS_CREATE_COPY_MOVE`는 폰의 이 작은 점검이 통과했다는 의미이며 모든 셸 도구/샌드박스/백그라운드 동작 검증을 뜻하지 않는다. 실패 시 sandbox 정책을 풀어 재시도하지 않는다.
+연결 후 첫 대화 턴에서 `command/exec`로 임시 폴더에 생성→복사→이동→읽기를 수행하고 정리한다. 설정/진단의 `shellProbe=PASS_CREATE_COPY_MOVE`는 폰의 이 작은 점검이 통과했다는 의미이며 모든 셸 도구/샌드박스/백그라운드 동작 검증을 뜻하지 않는다. 실패 시 sandbox 정책을 풀어 재시도하지 않는다.
 
 `imageGeneration.savedPath`를 보존하고 생성 완료 시 해당 Codex 세션의 `CODEX_HOME/generated_images/<session>/`에서 쓰레드 폴더로 사본을 만든다. 원본을 보존하고 재개 시 같은 파일을 중복 생성하지 않는다. 경로 부재·실패·다른 세션 경로·심볼릭 링크·충돌은 오류로 표시한다. 명령 실행·파일 변경·생성 이미지 결과는 채팅에 표시되며 파일 메뉴와 연결된다. 이미 저장된 과거 생성 이미지도 대화 재개 시 경로가 유효하면 가져온다.
 

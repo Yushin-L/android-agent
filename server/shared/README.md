@@ -1,6 +1,6 @@
 # 웹·폰 공유 대화
 
-웹과 Android에서 같은 GUI 쓰레드와 대화를 연다. 웹 입력은 Ubuntu Codex가, 폰 입력은 Android Codex가 처리한다. 호스트별 Codex 세션은 각 기기에 있고, 쓰레드에 저장한 파일 버전은 서버가 보관한다. [M7](https://github.com/Yushin-L/android-agent/milestone/8)
+웹과 Android에서 같은 GUI 쓰레드와 대화를 연다. 웹 입력은 Ubuntu의 FreeHand가, 폰 입력은 Android 앱 내부의 FreeHand가 처리한다. 호스트별 세션은 각 기기에 있고, 쓰레드에 저장한 파일 버전은 서버가 보관한다. [M7](https://github.com/Yushin-L/android-agent/milestone/8)
 
 ## 웹 터미널과 작업공간 도구
 
@@ -25,7 +25,7 @@ python3 /home/opc/android-agent/server/shared/enable-github-login.py
 
 운영 주소는 https://168.107.63.17/shared/ 이다. k3s의 `android-agent-download/shared-codex` Deployment가 Ubuntu 컨테이너 한 개를 관리한다. Traefik은 Kubernetes Service를 거쳐 Pod의 HTTP 서버로 요청을 보낸다. 웹 턴을 접수하면 서버가 같은 컨테이너에서 `codex app-server`를 실행한다.
 
-공유 서버 이미지와 `server/browser/Dockerfile.shared` 모두 BuildKit의 `--build-context runtime=<배포본의 bin 경로>`를 사용한다. [Codex 0.177.3 ARM64 패키지](https://github.com/openai/codex/releases/tag/rust-v0.177.3)의 `bin` 디렉터리에는 `codex`, `codex-code-mode-host`, `codex-exec-server`가 들어 있다. FreeHand는 이 버전의 `model/list`로 계정에서 선택할 수 있는 모델과 추론 강도를 조회한다.
+공유 서버 이미지와 `server/browser/Dockerfile.shared` 모두 BuildKit의 `--build-context runtime=<배포본의 bin 경로>`를 사용한다. [Codex 0.177.3 ARM64 패키지](https://github.com/openai/codex/releases/tag/rust-v0.177.3)의 `bin` 디렉터리에는 `codex`, `codex-code-mode-host`, `codex-exec-server`가 들어 있다. FreeHand 호스트가 ChatGPT 계정별 모델과 추론 강도를 직접 조회한다. 로그인·갱신과 셸 등 남은 의존성은 [#107](https://github.com/Yushin-L/android-agent/issues/107)에서 관리한다.
 
 운영 노드에는 컨테이너 이미지, kubelet의 `profiles/anxious-runner-userns-v1.json` seccomp 프로필, UID/GID 987의 전용 상태 디렉터리가 필요하다. `/var/lib/android-agent-shared/{home,data}`에 SELinux `container_file_t:s0:c717,c963` 라벨을 적용한다. 단일 노드에 고정한 Deployment는 Pod 교체 후에도 같은 로그인·DB·작업 파일을 사용한다. 
 

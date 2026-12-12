@@ -14,16 +14,44 @@ from pathlib import Path
 from unittest.mock import patch
 
 from store import dispatch, initialize, transaction
-from ubuntu import Rpc, execute, reconcile
+from ubuntu import Rpc, execute, reconcile, read_models
 
 
 def ident():
     return str(uuid.uuid4())
 
 
+def model(slug, priority=0, default="medium", visibility="list"):
+    return dict(
+        slug=slug,
+        display_name=slug.upper(),
+        priority=priority,
+        visibility=visibility,
+        default_reasoning_level=default,
+        supported_reasoning_levels=[{"effort": level} for level in ("low", "medium", "high")],
+    )
+
+
 class Responses(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
+
+    def do_GET(self):
+        if (
+            self.path != "/v1/models"
+            or self.headers.get("Authorization")
+            or self.headers.get("ChatGPT-Account-Id")
+        ):
+            self.send_error(400)
+            return
+        models = getattr(self.server, "models", [model("gpt-6.2-sol"), model("gpt-6.3-astra", 1)])
+        if models is None:
+            self.send_error(503)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(json.dumps({"models": models}).encode())
 
     def do_POST(self):
         body = self.rfile.read(int(self.headers["Content-Length"]))
@@ -71,7 +99,6 @@ class Responses(BaseHTTPRequestHandler):
             pass
 
 
-@unittest.skipUnless(shutil.which("codex"), "requires installed platform broker")
 class FreeHand(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -119,6 +146,60 @@ class FreeHand(unittest.TestCase):
         self.assertEqual(self.server.steps, [])
         return receipt
 
+    def test_account_catalog_without_broker(self):
+        self.server.models = [
+            model("private", -1, visibility="hide"),
+            model("other", 3),
+            model("new-release", 1, "low"),
+        ]
+        with patch.dict(os.environ, {"PATH": str(self.root / "no-programs")}):
+            self.assertEqual([m["id"] for m in read_models()], ["new-release", "other"])
+            self.turn("new chat", "ready")
+            self.assertEqual(self.server.requests[-1][2]["model"], "new-release")
+            self.assertEqual(self.server.requests[-1][2]["reasoning"]["effort"], "low")
+            self.server.models = [model("next-release", 2, "high")]
+            self.turn("same chat", "resumed")
+            self.assertEqual(self.server.requests[-1][2]["model"], "next-release")
+            self.assertEqual(self.server.requests[-1][2]["reasoning"]["effort"], "high")
+
+    def test_paging_uses_one_snapshot_and_refreshes_on_next_list(self):
+        self.server.models = [model("one"), model("two"), model("three")]
+        rpc = Rpc(self.workspace)
+        self.addCleanup(rpc.close)
+        rpc.init()
+        page = rpc.call("model/list", {"limit": 1})
+        self.assertEqual([m["model"] for m in page["data"]], ["one"])
+        self.server.models = [model("replacement")]
+        page = rpc.call("model/list", {"limit": 2, "cursor": page["nextCursor"]})
+        self.assertEqual([m["model"] for m in page["data"]], ["two", "three"])
+        self.assertIsNone(page["nextCursor"])
+        self.assertEqual(rpc.call("model/list", {})["data"][0]["model"], "replacement")
+
+    def test_missing_selection_and_outage_do_not_submit_or_reset(self):
+        with transaction(self.db) as db:
+            db.execute("INSERT INTO web_model_settings VALUES(?,?,?)", (self.space, "saved", "high"))
+        self.server.models = [model("saved")]
+        self.turn("start with saved model", "ready")
+        self.assertEqual(self.server.requests[-1][2]["model"], "saved")
+        for models, message in (
+            (None, "모델 목록"),
+            ([], "모델 목록"),
+            ([model("other")], "모델을 다시"),
+            ([model("saved", visibility="hide"), model("other")], "모델을 다시"),
+            ([dict(model("saved"), supported_reasoning_levels=[{"effort": "medium"}])], "추론 강도를 다시"),
+        ):
+            self.server.models = models
+            turn = self.call("send", chat=self.chat, id=ident(), prompt="no silent switch")
+            execute(self.db, self.workspace.parent, turn)
+            receipt = self.call("read", chat=self.chat)["turns"][-1]
+            self.assertEqual(receipt["state"], "failed")
+            self.assertIn(message, receipt["answer"])
+            self.assertEqual(len(self.server.requests), 1)
+        self.server.models = [model("other"), model("saved", 1)]
+        self.turn("restored", "done")
+        self.assertEqual(self.server.requests[-1][2]["model"], "saved")
+        self.assertEqual(self.server.requests[-1][2]["reasoning"]["effort"], "high")
+
     def test_astra_selection_on_resumed_chat(self):
         self.turn("start chat", "ready")
         with transaction(self.db) as db:
@@ -128,6 +209,7 @@ class FreeHand(unittest.TestCase):
         self.assertEqual(request["model"], "gpt-6.3-astra")
         self.assertEqual(request["reasoning"]["effort"], "high")
 
+    @unittest.skipUnless(shutil.which("codex"), "requires installed platform broker")
     def test_shell_uses_workspace_gh_config_across_chats(self):
         for space, marker in ((self.space, "first"), (self.space, "first"), (ident(), "other")):
             workspace = self.workspace.parent / space
@@ -146,6 +228,7 @@ class FreeHand(unittest.TestCase):
             self.assertEqual((workspace / "seen").read_text(), marker)
             (workspace / "seen").unlink()
 
+    @unittest.skipUnless(shutil.which("codex"), "requires installed platform broker")
     def test_shell_context_handoff_recovery_and_rollback(self):
         (self.workspace / "AGENTS.md").write_text("Style marker ELM459")
         r = self.turn(
@@ -196,6 +279,7 @@ class FreeHand(unittest.TestCase):
         self.assertEqual(claim["session"], "")
         self.assertIn("third reply", [row["answer"] for row in claim["history"]])
 
+    @unittest.skipUnless(shutil.which("codex"), "requires installed platform broker")
     def test_legacy_import_and_return_to_codex(self):
         home = Path(os.environ["CODEX_HOME"])
         with (home / "config.toml").open("a") as config:

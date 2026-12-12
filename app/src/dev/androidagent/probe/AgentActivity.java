@@ -480,7 +480,7 @@ public class AgentActivity extends Activity {
         });
     }
     private String modelLabel(){
-        try{JSONObject w=service.store.get(workspace);String model=w.optString("model"),effort=w.optString("effort");return (model.isEmpty()?"Codex 기본 모델":model)+" · "+(effort.isEmpty()?"기본 강도":effort);}
+        try{JSONObject w=service.store.get(workspace);String model=w.optString("model"),effort=w.optString("effort");return (model.isEmpty()?"계정 기본 모델":model)+" · "+(effort.isEmpty()?"기본 강도":effort);}
         catch(Exception e){return "모델 설정";}
     }
     private void chooseModel(){
@@ -489,7 +489,7 @@ public class AgentActivity extends Activity {
             if(e!=null){toast("모델 목록을 불러오지 못했습니다. 연결을 확인해 주세요");return;}
             if(!owner.equals(workspace)||!screen.equals("chat")||isFinishing()||isDestroyed())return;
             try{
-                JSONArray list=catalog[0];String[] labels=new String[list.length()+1];labels[0]="Codex 기본 모델 · 기본 추론 강도";
+                JSONArray list=catalog[0];String[] labels=new String[list.length()+1];labels[0]="계정 기본 모델 · 기본 추론 강도";
                 String selected=service.store.get(owner).optString("model");int checked=selected.isEmpty()?0:-1;
                 for(int i=0;i<list.length();i++){JSONObject item=list.getJSONObject(i);String id=item.getString("model");labels[i+1]=item.optString("displayName",id)+(item.optBoolean("isDefault")?" · 기본":"");if(id.equals(selected))checked=i+1;}
                 new AlertDialog.Builder(this).setTitle("이 쓰레드의 모델").setSingleChoiceItems(labels,checked,(dialog,n)->{

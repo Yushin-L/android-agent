@@ -14,6 +14,7 @@ import zipfile
 SHARED = Path(__file__).resolve().parents[2] / "server/shared"
 PROVIDER = """
 from http.server import ThreadingHTTPServer
+import json
 import os
 import threading
 from pathlib import Path
@@ -26,6 +27,8 @@ Path("/tmp/account").mkdir(exist_ok=True)
 server = ThreadingHTTPServer(('127.0.0.1', 8893), Responses)
 server.steps = ['web before phone', ('printf no > denied.txt',), ('printf berry > berry.txt',), ('fh-call battery_status "{}"',), 'phone complete', 'resumed', 'web after phone']
 server.requests = []
+if Path("/fixture/catalog.json").is_file():
+    server.models = json.loads(Path("/fixture/catalog.json").read_text())["models"]
 threading.Thread(target=server.serve_forever, daemon=True).start()
 db_path = "/tmp/shared.sqlite"
 initialize(db_path)
@@ -48,7 +51,6 @@ Path("/tmp/handoff").write_text(claim["history"][0]["answer"])
 import time
 while not Path("/tmp/phone-result").exists():
     time.sleep(.1)
-import json
 receipt=json.loads(Path("/tmp/phone-result").read_text())
 assert all(body["model"] == "gpt-6.3-astra" and body["reasoning"]["effort"] == "high"
            for _, _, body in server.requests[1:])
@@ -144,12 +146,11 @@ def run(apk, base, catalog_path=None):
     native.mkdir()
     home.mkdir()
     (home / "account").mkdir()
+    fixture_dir = base / "fixture"
+    fixture_dir.mkdir()
     if catalog_path:
-        # The offline Termux 0.177.1 catalog predates Astra 6.3. Exercise the
-        # online catalog format without putting login state in the test container.
         models = json.loads(catalog_path.read_text())["models"]
-        (home / "account/catalog.json").write_text(json.dumps({"models": models}))
-        (home / "account/config.toml").write_text('model_catalog_json = "/sandbox/account/catalog.json"\n')
+        (fixture_dir / "catalog.json").write_text(json.dumps({"models": models}))
     (home / "work").mkdir()
     (home / "work/AGENTS.md").write_text("Android style BERRY13")
     with zipfile.ZipFile(apk) as package:
@@ -180,6 +181,8 @@ def run(apk, base, catalog_path=None):
                 fixture,
                 "-v",
                 f"{SHARED}:/suite:ro",
+                "-v",
+                f"{fixture_dir}:/fixture:ro",
                 "-w",
                 "/suite",
                 "--entrypoint",
@@ -247,13 +250,25 @@ def run(apk, base, catalog_path=None):
 
         previous = fixture_file("/tmp/handoff")
         assert previous == "web before phone"
+        # Fail immediately if model discovery tries to start the legacy process.
+        no_broker = [
+            (
+                "ANDROID_AGENT_NATIVE_CODEX=/missing/codex"
+                if arg.startswith("ANDROID_AGENT_NATIVE_CODEX=")
+                else arg
+            )
+            for arg in args
+        ]
+        client = Client(no_broker)
+        try:
+            catalog = client.call("model/list", limit=100)["data"]
+            astra = next(m for m in catalog if m["model"] == "gpt-6.3-astra" and not m.get("hidden"))
+            assert "high" in {e["reasoningEffort"] for e in astra["supportedReasoningEfforts"]}
+            print("PASS APK model/list exposes GPT-6.3 Astra with high effort without a Codex executable")
+        finally:
+            client.close()
         client = Client(args)
         try:
-            if catalog_path:
-                catalog = client.call("model/list", limit=100)["data"]
-                astra = next(m for m in catalog if m["model"] == "gpt-6.3-astra" and not m.get("hidden"))
-                assert "high" in {e["reasoningEffort"] for e in astra["supportedReasoningEfforts"]}
-                print("PASS APK model/list exposes GPT-6.3 Astra with high effort from supplied catalog")
             sid = client.call(
                 "thread/start",
                 cwd="/sandbox/work",

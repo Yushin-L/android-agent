@@ -168,7 +168,13 @@ def execute(db_path, root, turn, rpc_type=Rpc):
         rpc=rpc_type(cwd)
         rpc.init()
         preference=claimed["modelSettings"]
-        selection=resolve_model(model_catalog(rpc),**preference) if preference is not None and not compact else {}
+        selection={}
+        if not compact and (preference is not None or base["harness"]=="freehand"):
+            try:
+                catalog=model_catalog(rpc)
+            except (EOFError,RuntimeError,KeyError,OSError,ValueError) as exc:
+                raise Error(503,"Ubuntu 모델 목록을 읽을 수 없습니다. 연결 상태를 확인해 주세요.") from exc
+            selection=resolve_model(catalog,**(preference or {"model":"","effort":""}))
         destination="shared-results/"+turn["id"]
         # The model can create the directory itself when it produces a deliverable.
         file_guide=" For edits to an existing shared file use its workspace-relative workingPath; .shared-inputs contains historical attachment copies. For new deliverables other than the workspace skill index and procedures, save files you generate with shell or scripts in "+destination+"/ inside the workspace so they appear in the conversation's file panel."

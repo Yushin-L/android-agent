@@ -223,10 +223,12 @@ public final class AgentService extends Service implements AppServerConnection.L
         connection=new AppServerConnection(runtime.start(),this);
         try {connection.call("initialize",new JSONObject().put("clientInfo",new JSONObject().put("name","android_agent").put("version","0.17.1"))
             .put("capabilities",new JSONObject().put("experimentalApi",true)),20000);
-        connection.notify("initialized",new JSONObject());probeShell(connection);return connection;
+        connection.notify("initialized",new JSONObject());shellProbe="NOT_RUN";return connection;
         } catch(Exception e){connection.close();connection=null;throw e;}
     }
-    private void probeShell(AppServerConnection wire){
+    private synchronized void probeShellOnce() throws Exception {
+        AppServerConnection wire=rpc();
+        if(!shellProbe.equals("NOT_RUN"))return;
         java.nio.file.Path directory=null;
         try{
             directory=java.nio.file.Files.createTempDirectory(getFilesDir().toPath(),"shell-check-");
@@ -286,6 +288,7 @@ public final class AgentService extends Service implements AppServerConnection.L
         if(!owned)throw new IOException("SESSION_NOT_IN_WORKSPACE");
         JSONObject selection=text.trim().equals("/compact")?new JSONObject():ModelSelection.resolve(models(),w.optString("model"),w.optString("effort"));
         loadSession(session);
+        probeShellOnce();
         JSONArray payload=new JSONArray();
         for(int i=0;i<attachments.length();i++){JSONObject a=attachments.getJSONObject(i);java.nio.file.Path path=files.resolve(workspace,a.getString("path"));if(!java.nio.file.Files.isRegularFile(path))throw new IOException("ATTACHMENT_MISSING");payload.put(new JSONObject(a.toString()).put("absolutePath",imageInput(workspace,path,a.optString("mime"))));}
         if(journal==null)throw new IOException("EXECUTION_JOURNAL_UNAVAILABLE");

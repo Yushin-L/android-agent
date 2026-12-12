@@ -12,6 +12,7 @@ from store import initialize, rotate, transaction
 
 if __name__=="__main__":
     with tempfile.TemporaryDirectory() as folder:
+        os.environ["FREEHAND_HOME"]=str(Path(folder)/"freehand")
         credentials=os.environ.get("TEST_SHARED_CREDENTIALS")
         handler=Handler
         if credentials:

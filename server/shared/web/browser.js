@@ -275,7 +275,7 @@
  window.closeSharedBrowser=()=>close();
  function open(op='open',keepFiles=false){
   if(!selected)return;
-  window.closeSharedTerminal?.();
+  window.hideSharedTerminal?.();
   if(!keepFiles&&!$('filePanel').hidden)$('toggleFiles').click();
   session={chat:selected,connection:crypto.randomUUID(),queue:Promise.resolve(),revision:-1,after:-1,frameId:0};
   sessionStorage.setItem('shared.openBrowser',selected);

@@ -62,7 +62,7 @@
  function close(){
   reset();$('filePanel').hidden=true;controls();$('toggleFiles').focus();
  }
- function show(){window.closeSharedTerminal?.();$('filePanel').hidden=false;controls(); }
+ function show(){window.hideSharedTerminal?.();$('filePanel').hidden=false;controls(); }
  window.filePanelSync=(id,chatId)=>{
   $('toggleFiles').disabled=!id;
   $('attachFile').disabled=!chatId;

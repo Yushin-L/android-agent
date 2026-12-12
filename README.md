@@ -2,7 +2,7 @@
 
 Android 휴대폰을 에이전트의 실제 작업 환경으로 사용하는 개인용 앱이다. 폰 안에서 Codex App Server를 실행하고 모델 추론은 원격으로 수행한다.
 
-현재 배포: **0.11.1 / versionCode25** · [APK 다운로드](http://140.245.79.96/android-agent/).
+Android 앱 **0.41.0 / versionCode 84**는 공유 웹과 같은 작업 공간·대화·파일·설정 화면을 사용한다. 휴대폰에서 보낸 요청은 Android에서 실행한다. [APK 다운로드](https://168.107.63.17/android-agent/) · [공유 대화 웹](https://168.107.63.17/shared/) · [구현과 검증 #95](https://github.com/Yushin-L/android-agent/issues/95).
 2026-10-01 기준 현황과 다음 작업 순서는 [기준선 정리 #44](https://github.com/Yushin-L/android-agent/issues/44)에 기록했다.
 
 ## 현재 사용할 수 있는 기능
@@ -39,7 +39,7 @@ Samsung SM-S931N / Android 16에서 Codex 기동·ChatGPT 인증 재사용·모�
 
 ## 마일스톤과 다음 단계
 
-웹 대화에서 사용자와 Ubuntu Codex가 같은 Chromium 화면을 보는 기능을 개발 중이다. [웹 대화별 공유 브라우저 M10](https://github.com/Yushin-L/android-agent/milestone/11) · [ARM64 실행 환경과 검증 방법](server/browser/README.md).
+공유 웹의 파일 아이콘 옆 지구본에서 대화별 Chromium 탭을 열고 사용자와 Ubuntu Codex가 조작권을 주고받는다. [웹 대화별 공유 브라우저 M10](https://github.com/Yushin-L/android-agent/milestone/11) · [ARM64 실행 환경과 검증 방법](server/browser/README.md).
 
 | 마일스톤 | 0.11.1 기준 상태 |
 |---|---|

@@ -1,0 +1,132 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: shared-codex
+  namespace: android-agent-download
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: shared-codex}}
+  template:
+    metadata: {labels: {app: shared-codex}}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      nodeSelector: {kubernetes.io/hostname: anxious-lookout}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 987
+        runAsGroup: 987
+        seLinuxOptions: {level: "s0:c717,c963"}
+        seccompProfile:
+          type: Localhost
+          localhostProfile: profiles/anxious-runner-userns-v1.json
+      containers:
+        - name: ubuntu
+          image: docker.io/android-agent/shared:0.41.0-shared-phone-ui.2
+          imagePullPolicy: Never
+          args: [serve, --origin, "https://168.107.63.17", --listen, "0.0.0.0"]
+          env:
+            - {name: BROWSER_DOCUMENT_PORT, value: "8783"}
+            - {name: SHARED_PERMISSION_PROFILE, value: shared}
+          ports: [{containerPort: 8781}, {containerPort: 8783}]
+          readinessProbe:
+            exec: {command: [python3, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8781/shared/', timeout=2).close()"]}
+            periodSeconds: 5
+            timeoutSeconds: 3
+          resources:
+            requests: {memory: 128Mi, cpu: 50m}
+            limits: {memory: 2Gi, cpu: "2"}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          volumeMounts:
+            - {name: browser-control, mountPath: /run/browser-control, readOnly: true}
+            - {name: github-login, mountPath: /run/shared-github, readOnly: true}
+            - {name: home, mountPath: /state/home}
+            - {name: data, mountPath: /state/data}
+            - {name: tmp, mountPath: /tmp}
+        - name: credentials
+          image: docker.io/android-agent/credentials:0.35.0
+          imagePullPolicy: Never
+          ports: [{containerPort: 8782}]
+          readinessProbe:
+            exec: {command: [python3, -c, "import socket; socket.create_connection(('127.0.0.1',8782),2).close()"]}
+            periodSeconds: 5
+            timeoutSeconds: 3
+          resources:
+            requests: {memory: 24Mi, cpu: 10m}
+            limits: {memory: 128Mi, cpu: "1"}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          volumeMounts:
+            - {name: credential-key, mountPath: /run/shared-credential-key, readOnly: true}
+            - {name: credential-data, mountPath: /vault}
+      volumes:
+        - name: credential-key
+          secret: {secretName: shared-credential-key}
+        - name: credential-data
+          hostPath: {path: /var/lib/android-agent-shared/credentials, type: Directory}
+        - name: browser-control
+          secret: {secretName: browser-control}
+        - name: github-login
+          secret: {secretName: shared-github-login}
+        - name: home
+          hostPath: {path: /var/lib/android-agent-shared/home, type: Directory}
+        - name: data
+          hostPath: {path: /var/lib/android-agent-shared/data, type: Directory}
+        - name: tmp
+          emptyDir: {sizeLimit: 512Mi}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: shared-codex, namespace: android-agent-download}
+spec:
+  podSelector: {matchLabels: {app: shared-codex}}
+  policyTypes: [Ingress,Egress]
+  ingress:
+    - from:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}
+          podSelector: {matchLabels: {app.kubernetes.io/name: traefik}}
+      ports: [{port: 8781, protocol: TCP}, {port: 8782, protocol: TCP}]
+  egress:
+    - to:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}
+          podSelector: {matchLabels: {k8s-app: kube-dns}}
+      ports: [{port: 53, protocol: UDP}, {port: 53, protocol: TCP}]
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/4]
+      ports: [{port: 443, protocol: TCP}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: shared-codex, namespace: android-agent-download}
+spec:
+  selector: {app: shared-codex}
+  ports: [{name: shared, port: 8781, targetPort: 8781}, {name: credentials, port: 8782, targetPort: 8782}, {name: documents, port: 8783, targetPort: 8783}]
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: shared-codex
+  namespace: android-agent-download
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+    traefik.ingress.kubernetes.io/router.tls: "true"
+spec:
+  ingressClassName: traefik
+  tls: [{secretName: connection-ip-tls}]
+  rules:
+    - http:
+        paths:
+          - path: /shared/credentials
+            pathType: Exact
+            backend: {service: {name: shared-codex, port: {number: 8782}}}
+          - path: /shared
+            pathType: Prefix
+            backend: {service: {name: shared-codex, port: {number: 8781}}}

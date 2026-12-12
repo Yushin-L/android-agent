@@ -1,0 +1,164 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: manual-chrome, namespace: android-agent-browser}
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: {requests: {storage: 1Gi}}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: web-profile, namespace: android-agent-browser}
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: {requests: {storage: 2Gi}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: web-browser, namespace: android-agent-browser}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: web-browser}}
+  template:
+    metadata: {labels: {app: web-browser}}
+    spec:
+      hostname: manual-chrome
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      nodeSelector: {kubernetes.io/hostname: anxious-lookout}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile: {type: Localhost, localhostProfile: profiles/anxious-runner-userns-v1.json}
+      containers:
+        - name: chromium
+          image: docker.io/android-agent/browser:m10.13.4-middle-input
+          imagePullPolicy: Never
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          startupProbe:
+            exec: {command: [curl, -fsS, --max-time, "2", "http://127.0.0.1:8791/health"]}
+            periodSeconds: 3
+            failureThreshold: 30
+          readinessProbe: {exec: {command: [curl, -fsS, --max-time, "2", "http://127.0.0.1:8791/health"]}}
+          resources:
+            requests: {cpu: 250m, memory: 768Mi}
+            limits: {cpu: "2", memory: 3Gi}
+          volumeMounts:
+            - {name: profile, mountPath: /profile}
+            - {name: mapping, mountPath: /room-state}
+            - {name: home, mountPath: /home/neko}
+            - {name: auth, mountPath: /run/browser-auth, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+            - {name: shm, mountPath: /dev/shm}
+      volumes:
+        - {name: profile, persistentVolumeClaim: {claimName: manual-chrome}}
+        - {name: mapping, persistentVolumeClaim: {claimName: web-profile}}
+        - {name: home, emptyDir: {sizeLimit: 100Mi}}
+        - {name: auth, secret: {secretName: browser-control}}
+        - {name: tmp, emptyDir: {sizeLimit: 256Mi}}
+        - {name: shm, emptyDir: {medium: Memory, sizeLimit: 256Mi}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: browser-egress, namespace: android-agent-browser}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: browser-egress}}
+  template:
+    metadata: {labels: {app: browser-egress}}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      nodeSelector: {kubernetes.io/hostname: anxious-lookout}
+      securityContext: {runAsNonRoot: true, runAsUser: 1000, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: proxy
+          image: docker.io/android-agent/browser:m10.11-site-egress
+          imagePullPolicy: Never
+          command: [python3, /opt/room/egress.py]
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          resources: {requests: {memory: 24Mi, cpu: 10m}, limits: {memory: 128Mi, cpu: 500m}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: web-browser, namespace: android-agent-browser}
+spec: {selector: {app: web-browser}, ports: [{port: 8791}]}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: browser-egress, namespace: android-agent-browser}
+spec: {selector: {app: browser-egress}, ports: [{port: 8792}]}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: browser-gateway, namespace: android-agent-download}
+spec:
+  podSelector: {matchLabels: {app: shared-codex}}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: android-agent-browser}}
+          podSelector: {matchLabels: {app: web-browser}}
+      ports: [{port: 8783, protocol: TCP}]
+  egress:
+    - to:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: android-agent-browser}}
+          podSelector: {matchLabels: {app: web-browser}}
+      ports: [{port: 8791, protocol: TCP}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: web-browser, namespace: android-agent-browser}
+spec:
+  podSelector: {matchLabels: {app: web-browser}}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: android-agent-download}}
+          podSelector: {matchLabels: {app: shared-codex}}
+      ports: [{port: 8791, protocol: TCP}]
+  egress:
+    - to:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: android-agent-download}}
+          podSelector: {matchLabels: {app: shared-codex}}
+      ports: [{port: 8783, protocol: TCP}]
+    - to: [{podSelector: {matchLabels: {app: browser-egress}}}]
+      ports: [{port: 8792, protocol: TCP}]
+    - to:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}
+          podSelector: {matchLabels: {k8s-app: kube-dns}}
+      ports: [{port: 53, protocol: UDP}, {port: 53, protocol: TCP}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: browser-egress, namespace: android-agent-browser}
+spec:
+  podSelector: {matchLabels: {app: browser-egress}}
+  policyTypes: [Ingress,Egress]
+  ingress:
+    - from: [{podSelector: {matchLabels: {app: web-browser}}}]
+      ports: [{port: 8792, protocol: TCP}]
+  egress:
+    - to:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}
+          podSelector: {matchLabels: {k8s-app: kube-dns}}
+      ports: [{port: 53, protocol: UDP}, {port: 53, protocol: TCP}]
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [0.0.0.0/8,10.0.0.0/8,100.64.0.0/10,127.0.0.0/8,169.254.0.0/16,172.16.0.0/12,192.168.0.0/16,224.0.0.0/4,240.0.0.0/4,168.107.63.17/32,140.245.79.96/32]
+      ports: [{port: 443, protocol: TCP}]
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata: {name: browser-egress-anxious-site, namespace: android-agent-browser}
+spec:
+  endpointSelector:
+    matchLabels: {app: browser-egress}
+  egress:
+    - toCIDR: [168.107.63.17/32]
+      toPorts:
+        - ports: [{port: "443", protocol: TCP}]
+          serverNames: [anxious.pseudo-lab.com]

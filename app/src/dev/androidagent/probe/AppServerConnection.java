@@ -20,17 +20,17 @@ public final class AppServerConnection implements AutoCloseable {
     private final ConcurrentMap<Long,CompletableFuture<JSONObject>> pending=new ConcurrentHashMap<>();
     private final AtomicBoolean closed=new AtomicBoolean();
     private final ExecutorService requests=new ThreadPoolExecutor(4,4,30,TimeUnit.SECONDS,
-        new ArrayBlockingQueue<Runnable>(64), runnable -> {Thread t=new Thread(runnable,"codex-request");t.setDaemon(true);return t;},
+        new ArrayBlockingQueue<Runnable>(64), runnable -> {Thread t=new Thread(runnable,"freehand-request");t.setDaemon(true);return t;},
         new ThreadPoolExecutor.AbortPolicy());
     public AppServerConnection(Process process,Listener listener) {
         this.process=process;this.listener=listener;
         writer=new OutputStreamWriter(process.getOutputStream(),StandardCharsets.UTF_8);
-        Thread stdout=new Thread(this::read,"codex-jsonl");stdout.setDaemon(true);stdout.start();
+        Thread stdout=new Thread(this::read,"freehand-jsonl");stdout.setDaemon(true);stdout.start();
         Thread stderr=new Thread(() -> {
             // Drain without retaining potentially sensitive OAuth URLs or user text.
             try(InputStream in=process.getErrorStream()) {byte[] bytes=new byte[4096];while(in.read(bytes)!=-1) {}}
             catch(IOException ignored) {}
-        },"codex-stderr");stderr.setDaemon(true);stderr.start();
+        },"freehand-stderr");stderr.setDaemon(true);stderr.start();
     }
     public JSONObject call(String method,JSONObject params,long timeoutMs) throws Exception {
         long id=sequence.incrementAndGet();CompletableFuture<JSONObject> response=new CompletableFuture<>();

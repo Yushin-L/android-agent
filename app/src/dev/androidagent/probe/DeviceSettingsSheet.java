@@ -42,8 +42,7 @@ final class DeviceSettingsSheet {
                                 busy=false;if(port!=p||!dialog.isShowing())return;
                                 try{
                                     if(error!=null){state.put("error","요청을 처리하지 못했습니다. 연결 상태와 입력값을 확인하세요.");}
-                                    if(error==null&&page.equals("account")&&(action.equals("login")||action.equals("deviceLogin"))){
-                                        if(!service.loginCode.isEmpty())state.put("message","로그인 코드 · "+service.loginCode);
+                                    if(error==null&&page.equals("account")&&action.equals("login")){
                                         host.startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(service.loginUrl)));
                                     }
                                     p.postMessage(new WebMessage(state.toString()));
@@ -83,7 +82,7 @@ final class DeviceSettingsSheet {
                     state.put("rows",vault.list()).put("message","이 휴대폰에만 저장됩니다.");
                 }break;
             case "account":
-                if(action.equals("login")||action.equals("deviceLogin"))service.login(action.equals("deviceLogin"));
+                if(action.equals("login"))service.login();
                 else if(action.equals("logout"))service.logout();
                 else if(action.equals("read"))service.refreshAccount();else throw new IOException();
                 state.put("message",service.account).put("connected","ChatGPT 연결됨".equals(service.account));break;

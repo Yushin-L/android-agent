@@ -1,4 +1,4 @@
-"""App-facing JSONL adapter. Only FreeHand submits model turns; the utility process handles platform services."""
+"""App-facing JSONL adapter. FreeHand owns all turns and local platform services."""
 
 import json
 import os
@@ -10,6 +10,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import UUID
 
+import catalog
 from engine import (
     Cancelled,
     HOST_GUIDE,
@@ -20,7 +21,9 @@ from engine import (
     unique,
     write_json,
 )
-from wire import Peer
+from accounts import Accounts
+from commands import run_command
+import legacy
 
 
 class Conversation:
@@ -84,8 +87,7 @@ class Conversation:
             model = agent.request.get("model") or self.options.get("model")
             effort = agent.request.get("effort")
             if not model:
-                catalog = self.host.utility.call("model/list", {"limit": 100})["data"]
-                default = next(m for m in catalog if m.get("isDefault"))
+                default = self.host.default_model()
                 model = default["model"]
                 effort = effort or default.get("defaultReasoningEffort")
             agent.cfg.update(
@@ -97,6 +99,10 @@ class Conversation:
                 str(agent.h / "transcript.json"), "the session transcript accessed using fh-context"
             )
             agent.prompt += "\n" + HOST_GUIDE + "\n" + self.options.get("developerInstructions", "")
+            if self.host.android:
+                from phone_shell import GUIDE
+
+                agent.prompt += "\n" + GUIDE
             agent.open_tools()
             if agent.specs:
                 agent.prompt += (
@@ -204,7 +210,7 @@ class Host:
     def __init__(self):
         self.root = Path(os.environ.get("FREEHAND_HOME") or Path.home() / ".freehand") / "sessions"
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
-        self.android = bool(os.environ.get("ANDROID_AGENT_NATIVE_CODEX"))
+        self.android = os.environ.get("FREEHAND_PLATFORM") == "android"
         self.fixture = os.environ.get("FREEHAND_FIXTURE_BASE", "")
         if self.fixture:
             url = urlsplit(self.fixture)
@@ -214,10 +220,27 @@ class Host:
         self.pending = {}
         self.requests_lock = threading.Lock()
         self.conversations = {}
-        self.utility = Peer(
-            [os.environ.get("ANDROID_AGENT_NATIVE_CODEX") or "codex", "app-server", *sys.argv[1:]],
-            lambda m: self.send(m) if m["method"].startswith("account/") else None,
-        )
+        self.accounts = Accounts(self.notify)
+        self._catalog_page = None
+
+    def default_model(self):
+        # Background compaction must not disturb a picker that is paging through a snapshot.
+        rows = catalog.fetch(self)
+        return next(m for m in rows if m.get("isDefault") and not m.get("hidden"))
+
+    def models(self, params):
+        limit = max(1, min(100, int(params.get("limit", 100))))
+        cursor = params.get("cursor")
+        if cursor and self._catalog_page and self._catalog_page[0] == cursor:
+            rows = self._catalog_page[1]
+        else:
+            self._catalog_page = None
+            rows = catalog.fetch(self)
+            if cursor:
+                raise ValueError("Unknown catalog cursor")
+        cursor = unique() if len(rows) > limit else None
+        self._catalog_page = (cursor, rows[limit:]) if cursor else None
+        return {"data": rows[:limit], "nextCursor": cursor}
 
     def send(self, msg):
         with self.out:
@@ -264,11 +287,7 @@ class Host:
                 raise ValueError("Workspace mismatch")
             cwd = recorded
         else:
-            result = self.utility.call("thread/read", {"threadId": sid, "includeTurns": True})["thread"]
-            recorded = Path(result["cwd"]).resolve()
-            if cwd and recorded != cwd:
-                raise ValueError("Workspace mismatch")
-            cwd, saved = recorded, result.get("turns", [])
+            cwd, saved = legacy.read(sid, cwd)
         live = self.conversations[sid] = Conversation(self, sid, cwd, options or {}, saved)
         return live
 
@@ -277,48 +296,7 @@ class Host:
         p = msg.get("params", {})
         after = None
         if method == "thread/start":
-            if self.android:
-                # A durable empty baseline thread lets the previous APK reopen newly created GUI sessions.
-                # Only the FreeHand loop runs turns. Shared history is handed off by the existing server.
-                anchor = self.utility.call(
-                    "thread/start",
-                    {
-                        k: v
-                        for k, v in p.items()
-                        if k
-                        in (
-                            "cwd",
-                            "ephemeral",
-                            "approvalPolicy",
-                            "sandbox",
-                            "dynamicTools",
-                            "developerInstructions",
-                            "config",
-                            "environments",
-                        )
-                    },
-                )
-                sid = anchor["thread"]["id"]
-                self.utility.call(
-                    "thread/inject_items",
-                    {
-                        "threadId": sid,
-                        "items": [
-                            {
-                                "type": "message",
-                                "role": "developer",
-                                "content": [
-                                    {
-                                        "type": "input_text",
-                                        "text": "This workspace uses shared conversation records when resuming across harnesses.",
-                                    }
-                                ],
-                            }
-                        ],
-                    },
-                )
-            else:
-                sid = unique()
+            sid = unique()
             s = self.conversations[sid] = Conversation(self, sid, Path(p["cwd"]).resolve(), p, [])
             result = {"thread": s.snapshot()}
         elif method in ("thread/resume", "thread/read"):
@@ -333,19 +311,28 @@ class Host:
             result = {"turn": {"id": turn["id"], "status": "inProgress"}}
         elif method in ("turn/interrupt", "turn/steer"):
             result = self.session(p["threadId"]).control(method, p)
+        elif method == "initialize":
+            result = {"userAgent": "FreeHand/0.1.5"}
         elif method == "initialized":
-            self.utility.send(msg)
             return
+        elif method == "model/list":
+            result = self.models(p)
+        elif method == "command/exec" and self.android:
+            # The app's private, fixed shell self-test has no model-controlled arguments.
+            if p["command"][:2] != ["/system/bin/sh", "-c"] or p["sandboxPolicy"]["writableRoots"] != [
+                p["cwd"]
+            ]:
+                raise ValueError("Invalid probe")
+            code, output = run_command(p["cwd"], p["command"][2], 5, android=True)
+            result = {"exitCode": code, "stdout": output, "stderr": ""}
         elif method in (
-            "initialize",
-            "model/list",
-            "command/exec",
             "account/read",
             "account/login/start",
             "account/login/cancel",
             "account/logout",
         ):
-            result = self.utility.call(method, p)
+            self._catalog_page = None
+            result = self.accounts.call(method, p)
         else:
             raise ValueError("Unsupported method")
         self.send({"id": msg["id"], "result": result})
@@ -378,7 +365,7 @@ class Host:
             for s in self.conversations.values():
                 if s.active:
                     s.active.cancel()
-            self.utility.close()
+            self.accounts.cancel()
 
 
 if __name__ == "__main__":

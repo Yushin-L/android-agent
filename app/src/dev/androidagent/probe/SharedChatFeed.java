@@ -5,7 +5,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import org.json.*;
 
-/** Read only the foreground conversation; network waits never occupy the Codex worker. */
+/** Read only the foreground conversation; network waits never occupy the FreeHand worker. */
 final class SharedChatFeed {
     private final Handler ui;
     private final Runnable changed,missing;

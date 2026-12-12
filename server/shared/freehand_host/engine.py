@@ -5,7 +5,6 @@ import json
 import mimetypes
 import os
 import shlex
-import threading
 import stat
 from contextlib import ExitStack
 import uuid
@@ -14,13 +13,15 @@ from pathlib import Path
 from upstream.compaction import SummaryRequest
 from upstream.providers import Responses
 from upstream.agent import Agent, Cancelled, truncate_middle, write_json
+from catalog import API, credentials
+from commands import run_command
 from wire import Peer
 
 PROMPT = Path(__file__).with_name("upstream") / "prompt.md"
 HOST_GUIDE = """
 Use the bash tool with these host commands as standalone calls:
 fh-tools lists registered host tools and their schemas.
-fh-enable web_search or fh-enable image_generation makes the corresponding Responses tool available on your next call.
+fh-enable web_search makes the hosted search tool available on your next call.
 Use hosted tools only when the user's task calls for them. For a generated image, report the saved workspace path.
 If the user requests delegation, fh-delegate 'TASK AND MATERIAL' asks a separate model call for an independent
 read-only analysis. Supply the relevant material and summarize the result in the main conversation.
@@ -29,8 +30,6 @@ fh-context read returns your editable transcript.json. fh-context replace '<JSON
 the saved items of this session. Keep important user constraints. The host preserves its separate user-visible
 turn ledger. Ordinary shell commands operate in the workspace under the host's execution policy.
 """
-API = "https://api.openai.com/v1"
-PLAN = "https://chatgpt.com/backend-api/codex"
 
 
 def unique():
@@ -60,6 +59,28 @@ def workspace_file(cwd, relative, limit):
 
 
 class HostResponses(Responses):
+    def body(self, agent, plan):
+        body = super().body(agent, plan)
+        if plan:
+            functions = [tool for tool in body["tools"] if tool["type"] == "function"]
+            body["tools"] = [
+                tool for tool in body["tools"] if tool["type"] not in ("function", "image_generation")
+            ]
+            if functions:
+                body["tools"].append(
+                    {
+                        "type": "namespace",
+                        "name": "freehand",
+                        "description": "Local workspace tools",
+                        "tools": functions,
+                    }
+                )
+            body["input"] = [
+                dict(item, namespace="freehand") if item.get("type") == "function_call" else item
+                for item in body["input"]
+            ]
+        return body
+
     def digest(self, response, keep_reasoning=True):
         # Hosted image output can be several MiB and is already saved by the event handler.
         # The model receives the local path instead of replaying the base64 result.
@@ -98,11 +119,9 @@ class HostAgent(Agent):
     def __init__(self, session, turn, request):
         super().__init__(session.directory)
         self.session, self.turn, self.request = session, turn, request
-        self.command_id = None
         self.servers = {}
         self.specs = {s["name"]: s for s in session.options.get("dynamicTools", [])}
         self.routes = {}
-        self.process_lock = threading.Lock()
         self.stream_listener = self.stream_event
         self.parts = {}
         self.output_items = set()
@@ -119,23 +138,11 @@ class HostAgent(Agent):
         return resumed
 
     def credentials(self, force_refresh=False):
-        if self.session.host.fixture:
-            return None, "none"
-        # The existing account UI and its broker own refresh. Only use the access credential for its
-        # matching official service. Never copy the account store, refresh token or key into the session.
-        self.session.host.utility.call("account/read", {"refreshToken": force_refresh})
-        file = Path(os.environ.get("CODEX_HOME", str(Path.home() / ".codex"))) / "auth.json"
-        account = json.loads(file.read_text())
+        token, kind = credentials(self.session.host, force_refresh)
+        self.plan = kind == "chatgpt"
         settings = (self._summary_request or self).cfg
-        if account.get("OPENAI_API_KEY"):
-            settings["api_base"] = API
-            return account["OPENAI_API_KEY"], "api_key"
-        token = (account.get("tokens") or {}).get("access_token")
-        if not token:
-            raise ValueError("Sign in on this host")
-        settings["api_base"] = PLAN
-        self.account_id = account["tokens"].get("account_id")
-        return token, "chatgpt"
+        settings["api_base"] = self.session.host.fixture or API
+        return token, kind
 
     def open_tools(self):
         for key, spec in self.session.options.get("config", {}).items():
@@ -213,13 +220,9 @@ class HostAgent(Agent):
                     os.mkdir(component, 0o700, dir_fd=directory)
                 except FileExistsError:
                     pass
-                directory = os.open(
-                    component, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory
-                )
+                directory = os.open(component, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
                 stack.callback(os.close, directory)
-            fd = os.open(
-                name, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600, dir_fd=directory
-            )
+            fd = os.open(name, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600, dir_fd=directory)
             with os.fdopen(fd, "wb") as f:
                 f.write(image)
         path = Path(*folders) / name
@@ -247,16 +250,9 @@ class HostAgent(Agent):
 
     def cancel(self):
         super().cancel()
-        with self.process_lock:
-            pid = self.command_id
         for peer in tuple(self.servers.values()):
             if peer.process.poll() is None:
                 peer.process.terminate()
-        if pid:
-            try:
-                self.session.host.utility.call("command/exec/terminate", {"processId": pid}, timeout=3)
-            except Exception:
-                pass
 
     def delegate(self, task):
         if not task.strip():
@@ -305,11 +301,9 @@ class HostAgent(Agent):
             parts = shlex.split(cmd)
             if len(parts) == 2 and parts[0] == "fh-delegate":
                 return self.delegate(parts[1])
-            if (
-                len(parts) == 2
-                and parts[0] == "fh-enable"
-                and parts[1] in ("web_search", "image_generation")
-            ):
+            if len(parts) == 2 and parts[0] == "fh-enable" and parts[1] in ("web_search", "image_generation"):
+                if parts[1] == "image_generation" and getattr(self, "plan", False):
+                    return "Hosted image generation is unavailable for this account."
                 self.hosted.add(parts[1])
                 return parts[1] + " enabled for this turn"
             if parts == ["fh-tools"]:
@@ -330,7 +324,6 @@ class HostAgent(Agent):
             raise ValueError("Unknown host command")
         session = self.session
         timeout = max(1, min(86400, int(args.get("timeout_s") or 120)))
-        shell = "/system/bin/sh" if session.host.android else "/bin/bash"
         pid = unique()
         item = {
             "type": "commandExecution",
@@ -340,20 +333,14 @@ class HostAgent(Agent):
             "status": "inProgress",
         }
         session.event("item/started", self.turn, item=item)
-        params = {
-            "command": [shell, "-c", cmd],
-            "processId": pid,
-            "cwd": str(session.cwd),
-            "timeoutMs": timeout * 1000,
-            "outputBytesCap": 64000,
-        }
         if session.host.android:
             policy = self.request.get("sandboxPolicy")
-            if not policy:
+            if not policy or policy.get("type") not in ("workspaceWrite", "dangerFullAccess"):
                 raise ValueError("Missing Android shell policy")
-            params["sandboxPolicy"] = policy
+            if policy["type"] == "workspaceWrite" and policy.get("writableRoots") != [str(session.cwd)]:
+                raise ValueError("Workspace mismatch")
             if (
-                self.request.get("approvalPolicy") not in ("never", None)
+                self.request.get("approvalPolicy") != "never"
                 and self.request.get("approvalsReviewer") != "auto_review"
             ):
                 decision = session.host.request(
@@ -364,30 +351,16 @@ class HostAgent(Agent):
                 if decision.get("decision") not in ("accept", "acceptForSession"):
                     session.item(self.turn, dict(item, status="declined"))
                     return "Command declined"
-        elif not session.options.get("permissions"):
-            params["sandboxPolicy"] = {
-                "type": "workspaceWrite",
-                "writableRoots": [str(session.cwd)],
-                "networkAccess": False,
-            }
-        if not session.host.android:
-            params["env"] = {
-                "PATH": "/usr/local/bin:/usr/bin:/bin:" + str(session.cwd / ".local/bin"),
-                "GH_CONFIG_DIR": str(session.cwd / ".config" / "gh"),
-                "OPENAI_API_KEY": None,
-                "CODEX_API_KEY": None,
-            }
-        # The deployed Ubuntu broker uses the shared permission profile from its trusted configuration.
-        with self.process_lock:
-            self._check_cancel()
-            self.command_id = pid
-        try:
-            result = session.host.utility.call("command/exec", params, timeout=timeout + 10)
-        finally:
-            with self.process_lock:
-                self.command_id = None
-        output = result["stdout"] + result["stderr"]
-        code = result["exitCode"]
+        self._check_cancel()
+        code, output = run_command(
+            session.cwd,
+            cmd,
+            timeout,
+            android=session.host.android,
+            network=session.options.get("permissions") == "shared",
+            cancel=self._cancel,
+        )
+        self._check_cancel()
         session.item(
             self.turn,
             dict(

@@ -1,9 +1,32 @@
 # FreeHand host
 
-The M11 web runner and Android APK run the same FreeHand 0.1.5 agent loop. The Python modules and prompt under `upstream/` come from Microsoft's [FreeHand source at 50ffa884](https://github.com/microsoft/FreeHand/tree/50ffa8842478ff61982d1b2b543fe8486412566c/src/freehand). The MIT license and third-party notices accompany the runtime. The local Responses transport disables redirects and supports the account ID supplied by the existing ChatGPT account broker.
+Ubuntu and Android use the same [FreeHand 0.1.5 agent loop](https://github.com/microsoft/FreeHand/tree/50ffa8842478ff61982d1b2b543fe8486412566c/src/freehand). The MIT license and third-party notices ship with the runtime. Local changes include the Android Agent registration name, user cancellation, fixed service origins and redirect handling. See [M11](https://github.com/Yushin-L/android-agent/milestone/12) and [#107](https://github.com/Yushin-L/android-agent/issues/107).
 
-Each host stores `sessions/<id>/transcript.json` and its separate `host-turns.json` under its private FreeHand home. The web runner defaults to `$HOME/.freehand`. Android uses `files/online-runtime/freehand-home`. The model can inspect or replace its own context using `fh-context`. GUI and shared turn records independently retain their original messages and execution receipts. The existing broker supplies the account, model catalog, sandboxed commands and legacy session access.
+## Accounts and models
 
-The Android build needs the Python.org CPython 3.14.9 Android ARM64 release and Google NDK r27d Linux archive under `app/downloads/`. Run `python3 app/prepare_freehand.py` before the existing APK build. The staging script checks both SHA-256 digests and includes Python's license in the runtime archive. An ARM64 Linux build needs GCC and GNU gold. An x86_64 Linux build uses the pinned NDK Clang.
+Sign in separately on each execution host using [Sign in with ChatGPT](https://developers.openai.com/siwc/token-sharing-open-source/sign-in). Existing Codex credentials remain untouched. FreeHand registers its own client using browser consent, PKCE and a loopback callback. It stores credentials in the private FreeHand home and serializes refreshes with a file lock. Logout clears local tokens and attempts remote revocation. The web owner login, workspace GitHub CLI credentials and phone pairing are separate.
 
-The Ubuntu integration tests use an installed Codex platform broker and a loopback Responses fixture. Run `python3 -m unittest test_freehand` from `server/shared/`. Run `python3 app/tests/freehand_bionic.py <candidate.apk>` on an ARM64 Docker host with the baseline shared image and Termux Bionic image installed. It uses the built APK payload, temporary storage and a synthetic device tool. See [M11 acceptance evidence](https://github.com/Yushin-L/android-agent/issues/100) for results and physical-device coverage.
+On Android open the sign-in page in the system browser. For remote Ubuntu follow the [port forwarding instructions](../README.md) before approving. The callback listener binds to 127.0.0.1 for up to ten minutes. Never publish the callback port or paste a callback URL into chat.
+
+The host reads the [account catalog and Responses API](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference) directly. It keeps listed models in service order, honors explicit defaults and uses medium when reasoning metadata is absent. A failed lookup or missing saved choice stops the request and preserves the preference. ChatGPT requests use streaming, store=false and namespaced function tools. Hosted image generation is unavailable with this login. Ubuntu also supports a server-configured OPENAI_API_KEY before any account registration. That endpoint supplies IDs only, so the picker uses a conservative family and effort filter.
+
+## Execution and recovery
+
+* Ubuntu uses bubblewrap with private namespaces, the selected workspace as HOME, and a private temporary directory. The shared profile provides HTTPS proxy access to public IPv4 addresses on TCP 443. A namespace failure stops execution. The web terminal uses the same isolation.
+* Android uses a restricted workspace shell. See the command list in [phone_shell.py](phone_shell.py). File operations use directory-relative handles. Manual mode asks before execution. Automatic review and full access run the same supported commands without a prompt. All modes exclude arbitrary programs and access outside the workspace. Use the app tools for device operations.
+* Each host keeps sessions under its private FreeHand home, by default ~/.freehand on Ubuntu and files/online-runtime/freehand-home on Android. The model can edit transcript.json through fh-context. The independent host-turns.json and shared turn records retain messages and execution receipts. For older sessions, the importer matches the session ID and workspace in the local rollout and reads user and assistant text and completion events once. It never replays tools or marks incomplete work successful.
+
+Before upgrading, stop active turns and back up the shared database, workspace files, and private host state. To revert the standalone changes select the verified server image built from a14c189. To revert catalog separation too use [#106](https://github.com/Yushin-L/android-agent/pull/106) at 9c99426. On Android build the matching earlier sources with the original signing key and a versionCode higher than the installed candidate. Keep app data. Both earlier versions use the older login and runtime. Check existing and new sessions on each host before resuming work. The transition does not migrate the database schema or copy authentication between clients.
+
+## Build and test
+
+For Android place Python.org python-3.14.9-aarch64-linux-android.tar.gz and Google android-ndk-r27d-linux.zip under app/downloads/. The [APK build](../../../app/README.md) verifies both SHA-256 digests. ARM64 Linux needs GCC and GNU gold. x86_64 uses NDK Clang for the launcher.
+
+Run the server tests on Linux with bubblewrap and unprivileged user namespaces available. The ARM64 Docker test requires the candidate server image and the local Termux Bionic test image. It exercises the APK payload against a loopback Responses provider, a temporary database and a simulated device tool. Real account and physical phone checks are separate.
+
+```sh
+(cd server/shared && python3 -m unittest test_freehand test_freehand_catalog test_freehand_commands test_runtime)
+tag=android-agent/shared:fh-107-$(git rev-parse --short HEAD)
+docker build -t "$tag" -f server/shared/Dockerfile server/shared
+FREEHAND_TEST_IMAGE="$tag" python3 app/tests/freehand_bionic.py app/artifacts/android-agent-m11-freehand-arm64.apk
+```

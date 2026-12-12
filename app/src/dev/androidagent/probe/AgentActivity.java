@@ -11,7 +11,7 @@ import android.view.*;
 import android.widget.*;
 import org.json.*;
 
-/** GUI workspaces contain Codex sessions; navigation does not control execution. */
+/** GUI workspaces contain FreeHand sessions; navigation does not control execution. */
 public class AgentActivity extends Activity {
     private AgentService service;
     private FileUi fileUi;
@@ -480,7 +480,7 @@ public class AgentActivity extends Activity {
         });
     }
     private String modelLabel(){
-        try{JSONObject w=service.store.get(workspace);String model=w.optString("model"),effort=w.optString("effort");return (model.isEmpty()?"Codex 기본 모델":model)+" · "+(effort.isEmpty()?"기본 강도":effort);}
+        try{JSONObject w=service.store.get(workspace);String model=w.optString("model"),effort=w.optString("effort");return (model.isEmpty()?"계정 기본 모델":model)+" · "+(effort.isEmpty()?"기본 강도":effort);}
         catch(Exception e){return "모델 설정";}
     }
     private void chooseModel(){
@@ -489,7 +489,7 @@ public class AgentActivity extends Activity {
             if(e!=null){toast("모델 목록을 불러오지 못했습니다. 연결을 확인해 주세요");return;}
             if(!owner.equals(workspace)||!screen.equals("chat")||isFinishing()||isDestroyed())return;
             try{
-                JSONArray list=catalog[0];String[] labels=new String[list.length()+1];labels[0]="Codex 기본 모델 · 기본 추론 강도";
+                JSONArray list=catalog[0];String[] labels=new String[list.length()+1];labels[0]="계정 기본 모델 · 기본 추론 강도";
                 String selected=service.store.get(owner).optString("model");int checked=selected.isEmpty()?0:-1;
                 for(int i=0;i<list.length();i++){JSONObject item=list.getJSONObject(i);String id=item.getString("model");labels[i+1]=item.optString("displayName",id)+(item.optBoolean("isDefault")?" · 기본":"");if(id.equals(selected))checked=i+1;}
                 new AlertDialog.Builder(this).setTitle("이 쓰레드의 모델").setSingleChoiceItems(labels,checked,(dialog,n)->{
@@ -905,7 +905,7 @@ public class AgentActivity extends Activity {
             AlertDialog.Builder dialog=new AlertDialog.Builder(this).setTitle("작업 실행 확인").setView(dialogContent(view)).setNegativeButton("거절",(d,n)->approval(q,"decline")).setCancelable(false);
             JSONArray choices=q.params.optJSONArray("availableDecisions");boolean accept=choices==null; if(choices!=null)for(int i=0;i<choices.length();i++)if("accept".equals(choices.optString(i)))accept=true;
             if(accept)dialog.setPositiveButton("이번 작업 허용",(d,n)->approval(q,"accept"));
-            if(choices!=null)for(int i=0;i<choices.length();i++)if("acceptForSession".equals(choices.optString(i)))dialog.setNeutralButton("이 Codex 대화 동안 허용",(d,n)->approval(q,"acceptForSession"));approvalDialog=dialog.create();approvalDialog.setOnDismissListener(d->approvalDialog=null);approvalDialog.show();return;
+            if(choices!=null)for(int i=0;i<choices.length();i++)if("acceptForSession".equals(choices.optString(i)))dialog.setNeutralButton("이 대화 동안 허용",(d,n)->approval(q,"acceptForSession"));approvalDialog=dialog.create();approvalDialog.setOnDismissListener(d->approvalDialog=null);approvalDialog.show();return;
         }
         LinearLayout fields=column();JSONArray questions=q.params.getJSONArray("questions");EditText[] answers=new EditText[questions.length()];
         for(int i=0;i<answers.length;i++){JSONObject item=questions.getJSONObject(i);fields.addView(text(item.optString("question"),17));JSONArray options=item.optJSONArray("options");if(options!=null){String choices="";for(int j=0;j<options.length();j++)choices+=options.getJSONObject(j).optString("label")+"  ";fields.addView(text(choices,14));}answers[i]=new EditText(this);answers[i].setHint("답변");fields.addView(answers[i]);}
@@ -964,7 +964,7 @@ public class AgentActivity extends Activity {
     }
     private void settingsAccount(){
         accountView=text(service.account,17);body.addView(accountView);
-        button(body,"ChatGPT 로그인",()->login(false));button(body,"기기 코드로 로그인",()->login(true));
+        button(body,"ChatGPT 로그인",this::login);
         button(body,"계정 새로고침",()->service.submit(service::refreshAccount,e->{if(e!=null)toast("계정 확인 실패");render();}));
         button(body,"로그아웃",()->service.submit(service::logout,e->{if(e!=null)toast("진행 중인 대화를 마친 뒤 다시 시도해 주세요");render();}));
     }
@@ -1092,7 +1092,7 @@ body.addView(text("이 쓰레드의 대화에 적용됩니다. /permissions로�
         button(body,"업데이트 페이지 열기",this::openUpdates);
         settingsSection("문제 해결");
         Button toggle=button(body,settingsDiagnostics?"진단 정보 접기":"진단 정보 보기",()->{});
-        LinearLayout diagnostics=column();body.addView(diagnostics);diagnostics.addView(text("Android API · "+Build.VERSION.SDK_INT+"\nCodex 런타임 · "+service.runtimeVersion()+"\n셸 점검 · "+service.shellProbe,14));
+        LinearLayout diagnostics=column();body.addView(diagnostics);diagnostics.addView(text("Android API · "+Build.VERSION.SDK_INT+"\nFreeHand 런타임 · "+service.runtimeVersion()+"\n셸 점검 · "+service.shellProbe,14));
         button(diagnostics,"진단 정보 복사",()->{String report="{\"appVersion\":\""+appVersion()+"\",\"androidApi\":"+Build.VERSION.SDK_INT+",\"runtime\":\""+service.runtimeVersion()+"\",\"shellProbe\":\""+service.shellProbe+"\"}";((android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText("Android Agent 진단",report));toast("계정·대화 내용을 제외한 진단을 복사했습니다");});
         diagnostics.setVisibility(settingsDiagnostics?View.VISIBLE:View.GONE);
         if(Build.VERSION.SDK_INT>=30)toggle.setStateDescription(settingsDiagnostics?"펼쳐짐":"접힘");toggle.setOnClickListener(v->{settingsDiagnostics=!settingsDiagnostics;diagnostics.setVisibility(settingsDiagnostics?View.VISIBLE:View.GONE);toggle.setText(settingsDiagnostics?"진단 정보 접기":"진단 정보 보기");if(Build.VERSION.SDK_INT>=30)toggle.setStateDescription(settingsDiagnostics?"펼쳐짐":"접힘");});
@@ -1143,7 +1143,7 @@ body.addView(text("이 쓰레드의 대화에 적용됩니다. /permissions로�
                 .setNegativeButton("닫기",null).show();
         }
     }
-    private void login(boolean device){service.submit(()->service.login(device),e->{if(e!=null){toast("로그인을 시작하지 못했습니다");return;}if(!service.loginCode.isEmpty())new AlertDialog.Builder(this).setTitle("로그인 코드").setMessage(service.loginCode).setPositiveButton("복사",(d,n)->((android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText("로그인 코드",service.loginCode))).show();try{startActivity(new Intent(Intent.ACTION_VIEW,android.net.Uri.parse(service.loginUrl)));}catch(Exception ex){toast("브라우저를 열지 못했습니다");}});}
+    private void login(){service.submit(()->service.login(),e->{if(e!=null){toast("로그인을 시작하지 못했습니다");return;}try{startActivity(new Intent(Intent.ACTION_VIEW,android.net.Uri.parse(service.loginUrl)));}catch(Exception ex){toast("브라우저를 열지 못했습니다");}});}
     private void rememberLocation(){if(widgetComposer())return;if(!workspace.isEmpty()){SharedPreferences prefs=getSharedPreferences("navigation",0);navigationRevision=prefs.getLong("revision",0)+1;prefs.edit().putString("workspace",workspace).putString("session",session).putLong("revision",navigationRevision).apply();}}
     private boolean adoptNavigation(){
         if(widgetComposer())return false;

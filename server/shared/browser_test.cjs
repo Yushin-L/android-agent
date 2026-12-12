@@ -28,6 +28,10 @@ const {randomUUID}=require('node:crypto');
    }
    const context=await browser.newContext({viewport:{width:role==='phone'?390:1440,height:740}});
    const page=pages[role]=await context.newPage();
+   // This fixture has no document browser service. Exercise the built-in file panel.
+   await page.addInitScript(()=>window.addEventListener('DOMContentLoaded',()=>{
+    window.openBrowserFile=async()=>false;
+   }));
    const initialErrors=[];
    page.on('response',r=>{if(r.status()===401)initialErrors.push(r.url());});
    if(role==='web')await page.route('**/shared/api',route=>route.fulfill({status:503,contentType:'text/plain',body:'no available server'}),{times:1});
@@ -540,10 +544,11 @@ const {randomUUID}=require('node:crypto');
    await web.route('**/shared/api',handler);
    return async()=>{release();await handled;await web.unroute('**/shared/api',handler);};
   }
-  await web.click('#settings');
+  await web.click('#toggleNav');await web.click('#settings');
   const modelsReady=await holdAction('web_models');await web.click('#chooseModel');
-  await web.getByText('Ubuntu에서 모델 목록을 읽는 중…').waitFor();await modelsReady();
+  await web.getByText('모델 목록을 읽는 중…').waitFor();await modelsReady();
   await web.locator('#saveModel').waitFor();await web.click('#modelBack');await web.getByRole('button',{name:'설정 닫기'}).click();
+  await web.click('#navClose');
   const workspace=await currentSpace(web);
   const sample=await web.request.post(address+'upload?'+new URLSearchParams({space:workspace,path:'도구 모음.hwp'}),{headers:{Origin:keys.origin,'Content-Type':'application/octet-stream'},data:Buffer.from('layout fixture')});
   assert.equal(sample.status(),200);

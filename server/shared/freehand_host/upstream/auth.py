@@ -39,7 +39,7 @@ except (ImportError, ValueError):  # copied into a container, where the package 
 # Some gateways refuse urllib's own "Python-urllib/3.x" (Cloudflare answers 403, error 1010).
 USER_AGENT = f"freehand/{_version}" if _version else "freehand"
 
-AGENT_NAME = "Freehand"
+AGENT_NAME = "Android Agent"
 DYNAMIC_CLIENT_ID = "dynamic_agent_client"
 RESOURCE = "https://api.openai.com/v1"
 PLAN_SCOPE = "chatgpt.tokens.use.direct"
@@ -82,7 +82,7 @@ def home() -> Path:
 
 
 def auth_base() -> str:
-    return (os.environ.get("FREEHAND_AUTH_BASE") or "https://auth.openai.com").rstrip("/")
+    return "https://auth.openai.com"
 
 
 def b64url(data: bytes) -> str:
@@ -110,11 +110,16 @@ def error_code(body: str) -> str | None:
     return err if isinstance(err, str) else data.get("code")
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
 def post_form(url: str, fields: dict[str, str], timeout: float = 60) -> dict[str, Any]:
     req = urllib.request.Request(url, data=urllib.parse.urlencode(fields).encode(), method="POST", headers={
         "Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json",
         "User-Agent": USER_AGENT})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with urllib.request.build_opener(_NoRedirect()).open(req, timeout=timeout) as resp:
         raw = resp.read()
     return json.loads(raw) if raw.strip() else {}
 
@@ -288,6 +293,8 @@ class _Callback:
                         f"<body style='font-family:system-ui;padding:3em'><p>{text}</p></body>").encode()
                 self.send_response(status)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Referrer-Policy", "no-referrer")
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
@@ -307,7 +314,7 @@ class _Callback:
                     self._page(400, "The callback did not contain an authorization code.")
                     q = {"error": "missing_code"}
                 else:
-                    self._page(200, "Signed in. You can close this window and return to the terminal.")
+                    self._page(200, "Return to Android Agent to check your connection.")
                 cb.result = q
                 cb.done.set()
 
@@ -350,7 +357,7 @@ def check_id_token(id_token: str, client_id: str, nonce: str) -> dict[str, Any]:
 
 def login(store: Store, *, new_account: bool = False, port: int = DEFAULT_PORT,
           open_browser: Callable[[str], Any] | None = None, notify: Callable[[str], Any] = print,
-          timeout: float = 600) -> tuple[dict[str, Any], bool]:
+          timeout: float = 600, cancelled: threading.Event | None = None) -> tuple[dict[str, Any], bool]:
     """Run the browser sign-in. Returns (account record, first_sign_in)."""
     host_id = store.host_id()
     existing = None if new_account else store.active()
@@ -375,8 +382,10 @@ def login(store: Store, *, new_account: bool = False, port: int = DEFAULT_PORT,
             import webbrowser
             open_browser = webbrowser.open
         open_browser(url)
-        if not cb.done.wait(timeout):
-            raise AuthError("timed out waiting for the browser sign-in")
+        deadline = time.monotonic() + timeout
+        while not cb.done.wait(0.2):
+            if time.monotonic() >= deadline or (cancelled and cancelled.is_set()):
+                raise AuthError("sign-in cancelled or expired")
         result = cb.result
     finally:
         cb.close()
@@ -409,7 +418,10 @@ def login(store: Store, *, new_account: bool = False, port: int = DEFAULT_PORT,
     _apply_token_response(acct, token)
     data["accounts"][claims["sub"]] = acct
     data["active"] = claims["sub"]
-    store.save(data)
+    with store._locked():
+        if cancelled and cancelled.is_set():
+            raise AuthError("sign-in cancelled")
+        store.save(data)
     return acct, first
 
 
@@ -421,11 +433,13 @@ def logout(store: Store) -> bool:
     if not acct or not acct.get("refresh_token"):
         return True
     revoked = False
-    for attempt in range(3):
+    for attempt in range(2):
         try:
-            endpoint = get_json(f"{auth_base()}/.well-known/openid-configuration")["revocation_endpoint"]
+            endpoint = get_json(f"{auth_base()}/.well-known/openid-configuration", timeout=2)["revocation_endpoint"]
+            if not endpoint.startswith(auth_base() + "/"):
+                raise ValueError("Invalid revocation endpoint")
             post_form(endpoint, {"token": acct["refresh_token"], "token_type_hint": "refresh_token",
-                                 "client_id": acct["client_id"]})
+                                 "client_id": acct["client_id"]}, timeout=2)
             revoked = True
             break
         except urllib.error.HTTPError as exc:

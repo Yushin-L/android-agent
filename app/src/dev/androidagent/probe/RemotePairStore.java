@@ -11,7 +11,7 @@ import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
 import org.json.*;
 
-/** One revocable PC grant, encrypted outside workspace/Codex data and Android backup. */
+/** One revocable PC grant, encrypted outside workspace/FreeHand data and Android backup. */
 final class RemotePairStore {
     private static final String ALIAS="android-agent.remote-pair.v1";
     private final Path file;

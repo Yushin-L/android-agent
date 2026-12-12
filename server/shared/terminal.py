@@ -1,18 +1,17 @@
-"""Owner web sessions with a bounded PTY in the selected workspace's Codex sandbox."""
+"""Owner web sessions with a bounded PTY in the selected workspace's FreeHand sandbox."""
 import base64
 import errno
 import fcntl
 import os
 import pty
 import select
-import signal
 import struct
-import subprocess
 import termios
 import threading
 import time
 import uuid
 
+from freehand_host.commands import ubuntu, stop
 import library
 from store import ident, one, require
 
@@ -50,14 +49,8 @@ class Shell:
         try:
             fcntl.ioctl(slave, termios.TIOCSWINSZ, size)
             # The inner session claims the inherited PTY after entering the sandbox.
-            cmd = ["/usr/local/bin/codex", "sandbox",
-                   "-P", "shared", "-C", str(cwd), "--", "/usr/bin/env", "-u", "CODEX_HOME",
-                   "HOME="+str(cwd), "PATH=/usr/local/bin:/usr/bin:/bin:"+str(cwd/".local/bin"),
-                   "TERM=xterm-256color", "HISTFILE=/dev/null", "PS1=\\w \\$ ",
-                   "/usr/bin/setsid", "--ctty", "--wait", "/bin/bash", "--noprofile", "--norc", "-i"]
-            settings = {k: os.environ[k] for k in ("HOME", "CODEX_HOME", "LANG", "PATH") if k in os.environ}
-            self.process = subprocess.Popen(cmd, cwd="/", env=settings, stdin=slave, stdout=slave,
-                                            stderr=slave, start_new_session=True)
+            cmd = ["/usr/bin/setsid", "--ctty", "--wait", "/bin/bash", "--noprofile", "--norc", "-i"]
+            self.process, self.proxy = ubuntu(cwd, cmd, True, stdin=slave, stdout=slave, stderr=slave)
         except BaseException:
             os.close(master)
             raise
@@ -94,11 +87,8 @@ class Shell:
                 self.done = True
                 os.close(self.fd)
                 self.changed.notify_all()
-            try:
-                os.killpg(self.process.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            self.process.wait()
+            stop(self.process)
+            self.proxy.close()
 
     def close(self):
         with self.changed:

@@ -1,12 +1,12 @@
 # 웹·폰 공유 대화
 
-웹과 Android에서 같은 GUI 쓰레드와 대화를 연다. 웹 입력은 Ubuntu Codex가, 폰 입력은 Android Codex가 처리한다. 호스트별 Codex 세션은 각 기기에 있고, 쓰레드에 저장한 파일 버전은 서버가 보관한다. [M7](https://github.com/Yushin-L/android-agent/milestone/8)
+웹과 Android에서 같은 GUI 쓰레드와 대화를 연다. 웹 입력은 Ubuntu의 FreeHand가, 폰 입력은 Android 앱 내부의 FreeHand가 처리한다. 호스트별 세션은 각 기기에 있고, 쓰레드에 저장한 파일 버전은 서버가 보관한다. [M7](https://github.com/Yushin-L/android-agent/milestone/8)
 
 ## 웹 터미널과 작업공간 도구
 
-소유자 웹 대화의 오른쪽 위에서 터미널을 열면 현재 쓰레드의 Ubuntu 작업공간에서 Bash를 사용할 수 있다. 패널을 닫거나 대화를 바꾸면 셸이 종료된다. 파일과 `.local/bin`에 설치한 도구는 같은 작업공간의 다음 대화에서도 사용할 수 있다. 예를 들어 “이 작업공간에 GitHub CLI를 설치해 줘”라고 요청하면 웹 Codex가 공식 릴리스를 받아 설치할 수 있다.
+소유자 웹 대화의 오른쪽 위에서 터미널을 열면 현재 쓰레드의 Ubuntu 작업 공간에서 Bash를 사용할 수 있다. 브라우저나 파일 패널로 전환하면 세션이 유지된다. 터미널을 닫거나 대화를 바꾸면 셸이 종료된다. `.local/bin` 도구와 `.config/gh` 로그인은 같은 작업 공간에서만 공유한다.
 
-운영 Codex 홈의 `config.toml`에는 [공유 권한 설정](permissions.toml)을 적용한다. Codex 0.172.0에서는 `features.network_proxy`와 `permissions.shared.network.enabled`를 함께 켜야 작업공간 셸이 관리형 프록시를 이용한다. 클러스터의 외부 송신은 TCP 443을 허용한다.
+FreeHand 셸과 터미널은 bubblewrap으로 실행한다. 사용자 네임스페이스가 필요하다. 기본 셸에는 외부 통신이 없으며 `SHARED_PERMISSION_PROFILE=shared`이면 HTTPS 프록시를 통해 공개 IPv4 주소의 TCP 443에 연결할 수 있다. 터미널도 이 설정이 필요하다.
 
 ## 서버 시작
 
@@ -21,20 +21,20 @@ python3 /home/opc/android-agent/server/shared/enable-github-login.py
 
 전환한 웹에서 **GitHub로 로그인**을 누른다. 허용 계정은 Yushin-L의 숫자 ID 98385516이다. 서버는 브라우저에 8시간 세션을 발급한다. 전환 시 이전 웹 키와 초대 링크는 만료된다. **설정 → 웹 로그아웃**은 해당 브라우저 세션을 종료한다. 연결된 폰은 계속 사용할 수 있다. **설정 → 휴대폰 연결**에서 해제하거나 5분간 유효한 6자리 코드로 폰을 교체할 수 있다.
 
-웹의 **설정 → Ubuntu Codex 로그인 → 전용 계정 연결**에서 표시된 코드를 OpenAI 기기 인증 페이지에 입력한다. 코드가 만료되면 같은 화면에서 새 코드를 발급한다.
+웹의 **설정 → 에이전트 계정 → 계정 연결**에서 Ubuntu용 ChatGPT 로그인을 시작한다. [원격 서버에서 로그인할 때](https://developers.openai.com/siwc/token-sharing-open-source/self-hosted-vms)는 브라우저가 실행되는 컴퓨터의 루프백 포트를 컨테이너의 같은 포트로 전달하고 **ChatGPT에서 승인**을 누른다. 예를 들어 클러스터 접근 권한이 있는 컴퓨터에서 화면에 표시된 포트가 1455라면 `kubectl -n android-agent-download port-forward --address 127.0.0.1 deployment/shared-codex 1455:1455`를 사용한다. 연결을 확인한 후 전달을 종료한다. Android에서는 기기에서 따로 승인한다.
 
-운영 주소는 https://168.107.63.17/shared/ 이다. k3s의 `android-agent-download/shared-codex` Deployment가 Ubuntu 컨테이너 한 개를 관리한다. Traefik은 Kubernetes Service를 거쳐 Pod의 HTTP 서버로 요청을 보낸다. 웹 턴을 접수하면 서버가 같은 컨테이너에서 `codex app-server`를 실행한다.
+운영 주소는 https://168.107.63.17/shared/ 이다. k3s의 `android-agent-download/shared-codex` Deployment가 Ubuntu 컨테이너 한 개를 관리한다. Traefik은 Kubernetes Service를 거쳐 Pod의 HTTP 서버로 요청을 보낸다. 이 브랜치의 서버는 각 웹 턴을 FreeHand 프로세스에 전달한다.
 
-공유 서버 이미지와 `server/browser/Dockerfile.shared` 모두 BuildKit의 `--build-context runtime=<배포본의 bin 경로>`를 사용한다. [Codex 0.177.3 ARM64 패키지](https://github.com/openai/codex/releases/tag/rust-v0.177.3)의 `bin` 디렉터리에는 `codex`, `codex-code-mode-host`, `codex-exec-server`가 들어 있다. FreeHand는 이 버전의 `model/list`로 계정에서 선택할 수 있는 모델과 추론 강도를 조회한다.
+[후보 이미지 빌드와 이전 버전 복귀](freehand_host/README.md)를 따른다. 웹 파일만 갱신할 때는 저장소 루트에서 `docker build -f server/browser/Dockerfile.shared --build-arg SHARED_IMAGE="$tag" -t "$tag-web" .`로 같은 후보 이미지를 지정한다. 배포 매니페스트의 기존 이미지 참조는 자동으로 바뀌지 않는다.
 
 운영 노드에는 컨테이너 이미지, kubelet의 `profiles/anxious-runner-userns-v1.json` seccomp 프로필, UID/GID 987의 전용 상태 디렉터리가 필요하다. `/var/lib/android-agent-shared/{home,data}`에 SELinux `container_file_t:s0:c717,c963` 라벨을 적용한다. 단일 노드에 고정한 Deployment는 Pod 교체 후에도 같은 로그인·DB·작업 파일을 사용한다. 
 
 - Android Agent에서 **설정 → 서버 연결 → 휴대폰 연결**을 열어 HTTPS 원점(경로 제외)과 6자리 코드를 입력한다. 휴대폰 작업을 받으려면 앱의 에이전트 실행을 켠다. 서비스는 실행 중에 요청을 조회한다. 화면 꺼짐·절전·서비스 종료 중에는 알림이 지연될 수 있다.
 - 쓰레드 안의 대화 선택기로 이전 대화를 열거나 `/new`로 새 대화를 시작한다. 실행 중인 대화를 다른 기기에서 열면 현재 본문과 상태가 표시된다. 연결한 폰과 웹은 서버의 동일한 쓰레드 목록을 조회한다. 그 쓰레드에서 새로 만든 대화는 웹과 폰에서 바로 이어 쓸 수 있다. Android 도구 자체의 권한이나 승인 요청은 네이티브 대화와 기존 알림에서 처리한다.
-- 앱 0.36.0부터 새 쓰레드와 첫 대화는 서버에 한 번에 생성된다. 폰은 선택한 대화를 Android Codex 세션에 연결한다. **쓰레드 삭제**는 양쪽 목록에 반영되고, 예전 폰의 자동 등록 요청으로 복구되지 않는다. 파일과 실행 기록은 보관하며 진행 중인 공유 작업이 있으면 제거를 거절한다.
+- 앱 0.36.0부터 새 쓰레드와 첫 대화는 서버에 한 번에 생성된다. 폰은 선택한 대화를 Android FreeHand 세션에 연결한다. **쓰레드 삭제**는 양쪽 목록에 반영되고, 예전 폰의 자동 등록 요청으로 복구되지 않는다. 파일과 실행 기록은 보관하며 진행 중인 공유 작업이 있으면 제거를 거절한다.
 - 개별 대화는 앱 0.36.1의 **대화 메뉴 → 현재 대화 삭제**, 웹의 **설정 → 대화 관리 → 현재 대화 삭제**에서 제거한다. 해당 공유 기록과 매핑이 삭제되고 마지막 대화를 지우면 쓰레드는 빈 상태로 남는다. 기존 로컬 Codex 기록 및 작업 파일은 기기에 남는다. 폰 연결 해제와 `revoke phone`은 폰 자격 증명과 해당 폰의 대기 요청을 철회한다. `revoke web`은 모든 브라우저 세션을 종료한다. 한 사용자 인스턴스 내에서 두 기기가 같은 공유 기록을 읽는다.
 
-웹에서 앱 열기나 지도 검색 등을 요청하면 Ubuntu Codex는 `android_intent`로 Android Activity 실행을 요청한다. 앱 0.30.0 이상에서 알림을 열어 **요청 내용 확인 및 앱 실행**을 누르고 대상·동작·주소·추가 데이터를 확인한 뒤 승인한다. 요청은 3분간 유효하고, 성공 기록은 Android에 인텐트를 전달한 시점을 뜻한다.
+웹에서 앱 열기나 지도 검색 등을 요청하면 Ubuntu FreeHand는 `android_intent`로 Android Activity 실행을 요청한다. 앱 0.30.0 이상에서 알림을 열어 **요청 내용 확인 및 앱 실행**을 누르고 대상·동작·주소·추가 데이터를 확인한 뒤 승인한다. 요청은 3분간 유효하고, 성공 기록은 Android에 인텐트를 전달한 시점을 뜻한다.
 
 ## 저장과 복구
 
@@ -44,7 +44,7 @@ python3 /home/opc/android-agent/server/shared/enable-github-login.py
 
 0.40.0부터 대화는 설명과 답변 사이에 연속 도구 호출을 접어 표시한다. 공유 DB에는 관측한 도구 이름, 상태, 종료 코드와 결과 발췌를 저장한다(호출당 최대 2,048자, 턴당 최대 512개). 인증정보 도구의 본문과 호출 인자는 제외한다. 기존 Ubuntu 턴은 저장된 Codex 응답과 대화 본문이 일치하면 실행 순서를 복원한다. 이전 폰 클라이언트의 기록은 저장된 영수증 범위에서 표시한다.
 
-실행 호스트는 요청을 한 번 접수하고, 결과를 받지 못했을 때는 기존 실행 기록과 대조한다. 대조할 기록이 없으면 결과 미상으로 두고 새 요청을 자동 실행하지 않는다. 공유 DB와 호스트의 Codex 기록은 별개이므로 서버 운영 시 데이터 디렉터리 접근 권한과 백업 범위를 함께 관리한다.
+실행 호스트는 요청을 한 번 접수하고, 결과를 받지 못했을 때는 기존 실행 기록과 대조한다. 대조할 기록이 없으면 결과 미상으로 두고 새 요청을 자동 실행하지 않는다. 공유 DB와 호스트의 FreeHand 기록은 별개이므로 서버 운영 시 데이터 디렉터리 접근 권한과 백업 범위를 함께 관리한다.
 
 ## 작업 공간 파일과 미리보기
 
@@ -66,19 +66,19 @@ Markdown·텍스트·코드·JSON, PNG/JPEG/WebP, PDF, CSV/TSV, XLSX, DOCX, PPTX
 
 ## 모델과 앱 설정
 
-웹에서 쓰레드를 선택한 뒤 **설정 → 모델·추론 강도** 또는 `/model`을 열면 Ubuntu Codex가 제공하는 모델과 추론 강도를 선택할 수 있다. 설정은 작업 공간에 저장되고, 웹 턴을 접수할 때 해당 턴에 복사한다. Android 0.33.0의 공유 대화에서는 `/model`로 같은 쓰레드의 네이티브 선택기를 연다. **설정 → Android 앱 기능**에서 해당 쓰레드의 승인 방식, 앱 목록, Android 설정으로 이동할 수 있다. [앱 기능 대조 M9](https://github.com/Yushin-L/android-agent/milestone/10)
+웹에서 쓰레드를 선택한 뒤 **설정 → 모델·추론 강도** 또는 `/model`을 열면 Ubuntu FreeHand가 제공하는 모델과 추론 강도를 선택할 수 있다. 설정은 작업 공간에 저장되고, 웹 턴을 접수할 때 해당 턴에 복사한다. Android 0.33.0의 공유 대화에서는 `/model`로 같은 쓰레드의 네이티브 선택기를 연다. **설정 → Android 앱 기능**에서 해당 쓰레드의 승인 방식, 앱 목록, Android 설정으로 이동할 수 있다. [앱 기능 대조 M9](https://github.com/Yushin-L/android-agent/milestone/10)
 
 공유 대화 작성창의 **＋**로 사진이나 파일을 올리면 작업 공간의 `첨부/`에 저장된다. 전송 전 파일 이름 옆 ×를 누르면 초안에서 참조를 제거한다. 전송한 대화는 첨부 시점의 파일 버전을 가리킨다.
 
 ## 검증
 
 ```sh
-SHARED_CODEX_TEST=1 python3 -m unittest discover -s server/shared -v
+python3 -m unittest discover -s server/shared -v
 docker run --rm --network none -v "$PWD/server/shared:/suite:ro" --entrypoint node android-agent-browser-test:1.56.1 /suite/browser_test.cjs
 docker run --rm --network none -v "$PWD/server/shared:/suite:ro" --entrypoint node android-agent-browser-test:1.56.1 /suite/browser_scroll_test.cjs
 ```
 
-첫 명령은 임시 Codex 홈과 로컬 Responses 대역으로 실제 Linux app-server의 생성·재개·입력 인계를 검사한다. 두 번째는 서로 다른 Chromium 컨텍스트와 폰 실행 대역을 사용한다. Android 실기기 결과는 [#66](https://github.com/Yushin-L/android-agent/issues/66)에서 관리한다.
+첫 명령은 임시 데이터와 로컬 Responses 대역으로 FreeHand의 대화 생성·재개·인계와 셸 격리를 검사한다. Chromium 시험은 브라우저 컨텍스트와 폰 실행 대역을 사용한다. 실기기 확인은 [#107](https://github.com/Yushin-L/android-agent/issues/107)에서 구분한다.
 
 ## 워크스페이스 스킬 게시 및 설치
 

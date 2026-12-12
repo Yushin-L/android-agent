@@ -33,7 +33,6 @@ with zipfile.ZipFile('build/probe-unsigned.apk') as apk:
     assert json.loads(gzip.decompress(data))['api']==35
 print('PASS packaged SDK index name/content')
 PY
-cp payload/{libcodex,libcodex-codehost,libssl_3,libcrypto_3}.so build/stage/lib/arm64-v8a/
 cp payload/freehand/{libfreehand,libpython3.14,libcrypto_python,libssl_python,libsqlite3_python}.so build/stage/lib/arm64-v8a/
 cp build/dex/classes.dex build/stage/
 (cd build/stage && zip -q -r ../probe-unsigned.apk classes.dex lib)

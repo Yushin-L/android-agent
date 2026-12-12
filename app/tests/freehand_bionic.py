@@ -14,18 +14,22 @@ import zipfile
 SHARED = Path(__file__).resolve().parents[2] / "server/shared"
 PROVIDER = """
 from http.server import ThreadingHTTPServer
+import json
 import os
 import threading
 from pathlib import Path
 from store import dispatch, initialize, transaction
 from test_freehand import Responses, ident
 from ubuntu import execute
-os.environ.update(HOME="/tmp",CODEX_HOME="/tmp/account",FREEHAND_HOME="/tmp/fh",
+os.environ.update(HOME="/tmp",LEGACY_SESSION_HOME="/tmp/account",FREEHAND_HOME="/tmp/fh",
                   FREEHAND_FIXTURE_BASE="http://127.0.0.1:8893/v1")
 Path("/tmp/account").mkdir(exist_ok=True)
 server = ThreadingHTTPServer(('127.0.0.1', 8893), Responses)
-server.steps = ['web before phone', ('printf no > denied.txt',), ('printf berry > berry.txt',), ('fh-call battery_status "{}"',), 'phone complete', 'resumed', 'web after phone']
+server.steps = ['web before phone', ('printf no > denied.txt',), ('printf berry > berry.txt',), ('fh-call battery_status "{}"',), 'phone complete', ('printf auto > auto.txt',), ('cat ../account/private',), 'auto complete',
+                ('printf full > full.txt',), ('cat other/private',), 'full complete', 'resumed', 'web after phone']
 server.requests = []
+if Path("/fixture/catalog.json").is_file():
+    server.models = json.loads(Path("/fixture/catalog.json").read_text())["models"]
 threading.Thread(target=server.serve_forever, daemon=True).start()
 db_path = "/tmp/shared.sqlite"
 initialize(db_path)
@@ -48,7 +52,6 @@ Path("/tmp/handoff").write_text(claim["history"][0]["answer"])
 import time
 while not Path("/tmp/phone-result").exists():
     time.sleep(.1)
-import json
 receipt=json.loads(Path("/tmp/phone-result").read_text())
 assert all(body["model"] == "gpt-6.3-astra" and body["reasoning"]["effort"] == "high"
            for _, _, body in server.requests[1:])
@@ -91,7 +94,7 @@ class Client:
                     raise RuntimeError(method)
                 return msg["result"]
 
-    def turn(self, sid, prompt):
+    def turn(self, sid, prompt, mode="manual"):
         tid = self.call(
             "turn/start",
             threadId=sid,
@@ -99,20 +102,20 @@ class Client:
             effort="high",
             input=[dict(type="text", text=prompt)],
             sandboxPolicy=dict(
-                type="workspaceWrite",
+                type="dangerFullAccess" if mode == "full" else "workspaceWrite",
                 writableRoots=["/sandbox/work"],
                 networkAccess=False,
                 excludeTmpdirEnvVar=True,
                 excludeSlashTmp=True,
             ),
-            approvalPolicy="on-request",
-            approvalsReviewer="user",
+            approvalPolicy="never" if mode == "full" else "on-request",
+            approvalsReviewer="auto_review" if mode == "auto" else "user",
         )["turn"]["id"]
         while True:
             msg = self.read()
             params = msg.get("params", {})
             if msg.get("method") == "item/commandExecution/requestApproval":
-                assert params["turnId"] == tid
+                assert mode == "manual" and params["turnId"] == tid
                 decision = "decline" if "denied.txt" in params["command"] else "accept"
                 self.send(dict(id=msg["id"], result=dict(decision=decision)))
             if msg.get("method") == "item/tool/call":
@@ -144,12 +147,11 @@ def run(apk, base, catalog_path=None):
     native.mkdir()
     home.mkdir()
     (home / "account").mkdir()
+    fixture_dir = base / "fixture"
+    fixture_dir.mkdir()
     if catalog_path:
-        # The offline Termux 0.177.1 catalog predates Astra 6.3. Exercise the
-        # online catalog format without putting login state in the test container.
         models = json.loads(catalog_path.read_text())["models"]
-        (home / "account/catalog.json").write_text(json.dumps({"models": models}))
-        (home / "account/config.toml").write_text('model_catalog_json = "/sandbox/account/catalog.json"\n')
+        (fixture_dir / "catalog.json").write_text(json.dumps({"models": models}))
     (home / "work").mkdir()
     (home / "work/AGENTS.md").write_text("Android style BERRY13")
     with zipfile.ZipFile(apk) as package:
@@ -161,6 +163,7 @@ def run(apk, base, catalog_path=None):
         )
         with zipfile.ZipFile(archive) as z:
             z.extractall(runtime)
+        assert not any("codex" in name.lower() for name in package.namelist())
         for entry in package.namelist():
             if entry.startswith("lib/arm64-v8a/") and entry.endswith(".so"):
                 dest = native / Path(entry).name
@@ -180,11 +183,13 @@ def run(apk, base, catalog_path=None):
                 fixture,
                 "-v",
                 f"{SHARED}:/suite:ro",
+                "-v",
+                f"{fixture_dir}:/fixture:ro",
                 "-w",
                 "/suite",
                 "--entrypoint",
                 "python3",
-                "android-agent/shared:0.42.2-conversations",
+                os.environ["FREEHAND_TEST_IMAGE"],
                 "-c",
                 PROVIDER,
             ],
@@ -212,11 +217,11 @@ def run(apk, base, catalog_path=None):
         ]
         for pair in (
             "HOME=/sandbox",
-            "CODEX_HOME=/sandbox/account",
+            "LEGACY_SESSION_HOME=/sandbox/account",
             "FREEHAND_HOME=/sandbox/fh",
             "PYTHONHOME=/runtime",
             "FREEHAND_FIXTURE_BASE=http://127.0.0.1:8893/v1",
-            "ANDROID_AGENT_NATIVE_CODEX=/native/libcodex.so",
+            "FREEHAND_PLATFORM=android",
             "LD_LIBRARY_PATH=/native",
             "SHELL=/system/bin/sh",
         ):
@@ -229,8 +234,6 @@ def run(apk, base, catalog_path=None):
             "-s",
             "-u",
             "/runtime/host/host.py",
-            "--listen",
-            "stdio://",
         ]
         import time
 
@@ -249,11 +252,37 @@ def run(apk, base, catalog_path=None):
         assert previous == "web before phone"
         client = Client(args)
         try:
-            if catalog_path:
-                catalog = client.call("model/list", limit=100)["data"]
-                astra = next(m for m in catalog if m["model"] == "gpt-6.3-astra" and not m.get("hidden"))
-                assert "high" in {e["reasoningEffort"] for e in astra["supportedReasoningEfforts"]}
-                print("PASS APK model/list exposes GPT-6.3 Astra with high effort from supplied catalog")
+            assert client.call("account/read")["account"] is None
+            login = client.call("account/login/start", type="chatgpt")
+            assert login["authUrl"].startswith("https://auth.openai.com/")
+            client.call("account/login/cancel", loginId=login["loginId"])
+            client.call("account/logout")
+            catalog = client.call("model/list", limit=100)["data"]
+            astra = next(m for m in catalog if m["model"] == "gpt-6.3-astra" and not m.get("hidden"))
+            assert "high" in {e["reasoningEffort"] for e in astra["supportedReasoningEfforts"]}
+
+            def probe(cmd):
+                return client.call(
+                    "command/exec",
+                    cwd="/sandbox/work",
+                    command=["/system/bin/sh", "-c", cmd],
+                    sandboxPolicy={"type": "workspaceWrite", "writableRoots": ["/sandbox/work"]},
+                )
+
+            assert (
+                probe("printf shell-ok > first && cp first second && mv second final && cat final")["stdout"]
+                == "shell-ok"
+            )
+            (home / "account/private").write_text("not-for-workspace")
+            (home / "work/other").symlink_to("../account")
+            for path in ("../account/private", "other/private", "/sandbox/account/private"):
+                denied = probe("cat " + path)
+                assert denied["exitCode"] != 0 and "not-for-workspace" not in denied["stdout"]
+            print("PASS APK model/list exposes GPT-6.3 Astra with high effort without a Codex executable")
+        finally:
+            client.close()
+        client = Client(args)
+        try:
             sid = client.call(
                 "thread/start",
                 cwd="/sandbox/work",
@@ -279,6 +308,9 @@ def run(apk, base, catalog_path=None):
         try:
             old = client.call("thread/resume", threadId=sid, cwd="/sandbox/work")["thread"]["turns"]
             assert len(old) == 1 and old[0]["status"] == "completed"
+            for mode in ("auto", "full"):
+                client.turn(sid, "test " + mode, mode)
+                assert (home / ("work/" + mode + ".txt")).read_text() == mode
             client.turn(sid, "resume marker")
             answer = next(i["text"] for i in old[0]["items"] if i["type"] == "agentMessage")
             receipt = json.dumps(dict(sid=sid, native=old[0]["id"], answer=answer))
@@ -299,23 +331,8 @@ def run(apk, base, catalog_path=None):
             fixture_file("/tmp/verified")
         finally:
             client.close()
-        baseline = Client(
-            args[: args.index("--entrypoint")]
-            + [
-                "--entrypoint",
-                "/native/libcodex.so",
-                "termux/termux-docker:aarch64",
-                "app-server",
-                "--listen",
-                "stdio://",
-            ]
-        )
-        try:
-            restored = baseline.call("thread/resume", threadId=sid, cwd="/sandbox/work")
-            assert restored["thread"]["id"] == sid
-        finally:
-            baseline.close()
         transcript = (home / "fh/sessions" / sid / "transcript.json").read_text()
+        assert "not-for-workspace" not in transcript
         assert all(t in transcript for t in ("simulated battery 73", "resumed"))
         assert "BERRY13" in (home / "fh/trace" / sid / "blobs.jsonl").read_text()
     print(

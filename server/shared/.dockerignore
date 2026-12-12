@@ -1,0 +1,8 @@
+**
+!*.py
+!web/
+!web/**
+!freehand_host/
+!freehand_host/**
+**/__pycache__/
+**/*.pyc

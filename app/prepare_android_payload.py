@@ -9,9 +9,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 downloads = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "downloads"
-version = "0.172.0"
+version = "0.177.1"
 packages = [
-    ("c/codex/codex_0.172.0_aarch64.deb", "5998bb3ec96eef82c29c4f9a17f996dc5736d784d286b94df0f0ba9cf7d364c1", {
+    (f"c/codex/codex_{version}_aarch64.deb", "07666586bfd459d47c120bf3bd8def3e19968da2a2c397f8fab6f3acb2ba29b0", {
         "bin/codex": "payload/libcodex.so", "bin/codex-code-mode-host": "payload/libcodex-codehost.so",
         "share/doc/codex/LICENSE": "assets/CODEX-LICENSE", "share/doc/codex/NOTICE": "assets/CODEX-NOTICE"}),
     ("o/openssl/openssl_1:3.6.5_aarch64.deb", "a2fb7856875e63ef6b90442752e05974813372c3ca86d2513a78ea43c67a0f8b", {

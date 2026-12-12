@@ -50,6 +50,8 @@ while not Path("/tmp/phone-result").exists():
     time.sleep(.1)
 import json
 receipt=json.loads(Path("/tmp/phone-result").read_text())
+assert all(body["model"] == "gpt-6.3-astra" and body["reasoning"]["effort"] == "high"
+           for _, _, body in server.requests[1:])
 call("bind","phone",**phone,session=receipt["sid"])
 call("update","phone",**phone,state="completed",native=receipt["native"],answer=receipt["answer"])
 assert web_turn("read the phone response")["answer"] == "web after phone"
@@ -93,7 +95,7 @@ class Client:
         tid = self.call(
             "turn/start",
             threadId=sid,
-            model="fixture",
+            model="gpt-6.3-astra",
             effort="high",
             input=[dict(type="text", text=prompt)],
             sandboxPolicy=dict(
@@ -241,6 +243,9 @@ def run(apk, base):
         assert previous == "web before phone"
         client = Client(args)
         try:
+            catalog = client.call("model/list", limit=100)["data"]
+            astra = next(m for m in catalog if m["model"] == "gpt-6.3-astra" and not m.get("hidden"))
+            assert "high" in {e["reasoningEffort"] for e in astra["supportedReasoningEfforts"]}
             sid = client.call(
                 "thread/start",
                 cwd="/sandbox/work",

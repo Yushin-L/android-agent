@@ -21,7 +21,20 @@ python3 /home/opc/android-agent/server/shared/enable-github-login.py
 
 전환한 웹에서 **GitHub로 로그인**을 누른다. 허용 계정은 Yushin-L의 숫자 ID 98385516이다. 서버는 브라우저에 8시간 세션을 발급한다. 전환 시 이전 웹 키와 초대 링크는 만료된다. **설정 → 웹 로그아웃**은 해당 브라우저 세션을 종료한다. 연결된 폰은 계속 사용할 수 있다. **설정 → 휴대폰 연결**에서 해제하거나 5분간 유효한 6자리 코드로 폰을 교체할 수 있다.
 
-웹의 **설정 → 에이전트 계정 → 계정 연결**에서 Ubuntu용 ChatGPT 로그인을 시작한다. [원격 서버에서 로그인할 때](https://developers.openai.com/siwc/token-sharing-open-source/self-hosted-vms)는 브라우저가 실행되는 컴퓨터의 루프백 포트를 컨테이너의 같은 포트로 전달하고 **ChatGPT에서 승인**을 누른다. 예를 들어 클러스터 접근 권한이 있는 컴퓨터에서 화면에 표시된 포트가 1455라면 `kubectl -n android-agent-download port-forward --address 127.0.0.1 deployment/shared-codex 1455:1455`를 사용한다. 연결을 확인한 후 전달을 종료한다. Android에서는 기기에서 따로 승인한다.
+### PC에서 웹용 ChatGPT 계정 연결
+
+웹 소유자 로그인과 Ubuntu의 ChatGPT 연결은 별개다. Android 앱이나 휴대폰 연결은 필요 없다.
+
+1. PC의 기본 브라우저로 공유 웹에 로그인한다. **설정 → 에이전트 계정 → PC 로그인 도우미 다운로드**를 누른다.
+2. 파일을 받은 폴더의 터미널에서 Windows는 `py -I freehand_login.py`, macOS와 Linux는 `python3 -I freehand_login.py`를 실행한다. Python 3 표준 라이브러리만 사용한다.
+3. 직접 실행한 도우미가 연 탭에서 서버 주소를 확인하고 **ChatGPT에서 승인**을 누른다. 기본 브라우저가 다르면 도우미에 표시된 시작 주소를 이 PC에서 공유 웹에 로그인한 브라우저로 연다. 승인 중에는 터미널을 열어 둔다.
+4. 10분 안에 같은 탭에서 승인을 마친다. 연결 결과는 브라우저에 표시되고 PC 도우미는 응답을 받은 후 종료된다. 시간 초과 또는 잘못된 브라우저에서 시작한 경우 웹의 **연결 취소**를 누르고 도우미를 다시 실행한다. 콜백 주소를 복사하거나 채팅에 올리지 않는다.
+
+[OpenAI 오픈소스 로그인](https://developers.openai.com/siwc/token-sharing-open-source/sign-in)은 브라우저가 실행 중인 PC의 루프백 주소로 돌아온다. 도우미는 이 PC의 임시 포트 한 개를 사용한다. 웹 탭에서 승인 응답을 원래의 로그인 세션으로 전달하며 Ubuntu에서 코드 교환, ID 토큰 서명·발급자·대상·만료·nonce 검증, 토큰 저장과 갱신을 처리한다. 계정 토큰은 도우미에 저장되지 않는다.
+
+### 포트 전달을 사용하는 경우
+
+도우미 대신 **SSH 포트 전달로 연결**을 선택했다면 브라우저가 실행되는 PC의 루프백 포트를 컨테이너의 같은 포트로 전달하고 **ChatGPT에서 승인**을 누른다. 예를 들어 클러스터 접근 권한이 있는 컴퓨터에서 화면에 표시된 포트가 1455라면 `kubectl -n android-agent-download port-forward --address 127.0.0.1 deployment/shared-codex 1455:1455`를 사용한다. 연결을 확인한 후 전달을 종료한다. Android에서는 기기에서 따로 승인한다.
 
 운영 주소는 https://168.107.63.17/shared/ 이다. k3s의 `android-agent-download/shared-codex` Deployment가 Ubuntu 컨테이너 한 개를 관리한다. Traefik은 Kubernetes Service를 거쳐 Pod의 HTTP 서버로 요청을 보낸다. 이 브랜치의 서버는 각 웹 턴을 FreeHand 프로세스에 전달한다.
 

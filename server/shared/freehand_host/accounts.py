@@ -10,9 +10,10 @@ else:
 
 
 class Accounts:
-    def __init__(self, notify=None):
+    def __init__(self, notify=None, *, verify_signature=None):
         self.store = auth.Store()
         self.notify = notify
+        self.verify_signature = verify_signature
         self.lock = threading.RLock()
         self.pending = None
         self.url = ""
@@ -26,7 +27,7 @@ class Accounts:
                 return {"state": "connected"}
             return {"state": "ended" if self.failed else "idle"}
 
-    def start(self):
+    def start(self, *, callback_factory=auth._Callback):
         with self.lock:
             if self.pending:
                 raise ValueError("Already signing in")
@@ -51,6 +52,8 @@ class Accounts:
                     notify=lambda _: None,
                     port=0 if self.notify else 1455,
                     cancelled=stopped,
+                    callback_factory=callback_factory,
+                    verify_signature=self.verify_signature,
                 )
                 ok = account["plan_usage"]
             except Exception:
@@ -68,7 +71,7 @@ class Accounts:
         threading.Thread(target=run, daemon=True).start()
         ready.wait(5)
         with self.lock:
-            if not self.url:
+            if not self.pending or self.pending[0] != login_id or not self.url:
                 self.cancel(login_id)
                 raise RuntimeError("Cannot start sign-in")
             return {"loginId": login_id, "authUrl": self.url, "type": "chatgpt"}

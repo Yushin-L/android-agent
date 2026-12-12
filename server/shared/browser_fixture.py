@@ -10,6 +10,28 @@ from device_login import DeviceLogin
 from github_login import new_session
 from store import initialize, rotate, transaction
 
+
+class TestIssuer:
+    """Local signing key for the offline browser and registration tests."""
+    def __init__(self):
+        from cryptography.hazmat.primitives.asymmetric import rsa
+        from freehand_host.upstream import auth
+        self.key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        numbers = self.key.public_key().public_numbers()
+        self.keys = [dict(kid="fixture", kty="RSA", alg="RS256", use="sig",
+                          n=auth.b64url(numbers.n.to_bytes(256, "big")),
+                          e=auth.b64url(numbers.e.to_bytes(3, "big")))]
+
+    def sign(self, claims):
+        from cryptography.hazmat.primitives import hashes
+        from cryptography.hazmat.primitives.asymmetric import padding
+        from freehand_host.upstream import auth
+        header = auth.b64url(b'{"alg":"RS256","kid":"fixture"}')
+        data = header+"."+auth.b64url(json.dumps(claims).encode())
+        signature = self.key.sign(data.encode(), padding.PKCS1v15(), hashes.SHA256())
+        return data+"."+auth.b64url(signature)
+
+
 if __name__=="__main__":
     with tempfile.TemporaryDirectory() as folder:
         os.environ["FREEHAND_HOME"]=str(Path(folder)/"freehand")
@@ -27,6 +49,25 @@ if __name__=="__main__":
         server.origin=f"http://127.0.0.1:{server.server_port}"
         server.db_path=Path(folder)/"test.db"
         server.device_login=DeviceLogin()
+        if os.getenv("TEST_PC_LOGIN"):
+            import time
+            import device_login
+            from urllib.parse import parse_qs, urlsplit
+            from freehand_host.upstream import auth
+            issuer = TestIssuer()
+            device_login.signing_keys = lambda: issuer.keys
+
+            def exchange(url, fields):
+                assert fields["code"] == "fixture-only"
+                authorize = server.device_login.accounts.status()["url"]
+                query = parse_qs(urlsplit(authorize).query)
+                assert fields["redirect_uri"] == query["redirect_uri"][0]
+                claims = dict(iss=auth.auth_base(), aud="issued", nonce=query["nonce"][0],
+                              sub="demo", exp=time.time()+600)
+                return dict(access_token="test", refresh_token="test", scope=auth.PLAN_SCOPE,
+                            expires_in=3600, id_token=issuer.sign(claims))
+
+            auth.post_form = exchange
         server.read_models=lambda: [dict(id="fixture",name="Fixture",default=True,defaultEffort="low",efforts=["low","high"])]
         initialize(server.db_path)
         with transaction(server.db_path) as db:

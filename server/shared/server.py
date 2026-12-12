@@ -26,6 +26,7 @@ MIME={"swallow.svg":"image/svg+xml","browser.js":"text/javascript","browser.css"
 
 
 MIME.update({"terminal.js":"text/javascript", "terminal.css":"text/css",
+             "connect.html":"text/html; charset=utf-8", "connect.js":"text/javascript",
              "terminal-frame.html":"text/html; charset=utf-8", "terminal-vendor/xterm.js":"text/javascript",
              "terminal-vendor/fit.js":"text/javascript", "terminal-vendor/xterm.css":"text/css"})
 
@@ -146,6 +147,10 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             return
         file=urlsplit(self.path).path.removeprefix("/shared/") or "index.html"
+        if path=="/shared/freehand_login.py":
+            # Use the configured service origin, never a client-supplied Host header.
+            script=(ASSETS/file).read_text().replace('"__SHARED_ORIGIN__"',json.dumps(self.server.origin))
+            return self.reply(200,script.encode(),"application/octet-stream",filename=file)
         if not self.path.startswith("/shared/") or file not in MIME:
             self.reply(404,b"{}")
             return
@@ -215,12 +220,14 @@ class Handler(BaseHTTPRequestHandler):
                 require(origin==self.server.origin,"출처 확인 실패",403)
             action=data.get("action")
             cookie=None
-            if action in ("model_login", "model_login_status", "model_logout"):
+            if action in ("model_login", "model_login_status", "model_login_complete", "model_logout"):
                 with browser_access.read_access(self.server.db_path) as db:
                     role,_,session=self.credentials(db)
                     require(role=="web" and session and origin==self.server.origin,"웹 소유자 로그인 필요",403)
                 try:
-                    result=self.server.device_login.status(start=action=="model_login",logout=action=="model_logout")
+                    result=self.server.device_login.handle(digest(session),action,data)
+                except Error:
+                    raise
                 except Exception as exc:
                     raise Error(503,"계정 연결을 처리하지 못했습니다.") from exc
                 self.reply(200,json.dumps(result).encode())
@@ -282,6 +289,7 @@ class Handler(BaseHTTPRequestHandler):
                     require(role=="web","웹 로그인 권한 필요",403)
                     db.execute("DELETE FROM web_sessions WHERE digest=?",(digest(session),))
                     self.terminals.logout(digest(session))
+                    self.server.device_login.cancel_session(digest(session))
                     response={}
                     cookie=session_cookie("",0)
                 elif action in ("file_manifest","sync_mkdir","sync_remove","file_rename","file_move","file_info","folder_info","remove_folder"):

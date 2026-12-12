@@ -614,15 +614,17 @@ async function modelLogin(action){
  const ticket=++loginRequest;
  const result=await api(action);
  if(ticket!==loginRequest||!el('preferences').open)return;
- const connected=result.state==='connected';
- el('accountState').textContent=connected?'연결됨':result.state==='waiting'?'연결 중':'미연결';
+ const connected=result.state==='connected',pending=['waiting','pc','exchanging'].includes(result.state),busy=result.state==='busy';
+ el('accountState').textContent=connected?'연결됨':pending||busy?'연결 중':'미연결';
  el('accountState').classList.toggle('connected',connected);
- el('startModelLogin').hidden=connected||result.state==='waiting';
+ el('pcLogin').hidden=el('startModelLogin').hidden=connected||pending||busy;
  const link=el('deviceLink');
  link.hidden=true;link.removeAttribute('href');
- el('modelLogout').hidden=!connected&&result.state!=='waiting';
+ el('modelLogout').hidden=!connected&&!pending;
  el('modelLogout').textContent=connected?'계정 연결 해제':'연결 취소';
- el('modelState').textContent=({idle:'Ubuntu에서 사용할 ChatGPT 계정을 연결하세요.',connected:'이 계정으로 웹 대화의 요청을 실행합니다.',ended:'연결을 마치지 못했습니다. 다시 시도해 주세요.'})[result.state]||'연결 대기 중';
+ el('modelState').textContent=({idle:'웹 계정은 폰과 별도로 연결합니다. 이 브라우저가 열리는 PC에서 도우미를 실행하세요.',
+  pc:'PC 도우미가 연 브라우저에서 10분 안에 승인하세요.',exchanging:'Ubuntu에서 계정 연결을 확인하고 있습니다.',
+  busy:'다른 브라우저에서 계정을 연결하고 있습니다.',connected:'이 계정으로 웹 대화의 요청을 실행합니다.',ended:'연결을 마치지 못했습니다. 다시 시도해 주세요.'})[result.state]||'연결 대기 중';
  if(result.revoked===false)el('modelState').textContent='로그아웃했습니다. 원격 권한 취소는 ChatGPT 설정에서 확인하세요.';
  if(result.state==='waiting'&&result.url){
   const url=new URL(result.url);
@@ -631,13 +633,16 @@ async function modelLogin(action){
   el('modelState').textContent='원격 서버를 쓰면 이 컴퓨터의 127.0.0.1:'+port+'를 Ubuntu 실행 환경의 같은 포트로 전달한 뒤 승인하세요.';
   link.href=url.href;link.hidden=false;
  }
- if(result.state==='waiting')loginTimer=setTimeout(refreshAccount,2000);
+ if(pending||busy)loginTimer=setTimeout(refreshAccount,2000);
 }
 function refreshAccount(){
  modelLogin('model_login_status').catch(error=>{
   el('accountState').textContent='확인 실패';el('accountState').classList.remove('connected');el('modelState').textContent=error.message;
  });
 }
+window.addEventListener('focus',()=>{
+ if(role==='web'&&el('preferences').open&&el('modelSetup').open)refreshAccount();
+});
 for(const [id,action] of [['startModelLogin','model_login'],['modelLogout','model_logout']]){
  on(id,'click',()=>modelLogin(action).catch(error=>{el('modelState').textContent=error.message;}));
 }

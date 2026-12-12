@@ -357,7 +357,9 @@ def check_id_token(id_token: str, client_id: str, nonce: str) -> dict[str, Any]:
 
 def login(store: Store, *, new_account: bool = False, port: int = DEFAULT_PORT,
           open_browser: Callable[[str], Any] | None = None, notify: Callable[[str], Any] = print,
-          timeout: float = 600, cancelled: threading.Event | None = None) -> tuple[dict[str, Any], bool]:
+          timeout: float = 600, cancelled: threading.Event | None = None,
+          callback_factory: Callable[[str, int], Any] = _Callback,
+          verify_signature: Callable[[str], None] | None = None) -> tuple[dict[str, Any], bool]:
     """Run the browser sign-in. Returns (account record, first_sign_in)."""
     host_id = store.host_id()
     existing = None if new_account else store.active()
@@ -365,10 +367,10 @@ def login(store: Store, *, new_account: bool = False, port: int = DEFAULT_PORT,
     client_id = existing["client_id"] if reauth else DYNAMIC_CLIENT_ID
     verifier = b64url(secrets.token_bytes(32))
     state, nonce = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
-    cb = _Callback(state, port)
+    cb = callback_factory(state, port)
     try:
         params = {"client_id": client_id, "response_type": "code", "redirect_uri": cb.redirect_uri,
-                  "scope": SCOPE, "resource": RESOURCE, "state": state, "nonce": nonce,
+                  "scope": SCOPE, "resource": RESOURCE, "state": cb.state, "nonce": nonce,
                   "code_challenge": b64url(hashlib.sha256(verifier.encode()).digest()),
                   "code_challenge_method": "S256", "ext_agent_host_id": host_id}
         if reauth:
@@ -389,6 +391,8 @@ def login(store: Store, *, new_account: bool = False, port: int = DEFAULT_PORT,
         result = cb.result
     finally:
         cb.close()
+    if cancelled and cancelled.is_set():
+        raise AuthError("sign-in cancelled")
     if result.get("error"):
         raise AuthError(f"ChatGPT sign-in was not completed ({result['error']})")
     issued = result.get("client_id")
@@ -407,6 +411,8 @@ def login(store: Store, *, new_account: bool = False, port: int = DEFAULT_PORT,
         raise AuthError(f"code exchange failed (HTTP {exc.code}, {code or 'no error code'}); run `freehand login` again") from None
     if not token.get("id_token"):
         raise AuthError("token response did not contain an ID token")
+    if verify_signature:
+        verify_signature(token["id_token"])
     claims = check_id_token(token["id_token"], issued, nonce)
     if reauth and existing.get("subject") and claims["sub"] != existing["subject"]:
         raise AuthError("signed in as a different account; use `freehand login --new-account` to add it")

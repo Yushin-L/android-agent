@@ -121,6 +121,8 @@ dialog details{border-top:1px solid var(--line);margin-top:.65rem}summary{paddin
 
 #login .primary{display:block;text-align:center;text-decoration:none;border-radius:.65rem;padding:.65rem;font-weight:bold}
 #loginMessage:empty{display:none}
+#pcLogin{display:grid;gap:.7rem;margin:.6rem 0;overflow-wrap:anywhere}
+#pcLogin code{display:block;font-size:.85rem;padding:.4rem;background:var(--side);border-radius:.4rem;user-select:all}
 #app{position:relative;--toolbar-button-size:max(44px,1.2rem);--toolbar-top:.8rem;--toolbar-edge:1rem;--toggle-space:calc(var(--toolbar-button-size) + var(--toolbar-edge) + .5rem)}
 #settings,#toggleFiles{display:grid;place-items:center;inline-size:var(--toolbar-button-size);block-size:var(--toolbar-button-size)}
 #settings{align-self:flex-start}

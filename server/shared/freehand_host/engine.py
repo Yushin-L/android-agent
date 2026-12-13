@@ -13,7 +13,7 @@ from upstream.compaction import SummaryRequest
 from upstream.providers import Responses
 from upstream.agent import Agent, Cancelled, image_part, truncate_middle, write_json
 from catalog import API, credentials
-from commands import run_command
+from commands import android_workspace_matches, run_command
 from wire import Peer
 
 PROMPT = Path(__file__).with_name("upstream") / "prompt.md"
@@ -361,7 +361,9 @@ class HostAgent(Agent):
             policy = self.request.get("sandboxPolicy")
             if not policy or policy.get("type") not in ("workspaceWrite", "dangerFullAccess"):
                 raise ValueError("Missing Android shell policy")
-            if policy["type"] == "workspaceWrite" and policy.get("writableRoots") != [str(session.cwd)]:
+            if policy["type"] == "workspaceWrite" and not android_workspace_matches(
+                session.cwd, policy.get("writableRoots")
+            ):
                 raise ValueError("Workspace mismatch")
             if (
                 self.request.get("approvalPolicy") != "never"

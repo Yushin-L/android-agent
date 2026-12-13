@@ -3,10 +3,26 @@
 import os
 import selectors
 import signal
+import stat
 import subprocess
 import sys
 import time
 from pathlib import Path
+
+
+def android_workspace_matches(cwd, roots):
+    # The app uses getFilesDir(), while the session stores a resolved path.
+    # Compare directory identities, but always execute in the original session cwd.
+    if not isinstance(roots, list) or len(roots) != 1 or not isinstance(roots[0], str):
+        return False
+    root = Path(roots[0])
+    if not root.is_absolute() or ".." in root.parts:
+        return False
+    try:
+        session = cwd.lstat()
+        return stat.S_ISDIR(session.st_mode) and os.path.samestat(session, root.stat())
+    except (OSError, ValueError):
+        return False
 
 
 def ubuntu(cwd, argv, network, **pipes):

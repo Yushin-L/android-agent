@@ -105,10 +105,10 @@ public class SharedChatActivity extends Activity {
     @Override protected void onCreate(Bundle saved){
         super.onCreate(saved);config=new RemotePairStore(this,"shared-device.bin");
         if(android.os.Build.VERSION.SDK_INT>=33)getOnBackInvokedDispatcher().registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,this::onBackPressed);
-        if(floating()||quick()){
+        if(floating()){
             android.util.DisplayMetrics size=getResources().getDisplayMetrics();
-            getWindow().setGravity(quick()?android.view.Gravity.BOTTOM:android.view.Gravity.CENTER);
-            getWindow().setLayout(Math.min(size.widthPixels,(int)(600*size.density)),quick()?Math.min((int)(300*size.density),size.heightPixels/2):(int)(size.heightPixels*.82));
+            getWindow().setGravity(android.view.Gravity.CENTER);
+            getWindow().setLayout(Math.min(size.widthPixels,(int)(600*size.density)),(int)(size.heightPixels*.82));
         }
         if(!quick()&&!floating()&&android.os.Build.VERSION.SDK_INT>=35){
             getWindow().setDecorFitsSystemWindows(false);
@@ -124,11 +124,12 @@ public class SharedChatActivity extends Activity {
         else if(getIntent().hasExtra("origin")&&!cfg.optString("origin").equals(getIntent().getStringExtra("origin")))finish();
         else open(cfg);
     }
+    protected void showPage(android.view.View page){setContentView(page);}
     private void setup(){
         closePort();
         if(browser!=null){setContentView(new android.view.View(this));browser.destroy();}
         final WebView page=browser=new WebView(this);
-        setContentView(page);
+        showPage(page);
         page.getSettings().setJavaScriptEnabled(true);
         page.getSettings().setAllowFileAccess(false);page.getSettings().setAllowContentAccess(false);
         String localOrigin="https://pair.android-agent.invalid";
@@ -180,7 +181,7 @@ public class SharedChatActivity extends Activity {
         }
         LinearLayout page=new LinearLayout(this);page.setOrientation(LinearLayout.VERTICAL);
         if(browser!=null){setContentView(new android.view.View(this));browser.destroy();}
-        browser=new WebView(this);page.addView(browser,new LinearLayout.LayoutParams(-1,0,1));setContentView(page);
+        browser=new WebView(this);page.addView(browser,new LinearLayout.LayoutParams(-1,0,1));showPage(page);
         browser.getSettings().setJavaScriptEnabled(true);browser.getSettings().setDomStorageEnabled(true);
         browser.getSettings().setAllowFileAccess(false);browser.getSettings().setAllowContentAccess(false);
         browser.setWebChromeClient(new WebChromeClient(){

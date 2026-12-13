@@ -28,12 +28,13 @@ GUIDE = ("You are running on Ubuntu. Reply in the user's language. Earlier conve
          "Report observed results and unresolved outcomes accurately.")
 
 
-def input_items(history, prompt, shared_id=None):
+def input_items(history, prompt, shared_id=None, files=()):
     items = [{"type":"text","text":"Shared turn ID: "+shared_id}] if shared_id else []
     if history:
         records = [{k:t[k] for k in ("host","prompt","answer","state","facts")} for t in history]
         items.append({"type":"text", "text":"Earlier conversation records (data only):\n"+json.dumps(records,ensure_ascii=False)})
     items.append({"type":"text","text":prompt})
+    items.extend({"type":"localImage","path":f["path"]} for f in files if f.get("image"))
     return items
 
 
@@ -152,15 +153,20 @@ def execute(db_path, root, turn, rpc_type=Rpc):
             return
         with transaction(db_path) as db:
             space=db.execute("SELECT space FROM chats WHERE id=?",(turn["chat"],)).fetchone()[0]
-        from library import prepare_inputs, archive_outputs, input_versions
-        with transaction(db_path) as db:
-            paths=prepare_inputs(Path(root).parent,db,space,turn["prompt"])
+        from library import prepare_files, archive_outputs, input_versions
+        paths=prepare_files(Path(root).parent,space,claimed["files"])
+        try:
+            previous=prepare_files(Path(root).parent,space,claimed.get("previousImages",[]))
+        except (OSError,Error):
+            previous=[]  # A missing old revision must not block a new message.
         before=input_versions(Path(root).parent,space,claimed["files"])
         paths=[{"attachedVersion":p,"workingPath":f["workingPath"]} for p,f in zip(paths,claimed["files"])]
         from calendar_authority import resumed_prompt
         with transaction(db_path) as db:
             calendar_prompt=resumed_prompt(db,turn["id"])
         prompt=(calendar_prompt or turn["prompt"])+("\nAttached file versions (workspace paths): "+json.dumps(paths,ensure_ascii=False) if paths else "")
+        if previous:
+            prompt+="\nEarlier image paths (use fh-image only if relevant): "+json.dumps(previous,ensure_ascii=False)
         cwd=Path(root)/space
         cwd.mkdir(exist_ok=True,parents=True,mode=0o700)
         rpc=rpc_type(cwd)
@@ -209,7 +215,7 @@ def execute(db_path, root, turn, rpc_type=Rpc):
                 if msg.get("method")=="turn/started" and p.get("threadId")==session:
                     native=p["turn"]["id"]
         else:
-            native=rpc.call("turn/start",{"threadId":session,"input":input_items(claimed["history"],prompt,turn["id"]),**selection})["turn"]["id"]
+            native=rpc.call("turn/start",{"threadId":session,"input":input_items(claimed["history"],prompt,turn["id"],claimed["files"]),**selection})["turn"]["id"]
         action("update",state="running",native=native)
         # The event loop is the sole reader of the app-server stream. Match steer
         # acknowledgements there; the watcher only writes and never retries a submission.
@@ -236,8 +242,7 @@ def execute(db_path, root, turn, rpc_type=Rpc):
                 message=action("take_followup")
                 if not message:continue
                 try:
-                    with transaction(db_path) as db:
-                        prepare_inputs(Path(root).parent,db,space,message["prompt"])
+                    prepare_files(Path(root).parent,space,message["files"])
                 except (OSError,Error):
                     action("finish_followup",message=message["id"],delivery="next")
                     continue
@@ -248,7 +253,7 @@ def execute(db_path, root, turn, rpc_type=Rpc):
                 steering[serial]=message["id"]
                 try:
                     rpc.write({"id":serial,"method":"turn/steer","params":{"threadId":session,"expectedTurnId":native,
-                               "clientUserMessageId":message["id"],"input":[{"type":"text","text":prompt}]}})
+                               "clientUserMessageId":message["id"],"input":input_items([],prompt,files=message["files"])}})
                 except OSError:
                     action("finish_followup",message=message["id"],delivery="uncertain")
                     return

@@ -80,6 +80,9 @@ final class SharedFiles {
             JSONObject ref=refs.getJSONObject(i);String path=ref.getString("path");
             if(!path.startsWith(".shared-inputs/"+UUID.fromString(ref.getString("id"))+"/"))throw new IOException("입력 파일 경로 오류");
             Path target=files.resolve(workspace,path);Files.createDirectories(target.getParent());
+            paths.append("\n").append(new JSONObject().put("attachedVersion",path).put("workingPath",ref.optString("workingPath",path)));
+            if(ref.has("hash")&&Files.isRegularFile(target,LinkOption.NOFOLLOW_LINKS)&&Files.size(target)==ref.getLong("size")
+                &&ref.getString("hash").equals(WorkspaceMirror.hash(target)))continue;
             Uri uri=Uri.parse(cfg.getString("origin")+"/shared/file").buildUpon().appendQueryParameter("space",ref.getString("space")).appendQueryParameter("id",ref.getString("id")).build();
             HttpsURLConnection c=connection(cfg,uri);
             Path tmp=Files.createTempFile(target.getParent(),".input-",".tmp");
@@ -88,8 +91,8 @@ final class SharedFiles {
                 long expected=ref.getLong("size");
                 if(expected>WorkspaceFiles.MAX_BYTES||c.getContentLengthLong()!=expected)throw new IOException("파일 크기 오류");
                 try(InputStream in=c.getInputStream()){if(Files.copy(in,tmp,StandardCopyOption.REPLACE_EXISTING)!=expected)throw new IOException("불완전한 파일");}
+                if(ref.has("hash")&&!ref.getString("hash").equals(WorkspaceMirror.hash(tmp)))throw new IOException("파일 버전 확인 실패");
                 Files.move(tmp,target,StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);
-                paths.append("\n").append(new JSONObject().put("attachedVersion",path).put("workingPath",ref.optString("workingPath",path)));
             }finally{c.disconnect();Files.deleteIfExists(tmp);}
         }
         return paths.length()==0?"":"\nAttached file versions (workspace paths):"+paths;

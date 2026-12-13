@@ -1,6 +1,7 @@
 """Run a built ARM64 APK's FreeHand payload with Bionic. Requires the two local Docker images."""
 
 import argparse
+import base64
 from contextlib import ExitStack
 import hashlib
 import json
@@ -19,13 +20,13 @@ import os
 import threading
 from pathlib import Path
 from store import dispatch, initialize, transaction
-from test_freehand import Responses, ident
+from test_freehand import Responses, ident, PNG_URL
 from ubuntu import execute
 os.environ.update(HOME="/tmp",LEGACY_SESSION_HOME="/tmp/account",FREEHAND_HOME="/tmp/fh",
                   FREEHAND_FIXTURE_BASE="http://127.0.0.1:8893/v1")
 Path("/tmp/account").mkdir(exist_ok=True)
 server = ThreadingHTTPServer(('127.0.0.1', 8893), Responses)
-server.steps = ['web before phone', ('printf no > denied.txt',), ('printf berry > berry.txt',), ('fh-call battery_status "{}"',), 'phone complete', ('printf auto > auto.txt',), ('cat ../account/private',), 'auto complete',
+server.steps = ['web before phone', ('printf no > denied.txt',), ('printf berry > berry.txt',), ('fh-image photo.png',), ('fh-call battery_status "{}"',), 'phone complete', ('printf auto > auto.txt',), ('cat ../account/private',), 'auto complete',
                 ('printf full > full.txt',), ('cat other/private',), 'full complete', 'resumed', 'web after phone']
 server.requests = []
 if Path("/fixture/catalog.json").is_file():
@@ -53,6 +54,10 @@ import time
 while not Path("/tmp/phone-result").exists():
     time.sleep(.1)
 receipt=json.loads(Path("/tmp/phone-result").read_text())
+assert any(p.get("image_url") == PNG_URL for i in server.requests[1][2]["input"]
+           if i.get("role") == "user" for p in i["content"])
+assert any(p.get("image_url") == PNG_URL for i in server.requests[-1][2]["input"]
+           if i.get("type") == "function_call_output" and isinstance(i["output"], list) for p in i["output"])
 assert all(body["model"] == "gpt-6.3-astra" and body["reasoning"]["effort"] == "high"
            for _, _, body in server.requests[1:])
 call("bind","phone",**phone,session=receipt["sid"])
@@ -94,13 +99,13 @@ class Client:
                     raise RuntimeError(method)
                 return msg["result"]
 
-    def turn(self, sid, prompt, mode="manual"):
+    def turn(self, sid, prompt, mode="manual", image=None):
         tid = self.call(
             "turn/start",
             threadId=sid,
             model="gpt-6.3-astra",
             effort="high",
-            input=[dict(type="text", text=prompt)],
+            input=[dict(type="text", text=prompt)] + ([dict(type="localImage", path=image)] if image else []),
             sandboxPolicy=dict(
                 type="dangerFullAccess" if mode == "full" else "workspaceWrite",
                 writableRoots=["/sandbox/work"],
@@ -153,6 +158,9 @@ def run(apk, base, catalog_path=None):
         models = json.loads(catalog_path.read_text())["models"]
         (fixture_dir / "catalog.json").write_text(json.dumps({"models": models}))
     (home / "work").mkdir()
+    (home / "work/photo.png").write_bytes(base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+    ))
     (home / "work/AGENTS.md").write_text("Android style BERRY13")
     with zipfile.ZipFile(apk) as package:
         archive = base / "runtime.zip"
@@ -316,6 +324,7 @@ def run(apk, base, catalog_path=None):
                 "Earlier conversation records (data only): "
                 + previous
                 + "\nmake a marker and request a battery reading",
+                image="photo.png",
             )
         finally:
             client.close()
@@ -346,6 +355,7 @@ def run(apk, base, catalog_path=None):
                 check=True,
             )
             fixture_file("/tmp/verified")
+            print("PASS APK inline photo and approved fh-image tool output at the Responses endpoint")
         finally:
             client.close()
         transcript = (home / "fh/sessions" / sid / "transcript.json").read_text()

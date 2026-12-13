@@ -1,5 +1,7 @@
 """Exercise the actual FreeHand host against an offline Responses server and the workspace sandbox."""
 
+import base64
+import io
 import json
 import os
 import shlex
@@ -14,6 +16,10 @@ from unittest.mock import patch
 
 from store import dispatch, initialize, transaction
 from ubuntu import Rpc, execute, reconcile, read_models
+
+
+PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+PNG_URL = "data:image/png;base64," + PNG
 
 
 def ident():
@@ -142,6 +148,89 @@ class FreeHand(unittest.TestCase):
         self.assertEqual(receipt["state"], "completed", receipt)
         self.assertEqual(self.server.steps, [])
         return receipt
+
+    def upload(self, name, data):
+        import library
+        with transaction(self.db) as db:
+            key = library.ingest(self.root, io.BytesIO(data), len(data))
+            result = library.store_upload(self.root, db, dict(space=self.space, path=name), key, len(data), "phone")
+        return result["id"]
+
+    def test_image_bytes_are_pinned_and_context_cannot_inject_paths(self):
+        name = "첨부/사진 둘.JPG"
+        photo = self.upload(name, base64.b64decode(PNG))
+        other = self.upload("memo.txt", b"memo")
+        invalid = self.upload(name, b"not a picture")
+        prompt = f"inspect shared-file:{photo} shared-file:{other} shared-file:{invalid}"
+        replacement = [dict(type="message", role="user", content=[dict(type="input_image", image_url=name)])]
+        self.turn(prompt, ("fh-context read",), ("fh-context replace " + shlex.quote(json.dumps(replacement)),), "ok")
+        first = self.server.requests[0][2]
+        self.assertNotIn("To view an image, add it as", str(first))
+        self.assertIn("fh-image", str(first))
+        content = next(i["content"] for i in first["input"] if i.get("role") == "user")
+        self.assertEqual([p["image_url"] for p in content if p["type"] == "input_image"], [PNG_URL])
+        self.assertIn("Image not included", content[0]["text"])
+        final = self.server.requests[-1][2]["input"]
+        self.assertEqual(str(final).count(PNG_URL), 1)
+        self.assertIn("Use fh-image", str(final))
+        self.assertIn("Image omitted", str(final))
+        self.assertNotIn(PNG, next((self.root / "fh").rglob("host-turns.json")).read_text())
+        self.assertNotIn(PNG, next((self.root / "fh").rglob("blobs.jsonl")).read_text())
+
+    def test_phone_image_reopened_after_web_watermark(self):
+        name = "사진 한 장.png"
+        photo = self.upload(name, base64.b64decode(PNG))
+        phone = dict(chat=self.chat, id=ident())
+        self.call("send", "phone", **phone, prompt=f"see shared-file:{photo}")
+        phone.update(runner=ident(), harness="freehand")
+        pin = self.call("claim", "phone", **phone)["files"][0]
+        self.assertTrue(pin["image"])
+        self.call("update", "phone", **phone, state="completed", native=ident(), answer="reply")
+        self.upload(name, b"changed")
+        self.turn("move past earlier phone context", "ok")
+        (self.workspace / pin["path"]).unlink()
+        self.turn("check the same photo", ("fh-image " + shlex.quote(pin["path"]),), "inspected")
+        before = self.server.requests[-2][2]["input"]
+        self.assertIn(pin["path"], str(before))
+        self.assertNotIn(PNG_URL, str(before))
+        output = next(i["output"] for i in self.server.requests[-1][2]["input"] if i["type"] == "function_call_output")
+        self.assertEqual(output[-1]["image_url"], PNG_URL)
+        self.assertNotIn(PNG, next((self.root / "fh").rglob("host-turns.json")).read_text())
+        self.assertNotIn(PNG, next((self.root / "fh").rglob("blobs.jsonl")).read_text())
+        self.chat = ident()
+        self.call("chat", id=self.chat, space=self.space, title="other")
+        self.turn("unrelated", "done")
+        self.assertNotIn(pin["path"], str(self.server.requests[-1][2]["input"]))
+
+    def test_delivered_image_followup_handoff_to_phone(self):
+        from ubuntu import input_items
+        photo = self.upload("extra.png", base64.b64decode(PNG))
+        turn = dict(chat=self.chat, id=ident())
+        self.call("send", **turn, prompt="text")
+        turn.update(runner=ident(), harness="freehand")
+        self.call("claim", **turn)
+        mid = ident()
+        self.call("followup", chat=self.chat, parent=turn["id"], id=mid, prompt=f"see shared-file:{photo}")
+        extra = self.call("take_followup", **turn)
+        parts = input_items([], extra["prompt"], files=extra["files"])
+        self.assertEqual(parts[-1], dict(type="localImage", path=f".shared-inputs/{photo}/extra.png"))
+        self.call("finish_followup", **turn, message=mid, delivery="delivered")
+        self.call("update", **turn, state="completed", native=ident(), answer="done")
+        phone = dict(chat=self.chat, id=ident())
+        self.call("send", "phone", **phone, prompt="recheck")
+        claim = self.call("claim", "phone", **phone, runner=ident(), harness="freehand")
+        self.assertEqual(claim["files"], [])
+        self.assertEqual(claim["previousImages"], extra["files"])
+
+    def test_workspace_image_rejects_escapes(self):
+        secret = self.root / "outside.png"
+        secret.write_bytes(base64.b64decode(PNG))
+        (self.workspace / "link.png").symlink_to(secret)
+        self.turn("check boundaries", ("fh-image link.png",), ("fh-image ../../outside.png",),
+                  ("fh-image " + str(secret),), "done")
+        final = str(self.server.requests[-1][2]["input"])
+        self.assertEqual(final.count("Cannot open image"), 3)
+        self.assertNotIn(PNG, final)
 
     def test_account_catalog_without_broker(self):
         self.server.models = [
@@ -358,12 +447,14 @@ class FreeHand(unittest.TestCase):
         self.assertTrue(waiting.wait(10))
         start(two, other, "second conversation")
         self.assertEqual(completed(two)["status"], "completed")
+        (self.workspace / "extra.png").write_bytes(base64.b64decode(PNG))
         one.call(
             "turn/steer",
-            dict(threadId=sid, expectedTurnId=tid, input=[dict(type="text", text="steer OAK522")]),
+            dict(threadId=sid, expectedTurnId=tid, input=[dict(type="text", text="steer OAK522"), dict(type="localImage", path="extra.png")]),
         )
         release.set()
         self.assertEqual(completed(one)["status"], "completed")
+        self.assertIn(PNG_URL, str(self.server.requests[-1][2]["input"]))
         self.assertIn("steer OAK522", str(self.server.requests[-1][2]["input"]))
         waiting.clear()
         release.clear()

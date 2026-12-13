@@ -232,12 +232,61 @@ def pinned_path(row):
     return ".shared-inputs/"+row["id"]+"/"+Path(row["path"]).name
 
 
+def input_files(db,space,prompt):
+    return [dict(id=f["id"],space=space,path=pinned_path(f),workingPath=f["path"],size=f["size"],hash=f["hash"],
+                 image=Path(f["path"]).suffix.lower() in (".jpg",".jpeg",".png",".webp",".gif",".jfif"))
+            for f in referenced(db,space,prompt)]
+
+
+def previous_images(db,space,chat,seq):
+    # A resumed host may already have advanced past an image it received as text only.
+    # Only consider submitted user messages, never generated outputs or another chat.
+    messages=db.execute("""SELECT seq,0 AS extra,prompt FROM turns
+        WHERE chat=? AND seq<? AND state IN ('completed','failed') AND instr(prompt,'shared-file:')
+        UNION ALL SELECT t.seq,f.seq,f.prompt FROM followups f JOIN turns t ON t.id=f.parent
+        WHERE f.chat=? AND t.seq<? AND f.delivery='delivered' AND instr(f.prompt,'shared-file:')
+        ORDER BY 1 DESC,2 DESC""",(chat,seq,chat,seq))
+    for message in messages:
+        images=[f for f in input_files(db,space,message["prompt"]) if f["image"]]
+        if images:
+            remaining=24*1024*1024
+            result=[]
+            for f in images[:10]:
+                if f["size"]<=remaining:
+                    result.append(f)
+                    remaining-=f["size"]
+            return result
+    return []
+
+
 def prepare_inputs(root,db,space,prompt):
+    return prepare_files(root,space,input_files(db,space,prompt))
+
+
+def pin_matches(fd,name,row):
+    try:
+        raw=os.open(name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=fd)
+    except OSError:
+        return False
+    with os.fdopen(raw,"rb") as src:
+        info=os.fstat(raw)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink!=1 or info.st_size!=row["size"]:
+            return False
+        digest=hashlib.sha256()
+        for block in iter(lambda:src.read(131072),b""):
+            digest.update(block)
+        return digest.hexdigest()==row["hash"]
+
+
+def prepare_files(root,space,files):
     notes=[]
-    for row in referenced(db,space,prompt):
-        path=pinned_path(row)
+    for row in files:
+        path=row["path"]
         *parents,name=path.split("/")
         with folder_fd(root,space,parents,True) as fd:
+            if pin_matches(fd,name,row):
+                notes.append(path)
+                continue
             tmp=".pin-"+uuid.uuid4().hex
             with os.fdopen(os.open(tmp,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600,dir_fd=fd),"wb") as out:
                 with (objects(root)/row["hash"]).open("rb") as src:shutil.copyfileobj(src,out)

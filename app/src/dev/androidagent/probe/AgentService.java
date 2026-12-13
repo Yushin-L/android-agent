@@ -287,34 +287,20 @@ public final class AgentService extends Service implements AppServerConnection.L
         if(sharedPhone!=null&&sharedPhone.enqueueMapped(session,text,attachments,null))return;
         throw new IOException("서버 쓰레드를 선택해 주세요");
     }
-    void sendMessage(String workspace,String session,String text,JSONArray attachments,JSONArray history,String sharedId) throws Exception {
+    void sendSharedMessage(String workspace,String session,String text,JSONArray refs,JSONArray history,String sharedId) throws Exception {
         JSONObject w=store.get(workspace);JSONArray entries=w.getJSONArray("sessions");boolean owned=false;
         for(int i=0;i<entries.length();i++)if(session.equals(entries.getJSONObject(i).getString("id")))owned=true;
         if(!owned)throw new IOException("SESSION_NOT_IN_WORKSPACE");
         JSONObject selection=text.trim().equals("/compact")?new JSONObject():ModelSelection.resolve(models(),w.optString("model"),w.optString("effort"));
         loadSession(session);
         probeShellOnce();
-        JSONArray payload=new JSONArray();
-        for(int i=0;i<attachments.length();i++){JSONObject a=attachments.getJSONObject(i);java.nio.file.Path path=files.resolve(workspace,a.getString("path"));if(!java.nio.file.Files.isRegularFile(path))throw new IOException("ATTACHMENT_MISSING");payload.put(new JSONObject(a.toString()).put("absolutePath",imageInput(workspace,path,a.optString("mime"))));}
         if(journal==null)throw new IOException("EXECUTION_JOURNAL_UNAVAILABLE");
         if(sessions.busy(session))throw new IOException("SESSION_BUSY");
         checkRunning();journal.begin(workspace,session,sessions.turnId(session));lifetime.dismiss(session);
         stopRequests.remove(session);
-        try{sessions.send(session,text,selection,payload,history,sharedId);
+        try{sessions.send(session,text,selection,refs,history,sharedId);
             journal.turn(session,new JSONObject().put("id",sessions.turnId(session)).put("status",sessions.status(session)));
-            store.consumeAttachments(workspace,session,attachments);
         }catch(Exception e){uncertain(session);throw e;}
-    }
-    private String imageInput(String owner,java.nio.file.Path path,String mime)throws Exception{
-        if(!mime.startsWith("image/")||mime.equals("image/jpeg")||mime.equals("image/png")||mime.equals("image/webp")||mime.equals("image/gif"))return path.toString();
-        java.io.File converted=new java.io.File(getCacheDir(),"image-"+java.util.UUID.randomUUID()+".jpg");
-        android.graphics.Bitmap bitmap=android.graphics.ImageDecoder.decodeBitmap(android.graphics.ImageDecoder.createSource(path.toFile()),(decoder,info,source)->{
-            decoder.setAllocator(android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE);int width=info.getSize().getWidth(),height=info.getSize().getHeight();float scale=Math.min(1f,4096f/Math.max(width,height));decoder.setTargetSize(Math.max(1,(int)(width*scale)),Math.max(1,(int)(height*scale)));
-        });
-        try{
-            try(java.io.OutputStream out=new java.io.FileOutputStream(converted)){if(!bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG,90,out))throw new IOException("IMAGE_CONVERSION_FAILED");}finally{bitmap.recycle();}
-            try(java.io.InputStream in=new java.io.FileInputStream(converted)){JSONObject item=files.copyIn(owner,path.getFileName().toString()+".jpg",in,()->destroyed);return files.resolve(owner,item.getString("path")).toString();}
-        }finally{converted.delete();}
     }
     public String createWorkspace(String name) throws Exception {
         JSONObject cfg=sharedPhone.connected();

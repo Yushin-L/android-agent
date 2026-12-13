@@ -2,7 +2,6 @@
 
 import base64
 import json
-import mimetypes
 import os
 import shlex
 import stat
@@ -12,7 +11,7 @@ from pathlib import Path
 
 from upstream.compaction import SummaryRequest
 from upstream.providers import Responses
-from upstream.agent import Agent, Cancelled, truncate_middle, write_json
+from upstream.agent import Agent, Cancelled, image_part, truncate_middle, write_json
 from catalog import API, credentials
 from commands import run_command
 from wire import Peer
@@ -26,7 +25,10 @@ Use hosted tools only when the user's task calls for them. For a generated image
 If the user requests delegation, fh-delegate 'TASK AND MATERIAL' asks a separate model call for an independent
 read-only analysis. Supply the relevant material and summarize the result in the main conversation.
 fh-call NAME '{"key":"value"}' invokes a listed tool on this host.
-fh-context read returns your editable transcript.json. fh-context replace '<JSON array of items>' replaces
+fh-image 'workspace-relative path' opens a PNG, JPEG, GIF or WebP as visual input. Use it for a relevant
+earlier attachment (prefer its .shared-inputs path) or workspace image if you need to see the pixels.
+Never put paths or image bytes in fh-context. If an image is unavailable, say so before drawing conclusions.
+fh-context read returns your editable transcript.json with images omitted. fh-context replace '<JSON array of items>' replaces
 the saved items of this session. Keep important user constraints. The host preserves its separate user-visible
 turn ledger. Ordinary shell commands operate in the workspace under the host's execution policy.
 """
@@ -92,24 +94,45 @@ class HostResponses(Responses):
         return super().digest(dict(response, output=output), keep_reasoning)
 
 
+IMAGE_LIMIT = 24 * 1024 * 1024
+
+
+def workspace_image(cwd, relative, limit=IMAGE_LIMIT):
+    data = workspace_file(cwd, relative, limit)
+    part = image_part(data)
+    if not part:
+        raise ValueError("Expected PNG, JPEG, GIF or WebP")
+    return part, len(data)
+
+
+def context_without_images(item):
+    if item.get("type") == "input_image":
+        return {"type": "input_text", "text": "[Image omitted from context view. Reopen with fh-image.]"}
+    return item
+
+
+def validate_context(item):
+    if item.get("type") == "input_image":
+        raise ValueError("Use fh-image to open a workspace image, not fh-context replace")
+    return item
+
+
 def checked_input(items, cwd):
     text, images = [], []
+    remaining = IMAGE_LIMIT
     for item in items:
         if item["type"] == "text":
             text.append(item["text"])
         elif item["type"] == "localImage":
             path = Path(item["path"])
             relative = path.relative_to(cwd) if path.is_absolute() else path
-            mime = mimetypes.guess_type(path.name)[0] or ""
-            if not mime.startswith("image/"):
-                raise ValueError("Unsupported image")
-            images.append(
-                {
-                    "type": "input_image",
-                    "image_url": f"data:{mime};base64,"
-                    + base64.b64encode(workspace_file(cwd, relative, 24 * 1024 * 1024)).decode("ascii"),
-                }
-            )
+            try:
+                image, size = workspace_image(cwd, relative, remaining)
+            except ValueError as exc:
+                text.append(f"Image not included ({exc}): {relative}. Use fh-image if needed.")
+                continue
+            remaining -= size
+            images.append(image)
         else:
             raise ValueError("Unsupported input")
     return "\n\n".join(text), images
@@ -309,9 +332,10 @@ class HostAgent(Agent):
             if parts == ["fh-tools"]:
                 return json.dumps(list(self.specs.values()), ensure_ascii=False)
             if parts == ["fh-context", "read"]:
-                return (self.h / "transcript.json").read_text()
+                context = json.loads((self.h / "transcript.json").read_text(), object_hook=context_without_images)
+                return json.dumps(context, ensure_ascii=False)
             if len(parts) == 3 and parts[:2] == ["fh-context", "replace"]:
-                items = json.loads(parts[2])
+                items = json.loads(parts[2], object_hook=validate_context)
                 if not isinstance(items, list) or not all(isinstance(i, dict) for i in items):
                     raise ValueError("Expected transcript items")
                 write_json(self.h / "transcript.json", {"items": items})
@@ -352,14 +376,29 @@ class HostAgent(Agent):
                     session.item(self.turn, dict(item, status="declined"))
                     return "Command declined"
         self._check_cancel()
-        code, output = run_command(
-            session.cwd,
-            cmd,
-            timeout,
-            android=session.host.android,
-            network=session.options.get("permissions") == "shared",
-            cancel=self._cancel,
-        )
+        image = None
+        if name == "fh-image":
+            try:
+                parts = shlex.split(cmd)
+                if len(parts) != 2:
+                    raise ValueError("Usage: fh-image 'workspace-relative path'")
+                path = Path(parts[1])
+                if any(p.startswith(".") and not (i == 0 and p == ".shared-inputs")
+                       for i, p in enumerate(path.parts)):
+                    raise ValueError("Invalid image path")
+                image, size = workspace_image(session.cwd, path)
+                code, output = 0, f"Opened image ({size} bytes)"
+            except (OSError, ValueError) as exc:
+                code, output = 1, f"Cannot open image: {exc}"
+        else:
+            code, output = run_command(
+                session.cwd,
+                cmd,
+                timeout,
+                android=session.host.android,
+                network=session.options.get("permissions") == "shared",
+                cancel=self._cancel,
+            )
         self._check_cancel()
         session.item(
             self.turn,
@@ -370,6 +409,8 @@ class HostAgent(Agent):
                 aggregatedOutput=output[-16000:],
             ),
         )
+        if image:
+            return [{"type": "input_text", "text": output}, image]
         return truncate_middle(output, 40000, None) + f"\n[exit {code}]"
 
     def host_tool(self, name, arguments):

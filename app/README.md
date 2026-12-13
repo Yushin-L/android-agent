@@ -1,6 +1,6 @@
 # Android app
 
-제품 소스의 빌드 진입점이다. GUI 작업 공간·FreeHand 세션·지속 연결·네이티브 화면을 포함한다. 이 브랜치의 후보는 [0.43.4-freehand / versionCode 97](https://github.com/Yushin-L/android-agent/issues/107)이다. [배포 및 검증 #62](https://github.com/Yushin-L/android-agent/issues/62#issuecomment-7554726723). 공유 웹의 **설정 → 휴대폰 연결**에서 발급받은 6자리 코드를 앱의 **설정 → 서버 연결 → 휴대폰 연결**에 입력한다. [공유 서버 연결 안내](../server/shared/README.md). 피드백과 스킬 저장소는 기존 서버 인증을 함께 사용한다. **설정 → 인증정보**에서 기기 전용 또는 웹과 폰에서 사용할 토큰을 등록한다. 캘린더 변경은 아래 절과 [#45](https://github.com/Yushin-L/android-agent/issues/45)를 따르며, 0.11.1 기준 기능·검증 현황은 [기준선 정리 #44](https://github.com/Yushin-L/android-agent/issues/44)를 따른다. 아래 버전별 절은 당시 변경 기록이다.
+제품 소스의 빌드 진입점이다. GUI 작업 공간·FreeHand 세션·지속 연결·네이티브 화면을 포함한다. 이 브랜치의 후보는 [0.43.5-freehand / versionCode 98](https://github.com/Yushin-L/android-agent/issues/47)이다. [배포 및 검증 #62](https://github.com/Yushin-L/android-agent/issues/62#issuecomment-7554726723). 공유 웹의 **설정 → 휴대폰 연결**에서 발급받은 6자리 코드를 앱의 **설정 → 서버 연결 → 휴대폰 연결**에 입력한다. [공유 서버 연결 안내](../server/shared/README.md). 피드백과 스킬 저장소는 기존 서버 인증을 함께 사용한다. **설정 → 인증정보**에서 기기 전용 또는 웹과 폰에서 사용할 토큰을 등록한다. 캘린더 변경은 아래 절과 [#45](https://github.com/Yushin-L/android-agent/issues/45)를 따르며, 0.11.1 기준 기능·검증 현황은 [기준선 정리 #44](https://github.com/Yushin-L/android-agent/issues/44)를 따른다. 아래 버전별 절은 당시 변경 기록이다.
 진행과 완료 증거: https://github.com/Yushin-L/android-agent/milestone/3
 
 페어링한 서버에 같은 계정을 연결하려면 [휴대폰에서 웹용 ChatGPT 계정 연결](../server/shared/README.md#휴대폰에서-웹용-chatgpt-계정-연결)을 따른다. 앱의 **웹 계정 연결**에서 서버와 확인 번호를 대조하고 별도로 승인한다.

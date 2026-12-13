@@ -13,6 +13,7 @@ style=next(s for s in E.parse(root/'res/values/styles.xml').getroot().findall('s
            if '@style/'+s.get('name')==panel.get(a+'theme'))
 attrs={item.get('name'):item.text for item in style.findall('item')}
 assert attrs['android:windowIsTranslucent']=='true' and attrs['android:windowIsFloating']=='false'
+assert attrs['android:windowBackground']=='@android:color/transparent' and attrs['android:backgroundDimEnabled']=='false'
 w=E.parse(root/'res/xml/chat_widget.xml').getroot();assert w.get(a+'resizeMode')=='horizontal|vertical';assert w.get(a+'widgetCategory')=='home_screen'
 l=E.parse(root/'res/layout/chat_widget.xml').getroot();assert list(l.iter('ListView'));assert not list(l.iter('EditText'))
 print('PASS widget contracts: resizable scrollable home widget, private input Activity, protected collection service; no launcher takeover')

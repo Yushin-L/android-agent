@@ -36,7 +36,14 @@ final class DeviceSettingsSheet {
                         try{
                             JSONObject request=new JSONObject(message.getData());String action=request.getString("action");
                             if(action.equals("back")){dialog.dismiss();return;}
-                            if(busy)return;busy=true;
+                            if(busy)return;
+                            if(page.equals("account")&&action.equals("webLink")){
+                                service.webLink.show(host);
+                                p.postMessage(new WebMessage(new JSONObject().put("message",service.account)
+                                    .put("connected","ChatGPT 연결됨".equals(service.account)).toString()));
+                                return;
+                            }
+                            busy=true;
                             JSONObject fields=request.getJSONObject("fields"),state=new JSONObject();
                             service.submit(()->execute(action,fields,state),error->{
                                 busy=false;if(port!=p||!dialog.isShowing())return;

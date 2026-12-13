@@ -325,6 +325,8 @@ class Host:
                 raise ValueError("Invalid probe")
             code, output = run_command(p["cwd"], p["command"][2], 5, android=True)
             result = {"exitCode": code, "stdout": output, "stderr": ""}
+        elif self.android and method in ("account/link/listen", "account/link/cancel"):
+            result = self.accounts.call(method, p)
         elif method in (
             "account/read",
             "account/login/start",

@@ -1,4 +1,4 @@
-"""Owner-only web sign-in. A PC helper or an SSH tunnel receives the loopback redirect."""
+"""Owner-only web sign-in. A paired phone, PC helper or SSH tunnel receives the loopback redirect."""
 
 import base64
 import json
@@ -8,6 +8,7 @@ import threading
 import time
 from urllib.request import Request, build_opener
 
+from browser_access import read_access
 from freehand_host.accounts import Accounts, auth
 from store import require
 
@@ -93,25 +94,112 @@ class BrowserCallback:
         self.done.set()
 
 
+class PhoneLink(BrowserCallback):
+    """One web session invites its currently paired app to receive a new OAuth callback."""
+
+    def __init__(self, path, owner):
+        super().__init__(0, None)
+        self.path = path
+        self.owner = owner
+        with read_access(path) as db:
+            row = db.execute("SELECT digest FROM grants WHERE role='phone'").fetchone()
+        require(row, "먼저 설정에서 휴대폰을 연결하세요.", 409)
+        self.phone = row[0]
+        self.number = f"{secrets.randbelow(1000000):06d}"
+        self.state = secrets.token_urlsafe(32)
+        self.started = False
+
+    def valid(self):
+        if time.monotonic() >= self.deadline:
+            return False
+        with read_access(self.path) as db:
+            return bool(db.execute(
+                """SELECT 1 FROM grants g, web_sessions w
+                   WHERE g.role='phone' AND g.digest=? AND w.digest=? AND w.expires>?""",
+                (self.phone, self.owner, int(time.time())),
+            ).fetchone())
+
+    def check(self):
+        require(self.valid(), "웹 로그인 또는 휴대폰 연결이 만료되었습니다.", 409)
+
+    def open(self, _state, _port):
+        # The listener already knows our random state before opening the browser.
+        return self
+
+    def start(self, accounts, data):
+        require(not self.started, "이미 승인을 진행하고 있습니다.", 409)
+        port, client, subject = data.get("port"), data.get("client"), data.get("subject")
+        require(type(port) is int and 1024 <= port <= 65535, "휴대폰 포트를 확인하세요.")
+        require(isinstance(client, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,256}", client)
+                and client != auth.DYNAMIC_CLIENT_ID, "휴대폰에서 먼저 로그인하세요.")
+        require(isinstance(subject, str) and 0 < len(subject) <= 512 and subject.isprintable(),
+                "휴대폰 계정을 확인하세요.")
+        self.redirect_uri = f"http://127.0.0.1:{port}{auth.CALLBACK_PATH}"
+        self.started = True
+        result = accounts.start(callback_factory=self.open, before_save=self.check,
+                                registration=dict(client_id=client, subject=subject, linked_phone=self.phone))
+        return {"url": result["authUrl"]}
+
+
 class DeviceLogin:
-    def __init__(self):
+    def __init__(self, db_path=None):
+        self.db_path = db_path
         self.accounts = Accounts(verify_signature=verify_signature)
         self.lock = threading.Lock()
         self.owner = None
         self.callback = None
 
+    def _cancel(self):
+        self.accounts.cancel()
+        self.callback = self.owner = None
+
     def cancel_session(self, session):
         with self.lock:
             if self.owner == session:
-                self.accounts.cancel()
+                self._cancel()
+
+    def _status(self):
+        status = self.accounts.status()
+        if isinstance(self.callback, PhoneLink):
+            if self.callback.started and status["state"] != "waiting":
                 self.callback = self.owner = None
+            elif not self.callback.valid():
+                self._cancel()
+                return {"state": "ended"}
+            else:
+                return {"state": "waiting"}
+        if status["state"] != "waiting":
+            self.callback = self.owner = None
+        return status
+
+    def phone(self, phone, action, data):
+        with self.lock:
+            status = self._status()
+            link = self.callback
+            linked = (status["state"] == "connected" and
+                      self.accounts.store.active().get("linked_phone") == phone)
+            if action == "phone_link_disconnect":
+                require(linked, "이 휴대폰에서 연결한 웹 계정이 없습니다.", 409)
+                return {"revoked": self.accounts.logout()}
+            if action == "phone_link_info" and not isinstance(link, PhoneLink):
+                return {"state": "linked" if linked else "idle"}
+            require(isinstance(link, PhoneLink) and link.phone == phone,
+                    "웹에서 휴대폰 로그인을 다시 요청하세요.", 409)
+            if action == "phone_link_info":
+                if link.started:
+                    return {"state": "waiting"}
+                return {"state": "requested", "number": link.number, "request": link.state}
+            require(link.state and data.get("request") == link.state, "승인 요청이 변경되었습니다.", 409)
+            if action == "phone_link_start":
+                return link.start(self.accounts, data)
+            require(action == "phone_link_complete" and link.started, "승인을 먼저 시작하세요.", 409)
+            link.finish(data.get("callback"))
+            return {"state": "exchanging"}
 
     def handle(self, session, action, data):
         with self.lock:
-            status = self.accounts.status()
+            status = self._status()
             waiting = status["state"] == "waiting"
-            if not waiting:
-                self.callback = self.owner = None
             if waiting and session != self.owner:
                 if action == "model_login_status":
                     return {"state": "busy"}
@@ -121,9 +209,14 @@ class DeviceLogin:
                 self.callback = self.owner = None
                 return dict(self.accounts.status(), revoked=revoked)
             if action == "model_login_complete":
-                require(waiting and self.callback is not None, "로그인을 다시 시작하세요.", 409)
+                require(waiting and self.callback is not None and not isinstance(self.callback, PhoneLink), "로그인을 다시 시작하세요.", 409)
                 self.callback.finish(data.get("callback"))
                 return {"state": "exchanging"}
+            if action == "model_phone_login":
+                require(not waiting and status["state"] != "connected", "이미 연결했거나 진행 중입니다.", 409)
+                self.callback = PhoneLink(self.db_path, session)
+                self.owner = session
+                waiting = True
             if action == "model_login" and status["state"] != "connected":
                 require(not waiting, "진행 중인 로그인을 먼저 취소하세요.", 409)
                 self.owner = session
@@ -141,6 +234,10 @@ class DeviceLogin:
                     return {"state": "waiting", "url": login["authUrl"]}
                 self.accounts.start()
                 return self.accounts.status()
+            if waiting and isinstance(self.callback, PhoneLink):
+                if self.callback.done.is_set():
+                    return {"state": "exchanging"}
+                return {"state": "phone", "number": self.callback.number, "started": self.callback.started}
             if waiting and self.callback:
                 return {"state": "exchanging" if self.callback.done.is_set() else "pc"}
             return status

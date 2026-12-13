@@ -63,7 +63,10 @@
 <div class="sizeControls"><span aria-hidden="true">가</span><input id="chatSize" type="range" min="50" max="200" step="5" value="100"><span aria-hidden="true">가</span><button id="resetChatSize" type="button" aria-label="100%로 재설정" title="100%로 재설정">↺</button></div>
 <p id="chatSizePreview" aria-label="채팅 글자 크기 미리보기">대화가 이렇게 보여요.</p>
 <section id="workspaceModel" hidden><h3 id="scopeName"></h3><button id="chooseModel" type="button"><span>모델</span><span id="selectedModel"></span><span aria-hidden="true">›</span></button></section>
-<details id="modelSetup" hidden><summary>에이전트 계정 <span id="accountState" class="connectionState">확인 중</span></summary><p id="modelState" role="status"></p><a id="phoneAccount" href="native-settings?page=account" hidden>계정 관리</a><div id="pcLogin" hidden>
+<details id="modelSetup" hidden><summary>에이전트 계정 <span id="accountState" class="connectionState">확인 중</span></summary><p id="modelState" role="status"></p><a id="phoneAccount" href="native-settings?page=account" hidden>계정 관리</a>
+<button id="startPhoneLogin" type="button" hidden>휴대폰으로 로그인</button>
+<strong id="linkNumber" hidden></strong>
+<div id="pcLogin" hidden>
 <a href="freehand_login.py" download="freehand_login.py">PC 로그인 도우미 다운로드</a>
 <p>Python 3이 설치된 PC에서 다운로드 폴더를 열고 터미널에서 실행하세요. 자동으로 열린 브라우저에서 ChatGPT 승인을 마치면 도우미가 종료됩니다.</p>
 <p>Windows <code>py -I freehand_login.py</code>macOS·Linux <code>python3 -I freehand_login.py</code></p>

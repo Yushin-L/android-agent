@@ -283,6 +283,7 @@ class _Callback:
         self.result: dict[str, str] = {}
         self.done = threading.Event()
         cb = self
+        lock = threading.Lock()
 
         class Handler(BaseHTTPRequestHandler):
             def log_message(self, *a: Any) -> None:
@@ -301,22 +302,26 @@ class _Callback:
 
             def do_GET(self) -> None:
                 url = urllib.parse.urlsplit(self.path)
-                if url.path != CALLBACK_PATH:
+                if (url.scheme or url.netloc or url.path != CALLBACK_PATH or len(self.path) > 16384
+                        or self.headers.get("Host") != f"127.0.0.1:{cb.port}"):
                     self._page(404, "Not found.")
                     return
-                q = {k: v[0] for k, v in urllib.parse.parse_qs(url.query).items()}
-                if q.get("state") != cb.state:              # validate state before anything else
-                    self._page(400, "This sign-in link does not match the pending Freehand sign-in.")
-                    return
+                fields = urllib.parse.parse_qs(url.query, keep_blank_values=True)
+                q = {k: v[0] for k, v in fields.items() if k in {"state", "code", "error", "client_id", "iss"}}
+                with lock:
+                    if (cb.done.is_set() or q.get("state") != cb.state
+                            or q.get("iss", auth_base()) != auth_base()
+                            or ("code" in q) == ("error" in q)
+                            or any(len(fields[k]) != 1 or not v or len(v) > 4096
+                                   or not v.isascii() or not v.isprintable() for k, v in q.items())):
+                        self._page(400, "Invalid or expired sign-in response.")
+                        return
+                    cb.result = q
+                    cb.done.set()
                 if q.get("error"):
                     self._page(400, "ChatGPT was not connected. You can close this window.")
-                elif not q.get("code"):
-                    self._page(400, "The callback did not contain an authorization code.")
-                    q = {"error": "missing_code"}
                 else:
                     self._page(200, "Return to Android Agent to check your connection.")
-                cb.result = q
-                cb.done.set()
 
         try:
             self.server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
@@ -359,10 +364,12 @@ def login(store: Store, *, new_account: bool = False, port: int = DEFAULT_PORT,
           open_browser: Callable[[str], Any] | None = None, notify: Callable[[str], Any] = print,
           timeout: float = 600, cancelled: threading.Event | None = None,
           callback_factory: Callable[[str, int], Any] = _Callback,
+          registration: dict[str, str] | None = None,
+          before_save: Callable[[], None] | None = None,
           verify_signature: Callable[[str], None] | None = None) -> tuple[dict[str, Any], bool]:
     """Run the browser sign-in. Returns (account record, first_sign_in)."""
     host_id = store.host_id()
-    existing = None if new_account else store.active()
+    existing = registration or (None if new_account else store.active())
     reauth = bool(existing and existing.get("client_id"))
     client_id = existing["client_id"] if reauth else DYNAMIC_CLIENT_ID
     verifier = b64url(secrets.token_bytes(32))
@@ -417,16 +424,26 @@ def login(store: Store, *, new_account: bool = False, port: int = DEFAULT_PORT,
     if reauth and existing.get("subject") and claims["sub"] != existing["subject"]:
         raise AuthError("signed in as a different account; use `freehand login --new-account` to add it")
     data = store.load()
-    acct = data["accounts"].get(claims["sub"]) or {}
-    first = not acct.get("client_id")
-    acct.update(subject=claims["sub"], email=claims.get("email"), issuer=claims.get("iss"),
+    # One subject may authorize different workspace registrations on the two hosts.
+    key = next((k for k, v in data["accounts"].items()
+                if v.get("subject", k) == claims["sub"] and v.get("client_id") == issued), None)
+    first = key is None
+    if first:
+        key = claims["sub"] if claims["sub"] not in data["accounts"] else str(uuid.uuid4())
+    acct = dict(subject=claims["sub"], email=claims.get("email"), issuer=claims.get("iss"),
                 client_id=issued, ext_agent_host_id=host_id)
     _apply_token_response(acct, token)
-    data["accounts"][claims["sub"]] = acct
-    data["active"] = claims["sub"]
+    if registration:
+        if not acct["plan_usage"]:
+            raise AuthError("ChatGPT plan permission was not granted")
+        acct["linked_phone"] = registration["linked_phone"]
+    data["accounts"][key] = acct
+    data["active"] = key
     with store._locked():
         if cancelled and cancelled.is_set():
             raise AuthError("sign-in cancelled")
+        if before_save:
+            before_save()
         store.save(data)
     return acct, first
 

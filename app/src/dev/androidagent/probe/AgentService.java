@@ -96,6 +96,10 @@ public final class AgentService extends Service implements AppServerConnection.L
     private final ThreadLocal<Integer> taskGeneration=new ThreadLocal<>();
     private AgentLifetime lifetime;
     SharedPhone sharedPhone;
+    final WebAccountLink webLink=new WebAccountLink(this);
+    JSONObject linkRpc(String action,String request)throws Exception{
+        return rpc().call("account/link/"+action,new JSONObject().put("request",request),15000);
+    }
     RemoteDiagnostics remoteDiagnostics;
     boolean remoteWakeHeld(){return lifetime!=null&&lifetime.wakeHeld();}
     RemotePairStore remotePairs;
@@ -261,6 +265,7 @@ public final class AgentService extends Service implements AppServerConnection.L
     public void logout() throws Exception {
         JSONArray all=store.list();
         for(int i=0;i<all.length();i++){JSONArray ids=all.getJSONObject(i).getJSONArray("sessions");for(int j=0;j<ids.length();j++)if(sessions.busy(ids.getJSONObject(j).getString("id")))throw new IOException("ACTIVE_TURNS");}
+        webLink.clear();
         rpc().call("account/logout",new JSONObject(),15000);loginUrl="";loginId="";refreshAccount();
     }
     public JSONArray models() throws Exception {
@@ -413,6 +418,10 @@ public final class AgentService extends Service implements AppServerConnection.L
     public void answer(Question question,JSONObject response){question.answer.complete(response);changed();}
     @Override public void notification(String method,JSONObject params){
         try {
+            if(method.equals("account/link/completed")){
+                webLink.complete(params);
+                return;
+            }
             if(method.equals("account/login/completed")){
                 if(loginId.equals(params.optString("loginId"))){loginUrl="";loginId="";
                     if(params.optBoolean("success"))submit(this::refreshAccount,e->{if(e!=null)account="계정 확인 실패";});

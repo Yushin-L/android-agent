@@ -48,7 +48,7 @@ if __name__=="__main__":
         if credentials:server.vault=Vault(Path(folder)/"fixture-credentials.sqlite",os.urandom(32))
         server.origin=f"http://127.0.0.1:{server.server_port}"
         server.db_path=Path(folder)/"test.db"
-        server.device_login=DeviceLogin()
+        server.device_login=DeviceLogin(server.db_path)
         if os.getenv("TEST_PC_LOGIN"):
             import time
             import device_login
@@ -57,7 +57,12 @@ if __name__=="__main__":
             issuer = TestIssuer()
             device_login.signing_keys = lambda: issuer.keys
 
-            def exchange(url, fields):
+            auth.get_json = lambda *a, **kw: {"revocation_endpoint":auth.auth_base()+"/revoke"}
+
+            def exchange(url, fields, **kwargs):
+                if url.endswith("/revoke"):
+                    assert fields["token"] == "test"
+                    return {}
                 assert fields["code"] == "fixture-only"
                 authorize = server.device_login.accounts.status()["url"]
                 query = parse_qs(urlsplit(authorize).query)

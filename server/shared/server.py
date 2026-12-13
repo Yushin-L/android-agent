@@ -220,12 +220,19 @@ class Handler(BaseHTTPRequestHandler):
                 require(origin==self.server.origin,"출처 확인 실패",403)
             action=data.get("action")
             cookie=None
-            if action in ("model_login", "model_login_status", "model_login_complete", "model_logout"):
+            phone_link=action in ("phone_link_info", "phone_link_start", "phone_link_complete", "phone_link_disconnect")
+            if phone_link or action in ("model_login", "model_phone_login", "model_login_status", "model_login_complete", "model_logout"):
                 with browser_access.read_access(self.server.db_path) as db:
-                    role,_,session=self.credentials(db)
-                    require(role=="web" and session and origin==self.server.origin,"웹 소유자 로그인 필요",403)
+                    role,native,session=self.credentials(db)
+                    if phone_link:
+                        require(role=="phone" and native and origin is None,"연결된 앱 필요",403)
+                    else:
+                        require(role=="web" and session and origin==self.server.origin,"웹 소유자 로그인 필요",403)
                 try:
-                    result=self.server.device_login.handle(digest(session),action,data)
+                    if phone_link:
+                        result=self.server.device_login.phone(digest(bearer),action,data)
+                    else:
+                        result=self.server.device_login.handle(digest(session),action,data)
                 except Error:
                     raise
                 except Exception as exc:
@@ -394,7 +401,7 @@ def main():
         server=ThreadingHTTPServer((args.listen,args.port),Handler)
     server.github=github
     server.read_models=read_models
-    server.device_login=DeviceLogin()
+    server.device_login=DeviceLogin(path)
     server.db_path,server.origin=path,args.origin
     stop=threading.Event()
     threading.Thread(target=recover_activity,args=(path,root/"workspaces"),daemon=True).start()

@@ -257,6 +257,23 @@ def run(apk, base, catalog_path=None):
             assert login["authUrl"].startswith("https://auth.openai.com/")
             client.call("account/login/cancel", loginId=login["loginId"])
             client.call("account/logout")
+            # The real APK listener handles an offline, synthetic second authorization.
+            (home / "fh/auth.json").write_text(json.dumps({
+                "active":"demo", "accounts":{"demo":dict(subject="demo", client_id="issued",
+                refresh_token="synthetic", plan_usage=True)}}))
+            request = "r"*43
+            info = client.call("account/link/listen", request=request)
+            assert set(info) == {"port", "client", "subject"}
+            assert info["client"] == "issued" and info["subject"] == "demo"
+            callback = f"http://127.0.0.1:{info['port']}/auth/callback?state={request}&code=fixture-only"
+            subprocess.run(["docker", "exec", fixture, "python3", "-c",
+                            "from urllib.request import urlopen; import sys; assert urlopen(sys.argv[1],timeout=3).status == 200",
+                            callback], check=True)
+            assert client.read() == {"method":"account/link/completed", "params":{
+                "request":request, "callback":{"state":request, "code":"fixture-only"}}}
+            assert client.call("account/read")["account"]["type"] == "chatgpt"
+            (home / "fh/auth.json").unlink()
+            print("PASS Android paired login listener and one-shot callback with synthetic account")
             catalog = client.call("model/list", limit=100)["data"]
             astra = next(m for m in catalog if m["model"] == "gpt-6.3-astra" and not m.get("hidden"))
             assert "high" in {e["reasoningEffort"] for e in astra["supportedReasoningEfforts"]}

@@ -965,6 +965,7 @@ public class AgentActivity extends Activity {
     private void settingsAccount(){
         accountView=text(service.account,17);body.addView(accountView);
         button(body,"ChatGPT 로그인",this::login);
+        button(body,"웹 계정 연결",()->service.webLink.show(this));
         button(body,"계정 새로고침",()->service.submit(service::refreshAccount,e->{if(e!=null)toast("계정 확인 실패");render();}));
         button(body,"로그아웃",()->service.submit(service::logout,e->{if(e!=null)toast("진행 중인 대화를 마친 뒤 다시 시도해 주세요");render();}));
     }

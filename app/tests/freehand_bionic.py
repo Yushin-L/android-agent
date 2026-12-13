@@ -13,6 +13,7 @@ import uuid
 import zipfile
 
 SHARED = Path(__file__).resolve().parents[2] / "server/shared"
+APP_WORKSPACE = "/sandbox/app-files/work"
 PROVIDER = """
 from http.server import ThreadingHTTPServer
 import json
@@ -26,7 +27,8 @@ os.environ.update(HOME="/tmp",LEGACY_SESSION_HOME="/tmp/account",FREEHAND_HOME="
                   FREEHAND_FIXTURE_BASE="http://127.0.0.1:8893/v1")
 Path("/tmp/account").mkdir(exist_ok=True)
 server = ThreadingHTTPServer(('127.0.0.1', 8893), Responses)
-server.steps = ['web before phone', ('printf no > denied.txt',), ('printf berry > berry.txt',), ('fh-image photo.png',), ('fh-call battery_status "{}"',), 'phone complete', ('printf auto > auto.txt',), ('cat ../account/private',), 'auto complete',
+server.steps = ['web before phone', ('printf no > denied.txt',), ('printf berry > berry.txt',), ('fh-image photo.png',), ('fh-call battery_status "{}"',), 'phone complete', ('printf auto > auto.txt',), ('cat ../account/private',), ('ls',), ('fh-image photo.png',), 'auto complete',
+                ('printf wrong > wrong.txt',), ('fh-image photo.png',), 'wrong root rejected',
                 ('printf full > full.txt',), ('cat other/private',), 'full complete', 'resumed', 'web after phone']
 server.requests = []
 if Path("/fixture/catalog.json").is_file():
@@ -99,16 +101,17 @@ class Client:
                     raise RuntimeError(method)
                 return msg["result"]
 
-    def turn(self, sid, prompt, mode="manual", image=None):
+    def turn(self, sid, prompt, mode="manual", image=None, root=APP_WORKSPACE):
         tid = self.call(
             "turn/start",
             threadId=sid,
+            cwd=APP_WORKSPACE,
             model="gpt-6.3-astra",
             effort="high",
             input=[dict(type="text", text=prompt)] + ([dict(type="localImage", path=image)] if image else []),
             sandboxPolicy=dict(
                 type="dangerFullAccess" if mode == "full" else "workspaceWrite",
-                writableRoots=["/sandbox/work"],
+                writableRoots=[root],
                 networkAccess=False,
                 excludeTmpdirEnvVar=True,
                 excludeSlashTmp=True,
@@ -158,6 +161,8 @@ def run(apk, base, catalog_path=None):
         models = json.loads(catalog_path.read_text())["models"]
         (fixture_dir / "catalog.json").write_text(json.dumps({"models": models}))
     (home / "work").mkdir()
+    # Android can return an alias for the parent of the workspace in getFilesDir().
+    (home / "app-files").symlink_to(".", target_is_directory=True)
     (home / "work/photo.png").write_bytes(base64.b64decode(
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
     ))
@@ -310,7 +315,7 @@ def run(apk, base, catalog_path=None):
         try:
             sid = client.call(
                 "thread/start",
-                cwd="/sandbox/work",
+                cwd=APP_WORKSPACE,
                 dynamicTools=[
                     dict(
                         name="battery_status",
@@ -332,11 +337,24 @@ def run(apk, base, catalog_path=None):
         assert not (home / "work/denied.txt").exists()
         client = Client(args)
         try:
-            old = client.call("thread/resume", threadId=sid, cwd="/sandbox/work")["thread"]["turns"]
+            resumed = client.call("thread/resume", threadId=sid, cwd=APP_WORKSPACE)["thread"]
+            assert resumed["cwd"] == "/sandbox/work"
+            old = resumed["turns"]
             assert len(old) == 1 and old[0]["status"] == "completed"
-            for mode in ("auto", "full"):
-                client.turn(sid, "test " + mode, mode)
-                assert (home / ("work/" + mode + ".txt")).read_text() == mode
+            client.turn(sid, "test auto", "auto")
+            assert (home / "work/auto.txt").read_text() == "auto"
+            items = client.call("thread/read", threadId=sid)["thread"]["turns"][-1]["items"]
+            results = {i["command"]: i.get("exitCode") for i in items if i["type"] == "commandExecution"}
+            assert results["ls"] == results["fh-image photo.png"] == 0
+            assert results["cat ../account/private"] != 0
+            client.turn(sid, "test wrong root", "auto", root="/sandbox/account")
+            assert not (home / "work/wrong.txt").exists() and not (home / "account/wrong.txt").exists()
+            transcript = json.loads((home / "fh/sessions" / sid / "transcript.json").read_text())
+            outputs = [i["output"] for i in transcript["items"] if i["type"] == "function_call_output"]
+            assert len(outputs) >= 2 and all("Workspace mismatch" in v for v in outputs[-2:])
+            print("PASS APK workspace alias after restart, ls and fh-image, different workspace rejected")
+            client.turn(sid, "test full", "full")
+            assert (home / "work/full.txt").read_text() == "full"
             client.turn(sid, "resume marker")
             answer = next(i["text"] for i in old[0]["items"] if i["type"] == "agentMessage")
             receipt = json.dumps(dict(sid=sid, native=old[0]["id"], answer=answer))

@@ -6,7 +6,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from freehand_host.commands import run_command
+from freehand_host.commands import android_workspace_matches, run_command
 from freehand_host.egress import target
 
 
@@ -17,6 +17,26 @@ class Commands(unittest.TestCase):
         self.root = Path(temp.name)
         self.workspace = self.root / "work"
         self.workspace.mkdir()
+
+    def test_android_workspace_matches_one_absolute_directory(self):
+        work = self.workspace
+        alias = self.root / "alias"
+        alias.symlink_to(work, target_is_directory=True)
+        other = self.root / "other"
+        other.mkdir()
+        self.assertTrue(android_workspace_matches(work, [str(work)]))
+        self.assertTrue(android_workspace_matches(work, [str(alias)]))
+        for roots in (None, [], str(work), [None], [str(work), str(other)], [str(other)],
+                      [str(self.root)], ["work"], [str(other / ".." / "work")],
+                      [str(work / "missing")], [str(work) + "\0"]):
+            with self.subTest(roots=roots):
+                self.assertFalse(android_workspace_matches(work, roots))
+        alias.unlink()
+        alias.symlink_to(other, target_is_directory=True)
+        self.assertFalse(android_workspace_matches(work, [str(alias)]))
+        work.rmdir()
+        work.symlink_to(other, target_is_directory=True)
+        self.assertFalse(android_workspace_matches(work, [str(work)]))
 
     def test_timeout_output_and_exit(self):
         code, data = run_command(self.workspace, "head -c 90000 /dev/zero; echo last >&2; exit 7", 5)

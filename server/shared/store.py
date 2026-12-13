@@ -474,10 +474,9 @@ def dispatch(db, role, data, native=False):
         message=db.execute("SELECT * FROM followups WHERE parent=? AND delivery IN ('waiting','next','sending') ORDER BY seq LIMIT 1",(key,)).fetchone()
         if not message or message["delivery"]!="waiting" or message["host"]!=role or message["prompt"].strip()=="/compact":
             return {}
-        from library import referenced,pinned_path
+        from library import input_files
         space=one(db,"SELECT space FROM chats WHERE id=?",(chat,))[0]
-        files=[dict(id=f["id"],space=space,path=pinned_path(f),workingPath=f["path"],size=f["size"],hash=f["hash"])
-               for f in referenced(db,space,message["prompt"])]
+        files=input_files(db,space,message["prompt"])
         db.execute("UPDATE followups SET delivery='sending' WHERE id=?",(message["id"],))
         db.execute("UPDATE turns SET rev=rev+1 WHERE id=?",(key,))
         return {"id":message["id"],"prompt":message["prompt"],"files":files}
@@ -516,11 +515,14 @@ def dispatch(db, role, data, native=False):
         for item in history:
             additions=[m[0] for m in db.execute("SELECT prompt FROM followups WHERE parent=? AND delivery='delivered' ORDER BY seq",(item["id"],))]
             if additions:item["prompt"]="\n\n".join([item["prompt"],*additions])
-        from library import referenced, pinned_path
+        from library import input_files, previous_images
         space=one(db,"SELECT space FROM chats WHERE id=?",(chat,))[0]
-        files=[dict(id=f["id"],space=space,path=pinned_path(f),workingPath=f["path"],size=f["size"],hash=f["hash"]) for f in referenced(db,space,turn["prompt"])]
+        files=input_files(db,space,turn["prompt"])
+        prior=[]
+        if turn["prompt"].strip()!="/compact" and not any(f["image"] for f in files):
+            prior=previous_images(db,space,chat,turn["seq"])
         model=db.execute("SELECT model,effort FROM turn_models WHERE turn=?",(key,)).fetchone()
-        return {"session":binding["session"] if binding else "", "history":history,"files":files,"modelSettings":dict(model) if model else None}
+        return {"session":binding["session"] if binding else "", "history":history,"files":files,"previousImages":prior,"modelSettings":dict(model) if model else None}
     require(runner==turn["runner"] and state in ("running","approval","unknown"),"실행 식별자가 다릅니다",409)
     binding_host = role + "/freehand" if turn["harness"]=="freehand" else role
     if action=="bind":

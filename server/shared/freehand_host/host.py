@@ -95,9 +95,12 @@ class Conversation:
                 api_base=self.host.fixture or "https://api.openai.com/v1",
                 reasoning_effort=effort or "medium",
             )
+            # Existing sessions also keep the upstream prompt that suggests editing in image paths.
+            transcript = str(agent.h / "transcript.json")
             agent.prompt = agent.prompt.replace(
-                str(agent.h / "transcript.json"), "the session transcript accessed using fh-context"
-            )
+                f"To view an image, add it as {agent.provider.image_part} to {transcript}; you will see it on the next turn.",
+                "",
+            ).replace(transcript, "the session transcript accessed using fh-context")
             agent.prompt += "\n" + HOST_GUIDE + "\n" + self.options.get("developerInstructions", "")
             if self.host.android:
                 from phone_shell import GUIDE

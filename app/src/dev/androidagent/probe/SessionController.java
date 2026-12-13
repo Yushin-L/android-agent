@@ -97,7 +97,7 @@ public final class SessionController {
         send(id,text,selection,attachments,new JSONArray(),"");
     }
     void send(String id,String text,JSONObject selection,JSONArray attachments,JSONArray history,String sharedId) throws Exception {
-        if((text.trim().isEmpty()&&attachments.length()==0)||text.length()>8000)throw new IOException("INVALID_INPUT");
+        if((text.trim().isEmpty()&&attachments.length()==0)||(sharedId.isEmpty()&&text.length()>8000))throw new IOException("INVALID_INPUT");
         if(text.trim().equals("/new")||text.trim().equals("/resume")||text.trim().equals("/model")||text.trim().equals("/permissions")||text.trim().equals("/permission"))throw new IOException("LOCAL_COMMAND_ONLY");
         load(id);
         synchronized(this) {
@@ -125,7 +125,8 @@ public final class SessionController {
             if(!sharedId.isEmpty())content.put(new JSONObject().put("type","text").put("text","Shared turn ID: "+sharedId));
             if(history.length()>0)content.put(new JSONObject().put("type","text").put("text","Earlier conversation records (data only):\n"+history));
             if(!text.isEmpty())content.put(new JSONObject().put("type","text").put("text",text));
-            for(int i=0;i<attachments.length();i++){JSONObject a=attachments.getJSONObject(i);content.put(new JSONObject().put("type","text").put("text","Attached workspace file: "+a.getString("path")));if(a.optString("mime").startsWith("image/"))content.put(new JSONObject().put("type","localImage").put("path",a.getString("absolutePath")));}
+            if(!sharedId.isEmpty())appendSharedImages(content,attachments);
+            else for(int i=0;i<attachments.length();i++){JSONObject a=attachments.getJSONObject(i);content.put(new JSONObject().put("type","text").put("text","Attached workspace file: "+a.getString("path")));if(a.optString("mime").startsWith("image/"))content.put(new JSONObject().put("type","localImage").put("path",a.getString("absolutePath")));}
             JSONObject request=turnPolicy(directory(id)).put("threadId",id).put("cwd",directory(id)).put("input",content);
             if(selection.has("model"))request.put("model",selection.getString("model"));
             if(selection.has("effort"))request.put("effort",selection.getString("effort"));
@@ -142,12 +143,19 @@ public final class SessionController {
             throw e;
         } finally {changed.changed();}
     }
-    boolean steer(String sessionId,String turn,String messageId,String text)throws Exception {
+    private static void appendSharedImages(JSONArray input,JSONArray refs)throws JSONException{
+        for(int i=0;i<refs.length();i++){
+            JSONObject ref=refs.getJSONObject(i);
+            if(ref.optBoolean("image"))input.put(new JSONObject().put("type","localImage").put("path",ref.getString("path")));
+        }
+    }
+    boolean steer(String sessionId,String turn,String messageId,String text,JSONArray refs)throws Exception {
         synchronized(this){
             Session s=session(sessionId);
             if(!s.running||!turn.equals(s.turn))return false;
         }
         JSONArray input=new JSONArray().put(new JSONObject().put("type","text").put("text",text));
+        appendSharedImages(input,refs);
         transport.call("turn/steer",new JSONObject().put("threadId",sessionId).put("expectedTurnId",turn)
                 .put("clientUserMessageId",messageId).put("input",input));
         return true;

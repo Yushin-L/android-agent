@@ -1,4 +1,4 @@
-"""A lossless record of what the model was sent and what came back, cheap enough to keep for every call.
+"""A diagnostic record of model requests and responses. Inline input images are fingerprinted before tracing.
 
 The trace lives outside every directory the model reads or edits (trace_dir()): it holds the context the model
 removed, so the model must not be able to look it up there. Two files:
@@ -20,7 +20,7 @@ removed, so the model must not be able to look it up there. Two files:
 A request is its frame (everything but the item list: model, instructions, tools, settings) with the item list put
 back under `key`; the list is the first `keep` items of the previous request's list followed by `add`. Retries and
 the usual append-only growth therefore cost a few hashes per call, and the transcript's items are stored once however
-often they are sent. `sha` is the sha256 of json.dumps(request), the bytes sent over HTTP, so rebuild() can be checked.
+often they are sent. `sha` is the sha256 of json.dumps(request), after image redaction, so rebuild() can be checked.
 
 Nothing here is shown to the model; the record only grows (resumed sessions continue it).
 """
@@ -33,6 +33,19 @@ from pathlib import Path
 from typing import Any, Iterator
 
 HOLE = "<items>"                                       # where the item list sits in a stored frame
+
+
+def _trace_images(value: Any) -> Any:
+    # Keep user and tool images in the private session transcript only. Context edits
+    # also call put() directly, so they must use the same representation as requests.
+    if isinstance(value, list):
+        return [_trace_images(v) for v in value]
+    if isinstance(value, dict):
+        url = value.get("image_url")
+        if value.get("type") == "input_image" and isinstance(url, str) and url.startswith("data:"):
+            return {**value, "image_url": "sha256:" + _sha(url)}
+        return {k: _trace_images(v) for k, v in value.items()}
+    return value
 
 
 def trace_dir(root: Path) -> Path:
@@ -93,6 +106,7 @@ class Trace:
     def request(self, body: dict[str, Any], key: str, turn: int, cache_points: list[int] | None = None) -> int:
         """Record a request about to be sent (its items unmarked, *cache_points* beside them); returns its number for
         response()."""
+        body = _trace_images(body)
         hs = [self.put(it) for it in body.get(key) or []]
         keep = 0
         while keep < min(len(hs), len(self.last)) and hs[keep] == self.last[keep]:
@@ -118,7 +132,7 @@ class Trace:
 
     def edit(self, turn: int, when: str, old: list[dict[str, Any]], new: list[dict[str, Any]]) -> None:
         """A context edit: the items before it (`old`, without this turn's tail) and after it (`new`)."""
-        before, after = [self.put(it) for it in old], [self.put(it) for it in new]
+        before, after = [self.put(_trace_images(it)) for it in old], [self.put(_trace_images(it)) for it in new]
         in_before, in_after = set(before), set(after)
         self._write({"kind": "edit", "ts": round(time.time(), 3), "turn": turn, "when": when,
                      "removed": [h for h in before if h not in in_after], "added": [h for h in after if h not in in_before],

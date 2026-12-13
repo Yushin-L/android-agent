@@ -499,11 +499,12 @@ final class SharedPhone {
         if(!message.has("id"))return;
         String messageId=message.getString("id"),delivery="next";
         try{
-            String attached=SharedFiles.inputs(cfg,service.store.owner(session),service.files,message.optJSONArray("files"));
+            JSONArray refs=message.getJSONArray("files");
+            String attached=SharedFiles.inputs(cfg,service.store.owner(session),service.files,refs);
             String prompt=message.getString("prompt")+attached;
             delivery="uncertain";
             CompletableFuture<Boolean> result=new CompletableFuture<>();
-            service.submit(()->result.complete(service.sessions.steer(session,nativeId,messageId,prompt)),
+            service.submit(()->result.complete(service.sessions.steer(session,nativeId,messageId,prompt,refs)),
                     error->{if(error!=null)result.completeExceptionally(error);});
             try{
                 delivery=result.get()?"delivered":"next";
@@ -553,14 +554,24 @@ final class SharedPhone {
                 api(cfg,"update",scope(t).put("runner",marker.getString("runner")).put("state","completed").put("answer","이 기기에서 압축할 대화 문맥이 없습니다."));
                 journal.edit().remove(t.getString("id")).apply();return;
             }
-            service.sendMessage(workspace,session,"/compact",new JSONArray(),new JSONArray(),t.getString("id"));
+            service.sendSharedMessage(workspace,session,"/compact",new JSONArray(),new JSONArray(),t.getString("id"));
             marker.put("native",service.sessions.turnId(session));persist(t.getString("id"),marker);return;
         }
-        String attached=SharedFiles.inputs(cfg,workspace,service.files,claim.optJSONArray("files"));
+        JSONArray refs=claim.getJSONArray("files");
+        String attached=SharedFiles.inputs(cfg,workspace,service.files,refs);
+        JSONArray prior=claim.optJSONArray("previousImages");
+        if(prior!=null&&prior.length()>0){
+            try{
+                SharedFiles.inputs(cfg,workspace,service.files,prior);
+                JSONArray paths=new JSONArray();
+                for(int i=0;i<prior.length();i++)paths.put(prior.getJSONObject(i).getString("path"));
+                attached+="\nEarlier image paths (use fh-image only if relevant): "+paths;
+            }catch(IOException unavailable){/* Old revisions must not block a new request. */}
+        }
         String destination="shared-results/"+t.getString("id");
         service.files.mkdir(workspace,destination);
         String instruction="\nWhen editing a shared file use its workspace-relative workingPath. .shared-inputs contains historical attachment copies. Keep AGENTS.md and skills/ in the workspace root. Save other new deliverables in "+destination+"/ so they appear in the shared file panel.";
-        synchronized(sharedFiles){service.sendMessage(workspace,session,t.getString("prompt")+attached+instruction,new JSONArray(),history,t.getString("id"));}
+        synchronized(sharedFiles){service.sendSharedMessage(workspace,session,t.getString("prompt")+attached+instruction,refs,history,t.getString("id"));}
         marker.put("native",service.sessions.turnId(session));
         persist(t.getString("id"),marker);
     }

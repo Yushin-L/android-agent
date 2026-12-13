@@ -270,7 +270,8 @@ class Responses:
     def strip_images(self, items: list[dict[str, Any]]) -> int:
         removed = 0
         for it in items:
-            content = it.get("content")
+            key = "output" if it.get("type") == "function_call_output" else "content"
+            content = it.get(key)
             if not isinstance(content, list):
                 continue
             kept: list[dict[str, Any]] = []
@@ -280,7 +281,7 @@ class Responses:
                     kept.append({"type": "input_text", "text": IMAGE_REMOVED})
                 else:
                     kept.append(part)
-            it["content"] = kept
+            it[key] = kept
         return removed
 
     def strip_reasoning(self, items: list[dict[str, Any]]) -> int:

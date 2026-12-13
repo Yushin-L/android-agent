@@ -183,6 +183,23 @@ class PhoneLogin(unittest.TestCase):
             self.assertFalse(self.login.accounts.store.path.exists())
             self.assertEqual(self.app.store.active(), self.original)
 
+    def test_separate_registration_for_same_subject(self):
+        store = self.login.accounts.store
+        previous = dict(subject="alice", client_id="other-workspace")
+        store.save({"active":"alice", "accounts":{"alice":previous}})
+        callback = self.begin()
+        self.native("complete", request=self.state, callback=callback)
+        self.wait("connected")
+        self.assertEqual(store.load()["accounts"]["alice"], previous)
+        self.assertEqual(store.active()["client_id"], "issued")
+
+    def test_owner_must_have_paired_phone(self):
+        with transaction(self.path) as db:
+            db.execute("DELETE FROM grants")
+        with self.assertRaises(Error):
+            self.owner("model_phone_login")
+        self.assertEqual(self.owner(), {"state":"idle"})
+
     def test_app_login_required_and_cancel(self):
         request = self.request()
         self.app.call("account/link/listen", {"request":request})

@@ -536,7 +536,9 @@ async function refresh(){
   el('pairState').textContent=list.phoneConnected?'연결됨':'미연결';
   el('disconnectPhone').hidden=phoneApp||!list.phoneConnected;
   el('issuePhone').textContent=list.phoneConnected?'다른 휴대폰 연결':'휴대폰 연결';
+  const pairingChanged=catalog&&catalog.phoneConnected!==list.phoneConnected;
   catalog=list;showCatalog(list);
+  if(pairingChanged&&role==='web'&&el('preferences').open)refreshAccount();
   const current=chat;
   if(current){
    const boundary=Array.from(rows.values()).pop();
@@ -626,7 +628,7 @@ async function modelLogin(action){
  el('modelLogout').hidden=!connected&&!pending;
  el('modelLogout').textContent=connected?'계정 연결 해제':'연결 취소';
  el('modelState').textContent=({idle:catalog?.phoneConnected?'연결된 휴대폰으로 승인하거나 이 PC에서 도우미를 실행하세요.':'PC 도우미를 실행하거나 아래 휴대폰 연결에서 먼저 앱을 연결하세요.',
-  phone:result.started?'휴대폰 브라우저에서 ChatGPT 승인을 마치세요.':'10분 안에 앱 설정 → 계정 → 웹 계정 연결에서 아래 번호를 확인하세요. 앱 0.43.1 이상이 필요합니다.',
+  phone:result.started?'휴대폰 브라우저에서 ChatGPT 승인을 마치세요.':'앱 0.43.1 이상에서 설정 → 에이전트 계정 → 계정 관리 → 웹 계정 연결을 열고 10분 안에 아래 번호를 확인하세요.',
   pc:'PC 도우미가 연 브라우저에서 10분 안에 승인하세요.',exchanging:'Ubuntu에서 계정 연결을 확인하고 있습니다.',
   busy:'다른 브라우저에서 계정을 연결하고 있습니다.',connected:'이 계정으로 웹 대화의 요청을 실행합니다.',ended:'연결을 마치지 못했습니다. 다시 시도해 주세요.'})[result.state]||'연결 대기 중';
  if(result.revoked===false)el('modelState').textContent='로그아웃했습니다. 원격 권한 취소는 ChatGPT 설정에서 확인하세요.';

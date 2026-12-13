@@ -181,7 +181,10 @@ public class SharedChatActivity extends Activity {
         }
         LinearLayout page=new LinearLayout(this);page.setOrientation(LinearLayout.VERTICAL);
         if(browser!=null){setContentView(new android.view.View(this));browser.destroy();}
-        browser=new WebView(this);page.addView(browser,new LinearLayout.LayoutParams(-1,0,1));showPage(page);
+        browser=new WebView(this);
+        // Let the launcher show through the unused part of the widget composer.
+        if(quick())browser.setBackgroundColor(android.graphics.Color.TRANSPARENT);
+        page.addView(browser,new LinearLayout.LayoutParams(-1,0,1));showPage(page);
         browser.getSettings().setJavaScriptEnabled(true);browser.getSettings().setDomStorageEnabled(true);
         browser.getSettings().setAllowFileAccess(false);browser.getSettings().setAllowContentAccess(false);
         browser.setWebChromeClient(new WebChromeClient(){

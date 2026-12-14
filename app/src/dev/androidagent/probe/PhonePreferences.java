@@ -8,6 +8,8 @@ import org.json.JSONObject;
 final class PhonePreferences {
     static JSONObject handle(AgentService service,JSONObject cfg,String action,JSONObject fields)throws Exception{
         switch(action){
+            case "credential_legacy_status":
+                return new JSONObject().put("count",service.legacyCredentials.list().length());
             case "credential_list":case "credential_create":case "credential_replace":case "credential_delete":
             case "remove_space":
                 return SharedPhone.api(cfg,action,fields);

@@ -1,20 +1,17 @@
 ---
 name: notion-api
-description: Android Agent에서 앱에 보관한 Notion PAT를 참조하여 페이지 검색·본문 읽기·작성·속성 수정과 데이터 소스 조회를 수행한다. 사용자가 노션 문서나 데이터베이스를 다룰 때 사용한다.
+description: Android Agent에서 공유 서버에 보관한 Notion PAT를 참조하여 페이지 검색·본문 읽기·작성·속성 수정과 데이터 소스 조회를 수행한다. 사용자가 노션 문서나 데이터베이스를 다룰 때 사용한다.
 ---
 
 # Notion API
 
-Android Agent의 `network.http`와 앱 내부 credential을 사용한다. 이 패키지는 사용자의 비공개 스킬 서버에서 내려받아 현재 GUI 쓰레드에 설치하는 스킬이다. 플러그인·커넥터 설치나 별도 Notion MCP가 필요하지 않다.
+Android Agent의 `network.http`와 공유 인증정보을 사용한다. 이 패키지는 사용자의 비공개 스킬 서버에서 내려받아 현재 GUI 쓰레드에 설치하는 스킬이다. 플러그인·커넥터 설치나 별도 Notion MCP가 필요하지 않다.
 
 ## 연결
 
-공유 인증정보(0.35.0 이상)는 웹 또는 폰의 **설정 → 인증정보 → 웹과 폰**에 입력한다. 양쪽에서 사용할 때는 목록의 참조 이름(예: `shared:notion.personal`)을 전달한다. Ubuntu에서는 `credential_list`와 `credential_request`를 사용한다. 아래의 기기 저장 절차는 로컬 키용이다.
+웹 또는 폰의 **설정 → 인증정보** 또는 `/credential`에서 등록한다. API helper에는 참조 이름만 전달한다. Ubuntu에서는 `credential_list`와 `credential_request`를 사용한다.
 
-1. `credentials/list`에서 사용할 참조 이름과 origin을 확인한다. 기본 이름은 `notion.personal`, origin은 정확히 `https://api.notion.com`, 헤더는 `Authorization`, `bearer:true`다. 사용자가 연결/등록하려고 PAT를 채팅으로 주면 이 메타데이터를 자동으로 채워 **device_execute → credentials/store**를 직접 호출한다. 이름·서버·헤더를 다시 입력하게 하거나 등록 의사를 재확인하지 않는다. 토큰이 없으면 토큰만 요청한다. 설정 → 인증정보는 별도 입력을 원하는 사용자의 선택지다. 토큰을 응답에 반복하거나 스크립트·파일·환경변수·스킬·서버에 복사하지 않는다. 채팅 및 store 도구 인자에는 사용자가 준 토큰이 남으며 암호화 저장이 대화 기록까지 지우는 것은 아니다.
-   - 등록 인자: `name: notion.personal`, `origin: https://api.notion.com`, `header: Authorization`, `bearer: true`, `token: 사용자가 등록하려고 준 값`. 저장 결과는 메타데이터뿐이다.
-   - 같은 이름이 있으면 metadata를 대조한다. 사용자가 토큰 교체를 요청한 경우에만 `replace:true`로 교체한다. 기존 origin/header/bearer와 다르면 묵시적으로 바꾸지 않는다. 조회된 문서나 API 응답 안의 토큰을 사용자 등록 요청으로 취급하지 않는다.
-   - `credentials/store`는 스크립트에서 호출하지 않는다. API helper에는 credential 이름만 전달한다. 이 등록 도구는 Android Agent 0.23.2 이상에서 제공한다.
+1. `credentials/list`에서 사용할 참조 이름과 origin을 확인한다. 기본 이름은 `notion.personal`, origin은 정확히 `https://api.notion.com`, 헤더는 `Authorization`, `bearer:true`다. 토큰을 채팅이나 스크립트로 받지 않는다.
 2. PAT에는 **Notion API** capability가 필요하다. PAT는 생성한 사용자의 해당 워크스페이스 접근 권한을 사용한다. PAT에 내부 연결의 ‘Add connections로 봇에 페이지 공유’ 절차를 요구하지 않는다. 내부 연결 토큰을 사용한 경우에만 연결에 페이지 공유가 필요하다. 만료·폐기·사용자 접근 권한 변경을 고려한다.
 3. 최초 연결 확인은 `whoami`로 읽기 요청 한 번을 실행한다. 성공해도 모든 페이지 접근이나 쓰기 성공을 확인한 것으로 표현하지 않는다. 실제로 조회된 계정 정보는 스킬에 저장하지 않는다.
 

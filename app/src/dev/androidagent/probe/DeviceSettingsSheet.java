@@ -48,7 +48,9 @@ final class DeviceSettingsSheet {
                             service.submit(()->execute(action,fields,state),error->{
                                 busy=false;if(port!=p||!dialog.isShowing())return;
                                 try{
-                                    if(error!=null){state.put("error","요청을 처리하지 못했습니다. 연결 상태와 입력값을 확인하세요.");}
+                                    if(error!=null){state.put("error",page.equals("migrate")?
+                                        ("공유 서버 응답 409".equals(error.getMessage())?"같은 이름이 있어 이전하지 않았습니다.":"처리 결과를 확인할 수 없습니다. 공유 목록과 기존 키를 확인하세요."):
+                                        "요청을 처리하지 못했습니다. 연결 상태와 입력값을 확인하세요.");}
                                     if(error==null&&page.equals("account")&&action.equals("login")){
                                         host.startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(service.loginUrl)));
                                     }
@@ -75,19 +77,18 @@ final class DeviceSettingsSheet {
     }
     private void execute(String action,JSONObject fields,JSONObject state)throws Exception{
         switch(page){
-            case "credentials":
-                CredentialVault vault=service.credentials;
-                synchronized(vault){
-                    if(action.equals("create"))vault.save(fields.getString("name"),fields.getString("origin"),fields.getString("header"),fields.getBoolean("bearer"),fields.getString("token"),false);
-                    else if(action.equals("delete")||action.equals("replace")){
-                        JSONObject selected=null;JSONArray records=vault.list();
-                        for(int i=0;i<records.length();i++){JSONObject item=records.getJSONObject(i);if(item.getString("name").equals(fields.getString("name")))selected=item;}
-                        if(selected==null||!selected.getString("updatedAt").equals(fields.getString("revision")))throw new IOException();
-                        if(action.equals("delete"))vault.remove(selected.getString("name"));
-                        else vault.save(selected.getString("name"),selected.getString("origin"),selected.getString("header"),selected.getBoolean("bearer"),fields.getString("token"),true);
-                    }else if(!action.equals("read"))throw new IOException();
-                    state.put("rows",vault.list()).put("message","이 휴대폰에만 저장됩니다.");
-                }break;
+            case "migrate":
+                CredentialVault vault=service.legacyCredentials;
+                JSONObject cfg=service.sharedPhone.config.read();
+                if(cfg==null||!origin.equals(cfg.getString("origin")))throw new IOException();
+                if(action.equals("transfer")||action.equals("discard")){
+                    vault.retire(fields.getString("name"),fields.getString("revision"),
+                        action.equals("transfer")?(op,data)->SharedPhone.api(cfg,op,data):null);
+                }else if(!action.equals("read"))throw new IOException();
+                JSONArray rows=vault.list();
+                state.put("rows",rows).put("destination",origin).put("message",rows.length()==0?
+                    "이전할 키가 없습니다.":"이전할 키를 선택하세요. 대화에 붙여 넣은 토큰은 폐기하고 새로 발급하세요.");
+                break;
             case "account":
                 if(action.equals("login"))service.login();
                 else if(action.equals("logout"))service.logout();

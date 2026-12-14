@@ -309,10 +309,32 @@ final class SharedPhone {
         return true;
     }
     void close(){mirrorWorker.shutdownNow();poller.shutdownNow();}
+    JSONObject credential(DeviceCapabilities.Call call,String action,JSONObject fields)throws Exception{
+        JSONObject cfg=config.read();
+        if(cfg==null)throw new IOException("SHARED_LINK_REQUIRED");
+        if(call!=null&&(action.equals("credential_list")||fields.optString("credential").equals("shared:google-calendar-personal"))){
+            fields.put("space",sharedSpace(cfg,call.workspace));
+            if(action.equals("credential_request")){
+                // The shared turn and runner are private service state, never model arguments.
+                String mapping=journal.getString("chat:"+call.session,"");
+                for(java.util.Map.Entry<String,?> entry:journal.getAll().entrySet()){
+                    if(!entry.getKey().matches("[a-f0-9-]{36}"))continue;
+                    JSONObject marker=new JSONObject((String)entry.getValue());
+                    if(!call.session.equals(marker.optString("session"))||call.turn.isEmpty()||
+                        !call.turn.equals(marker.optString("native"))||
+                        !mapping.equals(cfg.getString("origin")+"/"+marker.optString("chat")))continue;
+                    if(fields.has("turn"))throw new IOException("AMBIGUOUS_PHONE_TURN");
+                    fields.put("turn",entry.getKey()).put("runner",marker.getString("runner"));
+                }
+                if(!fields.has("turn"))throw new IOException("ACTIVE_PHONE_TURN_REQUIRED");
+            }
+        }
+        return api(cfg,action,fields);
+    }
     static JSONObject api(JSONObject config,String action,JSONObject fields)throws Exception{
         HttpsURLConnection c=(HttpsURLConnection)new URL(config.getString("origin")+(action.startsWith("credential_")?"/shared/credentials":"/shared/api")).openConnection();
         try{
-            c.setConnectTimeout(6000);c.setReadTimeout(15000);c.setInstanceFollowRedirects(false);
+            c.setConnectTimeout(6000);c.setReadTimeout(action.equals("credential_request")?60000:15000);c.setInstanceFollowRedirects(false);
             c.setRequestMethod("POST");c.setDoOutput(true);c.setRequestProperty("Content-Type","application/json");
             c.setRequestProperty("Authorization","Bearer "+config.getString("token"));
             byte[] bytes=fields.put("action",action).put("harness","freehand").toString().getBytes(StandardCharsets.UTF_8);
@@ -570,7 +592,7 @@ final class SharedPhone {
         }
         String destination="shared-results/"+t.getString("id");
         service.files.mkdir(workspace,destination);
-        String instruction="\nWhen editing a shared file use its workspace-relative workingPath. .shared-inputs contains historical attachment copies. Keep AGENTS.md and skills/ in the workspace root. Save other new deliverables in "+destination+"/ so they appear in the shared file panel.";
+        String instruction="\nUse credentials/list for shared credentials, including google-calendar-personal via network.http/request. Never request tokens in chat or use credentials/store. Direct registration to /credential. If Calendar requires authorization ask the user to connect in Settings and retry. When editing a shared file use its workspace-relative workingPath. .shared-inputs contains historical attachment copies. Keep AGENTS.md and skills/ in the workspace root. Save other new deliverables in "+destination+"/ so they appear in the shared file panel.";
         synchronized(sharedFiles){service.sendSharedMessage(workspace,session,t.getString("prompt")+attached+instruction,refs,history,t.getString("id"));}
         marker.put("native",service.sessions.turnId(session));
         persist(t.getString("id"),marker);

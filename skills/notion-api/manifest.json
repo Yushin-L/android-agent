@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "name": "notion-api",
-  "description": "앱에 보관한 Notion PAT로 노션 페이지 검색·읽기·작성·속성 수정 및 데이터 소스 조회. 토큰 대신 credential 이름을 사용하는 Android Agent 스킬.",
+  "description": "공유 서버에 보관한 Notion PAT로 노션 페이지 검색·읽기·작성·속성 수정 및 데이터 소스 조회. 토큰 대신 credential 이름을 사용하는 Android Agent 스킬.",
   "tags": [
     "notion",
     "노션",
@@ -105,5 +105,5 @@
       "checkedAt": "2026-10-04T00:00:00Z"
     }
   ],
-  "appVersionAssumptions": "Android Agent >=0.23.2; credentials v1 direct store of user-provided tokens, Rhino JS and credential-reference network.http; Notion-Version 2026-03-11. Fixture-tested helper; live PAT/API and Android device unverified."
+  "appVersionAssumptions": "Android Agent >=0.43.6; shared credentials from Settings, Rhino JS and credential-reference network.http; Notion-Version 2026-03-11. Fixture-tested helper; live PAT/API and Android device unverified."
 }

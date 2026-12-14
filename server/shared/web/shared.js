@@ -498,7 +498,7 @@ function showCatalog(list){
  const currentSpace=list.spaces.find(s=>s.id===space);
  const calendarSettings=el('calendarSettings');
  if(calendarSettings){
-  calendarSettings.hidden=!currentSpace||role!=='web'||phoneApp;
+  calendarSettings.hidden=!currentSpace||role!=='web'&&!(phoneApp&&query.get('sharedKeys')==='1');
   window.syncCalendarStatus?.(calendarSettings.hidden?'':space);
   calendarSettings.querySelector('a').href='calendar/manage?'+new URLSearchParams({space});
  }
@@ -857,6 +857,7 @@ function commandHints(){
  sizePrompt();updateSend();
  const value=el('prompt').value;
  const commands=[['/new','새 대화'],['/resume','이전 대화'],['/model','모델 설정'],['/compact','이 기기의 대화 문맥 압축'],['/delete','현재 대화 삭제'],['/status','대화 상태'],['/help','명령 목록']];
+ if(role==='web'||phoneApp)commands.push(['/credential','인증정보 등록']);
  if(role==='phone'&&nativeSettings)commands.push(['/permissions','승인 방식']);
  const matches=value.startsWith('/')?commands.filter(([cmd])=>cmd!==value&&cmd.startsWith(value)):[];
  el('commandHints').replaceChildren(...matches.map(([cmd,label])=>{
@@ -865,10 +866,24 @@ function commandHints(){
  }));
  el('commandHints').hidden=!matches.length;
 }
-el('prompt').addEventListener('input',()=>{sessionStorage.setItem(keyFor(chat,'draft'),el('prompt').value);commandHints();});
+// Keep recognized GitHub tokens and registration arguments out of saved drafts and chat turns.
+const githubToken=/(?:github_pat_|ghp_)[A-Za-z0-9_]{16,}/;
+const registration=/^\/credentials?(?:\s|$)/i;
+el('prompt').addEventListener('input',()=>{
+ const value=el('prompt').value;
+ if(/github_pat_|ghp_/.test(value)||registration.test(value.trim()))sessionStorage.removeItem(keyFor(chat,'draft'));
+ else sessionStorage.setItem(keyFor(chat,'draft'),value);
+ commandHints();
+});
 on('composer','submit',async()=>{
  const typed=el('prompt').value.trim(),current=chat,host=role;
  if(!current)return;
+ const pat=typed.match(githubToken);
+ if(pat||registration.test(typed)){
+  el('prompt').value='';sessionStorage.removeItem(keyFor(current,'draft'));commandHints();
+  if(!window.openCredentialForm||el('credentialSetup').hidden)throw Error('전송하지 않았습니다. 설정의 인증정보에서 등록하세요.');
+  window.openCredentialForm(pat?.[0]);return;
+ }
  if(typed==='/status'){
   const last=Array.from(rows.values()).pop();
   el('status').textContent=last?'최근 요청 · '+(labels[last.state]||last.state):'아직 요청이 없습니다.';

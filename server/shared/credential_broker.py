@@ -119,7 +119,7 @@ class Vault:
             sealed = nonce + self.cipher.encrypt(nonce, token.encode(), self.aad(name, origin, header, bearer, revision))
             conn.execute("INSERT OR REPLACE INTO credentials VALUES(?,?,?,?,?,1,?,?)",
                          (name, origin, header, bearer, revision, sealed, int(time.time())))
-            return {}
+            return {"revision": revision} if action=="credential_create" else {}
 
     def request(self, data):
         name = data.get("credential")
@@ -194,13 +194,19 @@ class Handler(BaseHTTPRequestHandler):
                 scope={"turn":data.pop("turn"),"runner":data.pop("runner")}
                 if cal and (named or action=="credential_list"):scope["calendar"]=True
                 context=authorize({},scope)
+            elif cal and (named or action=="credential_list" and "space" in data):
+                scope={"calendar":"phone","space":data.get("space")}
+                if named:
+                    check(action=="credential_request" and data.get("turn") and data.get("runner"),"활성 폰 턴 권한이 필요합니다.",403)
+                    scope.update(turn=data["turn"],runner=data["runner"])
+                context=authorize(self.headers,scope)
             else:
                 authorize(self.headers, {})
             if named and cal is None:
                 with closing(self.server.vault.connect()) as db:
                     named=not db.execute("SELECT 1 FROM credentials WHERE name=?",(NAME,)).fetchone()
             if named:
-                check(self.path=="/turn" and context is not None,"캘린더 요청에는 웹 턴 권한이 필요합니다.",403)
+                check(context and context.get("turn") and action=="credential_request","캘린더 요청에는 활성 턴 권한이 필요합니다.",403)
                 check(cal,"Google 캘린더 OAuth 운영 설정이 필요합니다.",503)
                 check(context.get("origin")==cal.origin,"Google 캘린더 도메인 설정을 확인하세요.",503)
                 value=cal.request(context,data)

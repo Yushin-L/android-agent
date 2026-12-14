@@ -1013,27 +1013,21 @@ public class AgentActivity extends Activity {
         });
     }
     private void settingsCredentials(){
-        if(service.credentials==null){body.addView(text("인증정보를 준비하지 못했습니다.",17));return;}
-        credentialSection(false);
-        credentialSection(true);
-    }
-    private void credentialSection(boolean shared){
-        settingsSection(shared?"웹과 폰":"이 기기만");
-        if(shared&&(service.sharedPhone==null||service.sharedPhone.config.read()==null)){
+        if(service.sharedPhone==null||service.sharedPhone.config.read()==null){
             button(body,"휴대폰 연결",()->{settingsPage="servers";render();});return;
         }
-        button(body,shared?"공유 인증정보 등록":"기기 인증정보 등록",()->editCredential(null,shared));
+        button(body,"인증정보 등록",()->editCredential(null));
         LinearLayout entries=column();body.addView(entries);TextView loading=text("등록된 인증정보 확인 중…",17);entries.addView(loading);
-        final JSONArray[] rows={null};final CredentialVault vault=service.credentials;
-        service.submit(()->rows[0]=shared?service.sharedCredential("credential_list",new JSONObject()).getJSONArray("credentials"):vault.list(),error->{
+        final JSONArray[] rows={null};
+        service.submit(()->rows[0]=service.sharedCredential("credential_list",new JSONObject()).getJSONArray("credentials"),error->{
             if(isDestroyed())return;entries.removeAllViews();
             if(error!=null){entries.addView(text("인증정보를 읽지 못했습니다. 기존 자료는 보존했습니다.",17));return;}
             if(rows[0].length()==0){entries.addView(text("등록된 인증정보가 없습니다.",17));return;}
             for(int i=0;i<rows[0].length();i++)try{
                 JSONObject row=rows[0].getJSONObject(i);String name=row.getString("name");
                 entries.addView(text(name+"\n"+row.getString("origin")+"\n"+row.getString("header")+(row.getBoolean("bearer")?" · Bearer":""),17));
-                button(entries,name+" · 토큰 교체",()->editCredential(row,shared));
-                button(entries,name+" · 삭제",()->new AlertDialog.Builder(this).setTitle("인증정보 삭제").setMessage(name+"을 삭제하면 이를 사용하는 스킬은 다시 등록할 때까지 인증할 수 없습니다. 이미 전송한 요청은 취소되지 않습니다.").setNegativeButton("취소",null).setPositiveButton("삭제",(d,n)->service.submit(()->{if(shared)service.sharedCredential("credential_delete",new JSONObject().put("name",name).put("revision",row.getString("revision")));else vault.remove(name);},e->{if(isDestroyed())return;toast(e==null?"삭제했습니다":"삭제하지 못했습니다");if(screen.equals("settings")&&settingsPage.equals("credentials"))render();})).show());
+                button(entries,name+" · 토큰 교체",()->editCredential(row));
+                button(entries,name+" · 삭제",()->new AlertDialog.Builder(this).setTitle("인증정보 삭제").setMessage(name+"을 삭제하면 이를 사용하는 스킬은 다시 등록할 때까지 인증할 수 없습니다. 이미 전송한 요청은 취소되지 않습니다.").setNegativeButton("취소",null).setPositiveButton("삭제",(d,n)->service.submit(()->{service.sharedCredential("credential_delete",new JSONObject().put("name",name).put("revision",row.getString("revision")));},e->{if(isDestroyed())return;toast(e==null?"삭제했습니다":"삭제하지 못했습니다");if(screen.equals("settings")&&settingsPage.equals("credentials"))render();})).show());
             }catch(Exception ignored){entries.addView(text("항목을 표시하지 못했습니다.",17));}
         });
     }
@@ -1043,8 +1037,7 @@ public class AgentActivity extends Activity {
         field.setSaveEnabled(false);field.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);field.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
         field.setFilters(new InputFilter[]{new InputFilter.LengthFilter(secret?8192:256)});form.addView(field,new LinearLayout.LayoutParams(-1,-2));return field;
     }
-    private void editCredential(JSONObject existing,boolean shared){
-        final CredentialVault vault=service.credentials;if(vault==null)return;
+    private void editCredential(JSONObject existing){
         LinearLayout form=column();
         EditText name=credentialField(form,"참조 이름","예: notion.personal",false);
         EditText origin=credentialField(form,"허용할 서버 주소","예: https://api.notion.com",false);
@@ -1056,7 +1049,7 @@ public class AgentActivity extends Activity {
         if(existing!=null)try{name.setText(existing.getString("name"));origin.setText(existing.getString("origin"));bearer.setChecked(existing.getBoolean("bearer"));header.setText(existing.getString("header"));name.setEnabled(false);origin.setEnabled(false);bearer.setEnabled(false);header.setEnabled(false);}catch(Exception e){toast("항목을 읽지 못했습니다");return;}
         TextView error=text("",17);error.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);form.addView(error);
         ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);scroll.addView(form);
-        AlertDialog dialog=new AlertDialog.Builder(this).setTitle((shared?"웹과 폰 · ":"이 기기만 · ")+(existing==null?"인증정보 등록":"토큰 교체")).setView(dialogContent(scroll)).setNegativeButton("취소",null).setPositiveButton("저장",null).create();
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle((existing==null?"인증정보 등록":"토큰 교체")).setView(dialogContent(scroll)).setNegativeButton("취소",null).setPositiveButton("저장",null).create();
         dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);dialog.setOnDismissListener(d->token.setText(""));dialog.show();
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
             String alias=name.getText().toString().trim(),target=origin.getText().toString().trim(),key=header.getText().toString().trim(),value=token.getText().toString();boolean isBearer=bearer.isChecked();
@@ -1068,7 +1061,6 @@ public class AgentActivity extends Activity {
             }
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setEnabled(false);dialog.setCancelable(false);error.setText("저장 중…");
             service.submit(()->{
-                if(!shared){vault.save(alias,target,key,isBearer,value,existing!=null);return;}
                 JSONObject data=new JSONObject().put("name",alias).put("token",value);
                 if(existing==null)data.put("origin",target).put("header",key).put("bearer",isBearer);
                 else data.put("revision",existing.getString("revision"));

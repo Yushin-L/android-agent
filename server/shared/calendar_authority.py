@@ -23,6 +23,21 @@ def context(handler,db,scope):
     require(len(key)>=32 and secrets.compare_digest(key,handler.headers.get("X-Calendar-Authority","")),
             "캘린더 서비스 권한 필요",403)
     owner=str(handler.server.github.owner)
+    if scope.get("calendar")=="phone":
+        role,native,_=handler.credentials(db)
+        require(role=="phone" and native and not handler.headers.get("Origin"),"연결된 앱이 필요합니다.",403)
+        space=ident(scope,"space")
+        require(db.execute("SELECT 1 FROM spaces WHERE id=? AND id NOT IN (SELECT id FROM removed_spaces)",(space,)).fetchone(),
+                "작업 공간을 찾을 수 없습니다.",404)
+        result=dict(owner=owner,space=space,origin=handler.server.origin,phone=True)
+        if set(scope)=={"calendar","space"}:return result
+        require(set(scope)=={"calendar","space","turn","runner"},"권한 범위 오류")
+        turn=ident(scope,"turn")
+        row=db.execute("""SELECT t.chat FROM turns t JOIN chats c ON t.chat=c.id
+            WHERE t.id=? AND t.host='phone' AND t.runner=? AND t.state='running' AND t.stop=0
+            AND c.space=? AND c.id NOT IN (SELECT id FROM deleted_chats)""",(turn,scope["runner"],space)).fetchone()
+        require(row,"활성 폰 턴 권한이 필요합니다.",403)
+        return dict(result,turn=turn,chat=row["chat"])
     if "calendarSpace" in scope:
         require(set(scope)=={"calendarSpace"},"권한 범위 오류")
         space=ident(scope,"calendarSpace")

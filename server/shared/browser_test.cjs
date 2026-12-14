@@ -66,6 +66,43 @@ const {randomUUID}=require('node:crypto');
   await createSpace('출장');
   if(process.env.TEST_SHARED_CREDENTIALS){
    const selected=await currentSpace(web);
+   const app=await phone.context().newPage();
+   await app.goto(address+'?client=android84&sharedKeys=1&space='+selected);
+   await app.locator('#app').waitFor();
+   await app.evaluate(selected=>{
+    const channel=new MessageChannel();
+    channel.port1.onmessage=({data})=>{
+     const {action,fields,id}=JSON.parse(data);
+     const result=action==='credential_legacy_status'?{count:1}:action==='credential_list'?
+      {credentials:fields.space===selected?[{name:'google-calendar-personal',type:'oauth',status:'connected',account:'fixture@example.test'}]:[]}:{};
+     channel.port1.postMessage(JSON.stringify({id,result}));
+    };
+    window.postMessage('android-agent-settings','*',[channel.port2]);
+   },selected);
+   await app.evaluate(()=>document.getElementById('settings').click());
+   await app.locator('#credentialSetup summary').click();
+   await app.locator('#calendarState').filter({hasText:'연결됨 · fixture@example.test'}).waitFor();
+   await app.locator('#legacyKeys').waitFor();
+   assert.equal(await app.locator('#nativeTools [data-native-page=credentials]').count(),0);
+   await app.getByRole('button',{name:'설정 닫기'}).click();
+   for(const page of [web,app]){
+    const sample='ghp_'+'a'.repeat(36);
+    await page.fill('#prompt','GitHub 등록 '+sample);
+    assert.ok(!await page.evaluate(value=>JSON.stringify(sessionStorage).includes(value),sample));
+    await page.locator('#composer').evaluate(f=>f.requestSubmit());
+    await page.locator('#credentialForm').waitFor();
+    assert.equal(await page.inputValue('#credentialToken'),sample);
+    assert.equal(await page.inputValue('#credentialOrigin'),'https://api.github.com');
+    assert.equal(await page.inputValue('#prompt'),'');
+    await page.getByRole('button',{name:'설정 닫기'}).click();
+    await page.waitForFunction(()=>!document.querySelector('#credentialToken').value);
+    await page.fill('#prompt','/credential');
+    await page.locator('#composer').evaluate(f=>f.requestSubmit());
+    await page.locator('#credentialForm').waitFor();
+    assert.equal(await page.inputValue('#credentialName'),'');
+    await page.getByRole('button',{name:'설정 닫기'}).click();
+   }
+   await app.close();
    let state='connected';
    await web.route('**/shared/calendar/status?*',route=>{
     assert.equal(new URL(route.request().url()).searchParams.get('space'),selected);

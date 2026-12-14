@@ -173,6 +173,9 @@ class Calendar:
                 except CalendarError as exc:
                     if exc.status!=401:raise
                     with db:db.execute("UPDATE cal_connections SET status='reconnect' WHERE owner=? AND space=?",(ctx["owner"],ctx["space"]))
+            if ctx.get("phone"):
+                return {"status":"authorization_required","operation":task["op"],"retryAfterConnection":True,
+                        "connectUrl":self.origin+PREFIX+"manage?"+urlencode({"space":ctx["space"]})}
             if job:
                 if job["status"]!="waiting":return {"status":job["status"]}
                 ensure(job["expires"]>time.time(),"연결 링크가 만료됐습니다. 새 대화 요청으로 다시 시작하세요.",410)

@@ -11,7 +11,8 @@
   if(!section.open||!calendarSpace)return;
   calendarState.textContent='확인 중…';
   try{
-   const info=await readJson(await request('calendar/status?'+new URLSearchParams({space:calendarSpace}),{cache:'no-store'}));
+   const info=phoneApp?(await api('credential_list',{space:calendarSpace})).credentials.find(row=>row.type==='oauth'&&row.name==='google-calendar-personal'):
+    await readJson(await request('calendar/status?'+new URLSearchParams({space:calendarSpace}),{cache:'no-store'}));
    if(current!==calendarGeneration)return;
    const label={connected:'연결됨',reconnect:'재연결 필요',disconnected:'연결 전'}[info.status]||'상태 확인 실패';
    calendarState.textContent=[label,info.account].filter(Boolean).join(' · ');
@@ -25,9 +26,30 @@
   refreshCalendar();
  };
  document.addEventListener('visibilitychange',()=>{
-  if(document.visibilityState==='visible'&&section.open)refreshCalendar();
+  if(document.visibilityState==='visible'&&section.open)refresh();
  });
- let editing=null, saving=false, generation=0;
+ let editing=null, saving=false, generation=0, snapshot='';
+ const legacy=el('legacyKeys');
+ async function refreshLegacy(){
+  if(!phoneApp||query.get('sharedKeys')!=='1')return;
+  legacy.href=nativeUrl('migrate',space);
+  try{legacy.hidden=!(await api('credential_legacy_status')).count;}
+  catch{legacy.hidden=true;}
+ }
+ function refresh(){refreshCalendar();refreshLegacy();list();}
+ window.addEventListener('focus',()=>{if(section.open)refresh();});
+ setInterval(()=>{
+  if(section.open&&!document.hidden&&!saving&&form.hidden&&!section.querySelector('.credentialMenu[open]'))list();
+ },10000);
+ window.openCredentialForm=pat=>{
+  el('preferences').showModal();section.open=true;edit(null);
+  if(pat){
+   name.value='github.personal';origin.value='https://api.github.com';token.value=pat;
+   origin.disabled=scheme.disabled=true;
+   status.textContent='GitHub 토큰을 대화로 보내지 않았습니다. 참조 이름을 확인하고 저장하세요.';
+   name.focus();
+  }
+ };
  function closeForm(){
   form.reset();token.value='';form.hidden=true;editing=null;add.hidden=false;
  }
@@ -44,6 +66,9 @@
   try{
    const result=await api('credential_list');
    if(current!==generation||!section.open)return;
+   const next=JSON.stringify([calendarSpace,result.credentials]);
+   if(next===snapshot)return;
+   snapshot=next;
    const rows=el('credentialRows');rows.replaceChildren();
    if(!result.credentials.length)rows.textContent=calendarSpace?'등록된 공유 API 키가 없습니다.':'등록된 공유 인증정보가 없습니다.';
    for(const row of result.credentials){
@@ -73,7 +98,7 @@
   }catch(error){if(current===generation)status.textContent=error.message;}
  }
  function reset(){
-  generation++;closeForm();el('credentialRows').replaceChildren();status.textContent='';
+  generation++;snapshot='';legacy.hidden=true;closeForm();el('credentialRows').replaceChildren();status.textContent='';
  }
  document.addEventListener('click',event=>{
   const open=section.querySelector('.credentialMenu[open]');
@@ -81,8 +106,7 @@
  });
  section.ontoggle=()=>{
   calendarSpace=el('calendarSettings').hidden?'':space;
-  refreshCalendar();
-  if(section.open)list();else reset();
+  if(section.open)refresh();else{refreshCalendar();reset();}
  };
  el('preferences').addEventListener('close',()=>{section.open=false;reset();});
  add.onclick=()=>edit(null);el('credentialCancel').onclick=()=>closeForm();

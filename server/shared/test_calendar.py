@@ -92,6 +92,36 @@ class CalendarTest(unittest.TestCase):
         reply=json.loads(credential_call(self.fx.turn,self.fx.runner,"credential_request",args))
         return json.loads(reply["body"])
 
+    def test_phone_uses_same_connection_only_in_active_space(self):
+        f=self.fx
+        self.browser(self.start())
+        self.cal.tick()
+        def status(space):
+            return f.api(f.phone,"credential_list",space=space)[1]["credentials"][-1]["status"]
+        self.assertEqual(status(f.space),"connected")
+        turn,runner,other=[str(uuid.uuid4()) for _ in range(3)]
+        with transaction(f.db) as db:
+            dispatch(db,"web",dict(action="space",id=other,title="Other"),True)
+            db.execute("UPDATE turns SET state='completed' WHERE id=?",(f.turn,))
+            db.execute("INSERT INTO turns(id,chat,host,origin,prompt,state,stamp,runner) VALUES(?,?,'phone','phone','fixture','running',?,?)",
+                       (turn,f.chat,int(time.time()),runner))
+        self.assertEqual(status(other),"disconnected")
+        args=dict(credential="shared:"+NAME,method="GET",url=BASE,space=f.space,turn=turn,runner=runner)
+        for user,change in [(f.web,{}),({},{}),(f.phone,dict(space=other)),(f.phone,dict(runner=f.runner)),
+                            (f.phone,dict(turn=f.turn,runner=f.runner)),(dict(f.phone,Origin="https://other.test"),{})]:
+            self.assertEqual(f.api(user,"credential_request",**(args|change))[0],403)
+        code,response=f.api(f.phone,"credential_request",**args)
+        self.assertEqual((code,response["httpStatus"]),(200,200))
+        self.assertIn("test@example.test",response["body"])
+        with closing(self.vault.connect()) as db,db:
+            db.execute("UPDATE cal_connections SET status='reconnect'")
+        self.assertEqual(status(f.space),"reconnect")
+        reply=f.api(f.phone,"credential_request",**args)[1]
+        self.assertEqual(reply["httpStatus"],202)
+        self.assertTrue(json.loads(reply["body"])["retryAfterConnection"])
+        with transaction(f.db) as db:db.execute("UPDATE turns SET stop=1 WHERE id=?",(turn,))
+        self.assertEqual(f.api(f.phone,"credential_request",**args)[0],403)
+
     def start(self,request=None):
         link=urlsplit((request or self.call("POST","/events",self.task))["connectUrl"])
         status,google,_=self.browser(link.path+"?"+link.query)

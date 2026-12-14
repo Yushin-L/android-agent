@@ -58,7 +58,7 @@ public final class AgentService extends Service implements AppServerConnection.L
     }
     private AgentCode agentCode;
     private NetworkCapability network;
-    public CredentialVault credentials;
+    CredentialVault legacyCredentials;
     private GeneratedImages generatedImages;
     private final DeviceCapabilities capabilities=new DeviceCapabilities();
     private final Set<String> stopRequests=ConcurrentHashMap.newKeySet();
@@ -165,10 +165,12 @@ public final class AgentService extends Service implements AppServerConnection.L
             });
             capabilities.guard(this::policyGuard);capabilities.contextInfo(call->policy.describe(call.workspace));capabilities.register(requests);capabilities.register(new IntentCapability(requests,androidIntents));
             sessions.policy(path->policy.mode(new java.io.File(path).getName()));
-            credentials=AndroidCredentials.open(this);
-            SharedCredentials combined=new SharedCredentials(credentials,NetworkCapability::https,new SharedCredentials.Remote(){
+            legacyCredentials=AndroidCredentials.open(this);
+            SharedCredentials combined=new SharedCredentials(NetworkCapability::https,new SharedCredentials.Remote(){
                 public boolean connected(){return sharedPhone!=null&&sharedPhone.config.read()!=null;}
-                public JSONObject call(String action,JSONObject data)throws Exception{return sharedCredential(action,data);}
+                public JSONObject call(DeviceCapabilities.Call call,String action,JSONObject data)throws Exception{
+                    return sharedPhone.credential(call,action,data);
+                }
             });
             capabilities.register(combined);
             network=new NetworkCapability(new java.io.File(getFilesDir(),"http-receipts.json").toPath(),combined);capabilities.register(network);

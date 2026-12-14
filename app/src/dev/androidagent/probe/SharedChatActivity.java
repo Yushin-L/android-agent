@@ -93,7 +93,8 @@ public class SharedChatActivity extends Activity {
                     },error->{
                         if(port!=settingsPort||!mainDocument(view.getUrl()))return;
                         try{
-                            if(error!=null)reply.put("error","휴대폰에서 요청을 처리하지 못했습니다. 계정과 연결 상태를 확인하세요.");
+                            if(error!=null)reply.put("error",action.startsWith("credential_")&&"공유 서버 응답 409".equals(error.getMessage())?
+                                "같은 이름이 있거나 항목이 변경되었습니다. 목록을 다시 확인하세요.":"휴대폰에서 요청을 처리하지 못했습니다. 계정과 연결 상태를 확인하세요.");
                             port.postMessage(new WebMessage(reply.toString()));
                         }catch(Exception ignored){}
                     });
@@ -220,6 +221,11 @@ public class SharedChatActivity extends Activity {
             @Override public boolean shouldOverrideUrlLoading(WebView view,WebResourceRequest request){
                 Uri url=request.getUrl();
                 if(origin.equals(url.getScheme()+"://"+url.getEncodedAuthority())&&request.isForMainFrame()&&request.hasGesture()){
+                    if("/shared/calendar/manage".equals(url.getEncodedPath())&&id(url.getQueryParameter("space"))){
+                        try{startActivity(new Intent(Intent.ACTION_VIEW,url));}
+                        catch(ActivityNotFoundException missing){Toast.makeText(SharedChatActivity.this,"브라우저를 열 수 없습니다.",Toast.LENGTH_SHORT).show();}
+                        return true;
+                    }
                     if("/shared/reconnect-device".equals(url.getPath())){closePort();setup();return true;}
                     if("/shared/disconnect-device".equals(url.getPath())){disconnect(SharedChatActivity.this,config,cfg,SharedChatActivity.this::finish);return true;}
                     if("/shared/device-action".equals(url.getPath())){
@@ -237,7 +243,7 @@ public class SharedChatActivity extends Activity {
                     }
                     if("/shared/native-settings".equals(url.getPath())){
                         String space=url.getQueryParameter("space"),pageName=url.getQueryParameter("page");
-                        if(java.util.Arrays.asList("credentials","account","servers").contains(pageName)||"permissions".equals(pageName)&&id(space)){
+                        if(java.util.Arrays.asList("migrate","account","servers").contains(pageName)||"permissions".equals(pageName)&&id(space)){
                             try{if(service==null)throw new java.io.IOException();deviceSheet=new DeviceSettingsSheet(SharedChatActivity.this,service,pageName,origin,space).show();}
                             catch(Exception error){Toast.makeText(SharedChatActivity.this,"기기 설정을 준비하고 있습니다. 다시 시도하세요.",Toast.LENGTH_SHORT).show();}
                             return true;
@@ -248,7 +254,7 @@ public class SharedChatActivity extends Activity {
                             else Toast.makeText(SharedChatActivity.this,"홈 화면의 위젯 목록에서 Android Agent를 추가하세요.",Toast.LENGTH_LONG).show();
                             return true;
                         }
-                        if((id(space)&&("model".equals(pageName)||"permissions".equals(pageName)))||java.util.Arrays.asList("account","background","servers","credentials","about","widget","apps","settings").contains(pageName))
+                        if((id(space)&&("model".equals(pageName)||"permissions".equals(pageName)))||java.util.Arrays.asList("account","background","servers","about","widget","apps","settings").contains(pageName))
                             startActivity(new Intent(SharedChatActivity.this,SharedSettingsActivity.class).putExtra("origin",origin)
                                 .putExtra("sharedSpace",space).putExtra("sharedPage",pageName).putExtra("deviceLeaf",true));
                         return true;
@@ -280,7 +286,7 @@ public class SharedChatActivity extends Activity {
         String url=origin+"/shared/"+(chat!=null&&chat.matches("[a-f0-9-]{36}")?"?chat="+chat:"")+(request!=null&&request.matches("[a-f0-9-]{36}")?"&request="+request:"");
         String space=getIntent().getStringExtra("space");
         final String target=space!=null&&space.matches("[a-f0-9-]{36}")?origin+"/shared/?space="+space:url;
-        Uri.Builder pageURL=Uri.parse(target).buildUpon().appendQueryParameter("client","android84");
+        Uri.Builder pageURL=Uri.parse(target).buildUpon().appendQueryParameter("client","android84").appendQueryParameter("sharedKeys","1");
         if(getIntent().hasExtra("selectForWidget"))pageURL.appendQueryParameter("entryMode","widgetSelect");
         if(floating())pageURL.appendQueryParameter("entryMode","floating");
         if(quick())pageURL.appendQueryParameter("entryMode","compose");

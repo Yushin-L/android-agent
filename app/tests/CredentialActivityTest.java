@@ -22,18 +22,17 @@ public class CredentialActivityTest {
         Path root=Files.createTempDirectory("credential-activity");
         DeviceCapabilities registry=new DeviceCapabilities();
         String space=UUID.randomUUID().toString(),origin="https://tickets.example.org";
-        CredentialVault vault=new CredentialVault(root.resolve("local.bin"),create->new SecretKeySpec(new byte[32],"AES"));
-        vault.save("private-alias",origin,"Authorization",true,"private-token",false);
         int[] sent={0};
-        SharedCredentials keys=new SharedCredentials(vault,(request,cancelled)->{
-            sent[0]++;
-            if(!request.getJSONObject("headers").getString("Authorization").equals("Bearer private-token"))throw new AssertionError();
-            return new JSONObject().put("httpStatus",200).put("body","[{\"title\":\"private response\"}]");
-        },new SharedCredentials.Remote(){
+        SharedCredentials keys=new SharedCredentials((request,cancelled)->{throw new AssertionError();},new SharedCredentials.Remote(){
             public boolean connected(){return true;}
-            public JSONObject call(String action,JSONObject input)throws Exception{
+            public JSONObject call(DeviceCapabilities.Call context,String action,JSONObject input)throws Exception{
                 if(action.equals("credential_list"))return new JSONObject().put("credentials",new JSONArray()
+                    .put(new JSONObject().put("name","private-alias").put("origin",origin))
                     .put(new JSONObject().put("name","shared-alias").put("origin",origin)));
+                if(input.getString("credential").equals("shared:private-alias")){
+                    sent[0]++;
+                    return new JSONObject().put("httpStatus",200).put("body","[{\"title\":\"private response\"}]");
+                }
                 if(!action.equals("credential_request") || !input.getString("credential").equals("shared:shared-alias"))throw new AssertionError();
                 return new JSONObject().put("httpStatus",403).put("body","private error");
             }

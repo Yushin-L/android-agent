@@ -18,23 +18,21 @@ const documentFor=name=>readFileSync(path.join(__dirname,'../assets/shared-ui',n
   await p.getByText('코드를 확인하세요.').waitFor();
   assert.deepEqual(await p.evaluate(()=>window.pairMessage),{origin:'https://168.107.63.17',code:'012345'});
   await p.goto('about:blank');await p.setContent(documentFor('device'));await p.evaluate(()=>{
-   const channel=new MessageChannel();let rows=[];
+   const channel=new MessageChannel();let rows=[{name:'sample',origin:'https://example.test',updatedAt:'first'}];
    channel.port1.onmessage=({data})=>{
     const {action,fields}=JSON.parse(data);
-    if(action==='create'){rows=[{name:fields.name,origin:fields.origin,header:fields.header,bearer:fields.bearer,updatedAt:'first'}];}
-    if(action==='replace'){if(fields.revision!=='first')throw Error('revision');rows[0].updatedAt='second';}
-    if(action==='delete'){if(fields.revision!=='second')throw Error('revision');rows=[];}
-    channel.port1.postMessage(JSON.stringify({rows,message:'기기에 저장됨'}));
-   };window.postMessage('credentials','*',[channel.port2]);
+    if(action==='transfer'){window.transferred=fields;rows=[];}
+    channel.port1.postMessage(JSON.stringify({rows,destination:'https://shared.test'}));
+   };window.postMessage('migrate','*',[channel.port2]);
   });
-  await p.getByRole('button',{name:'+ 인증정보 추가'}).click();
-  await p.getByLabel('참조 이름').fill('sample');await p.getByLabel('허용할 HTTPS 서버').fill('https://example.test');
-  await p.getByLabel('새 토큰').fill('temporary-fixture-value');await p.getByRole('button',{name:'저장',exact:true}).click();
-  await p.locator('#rows summary').click();await p.getByRole('button',{name:'토큰 교체'}).click();
-  assert.equal(await p.getByLabel('새 토큰').inputValue(),'');
-  await p.getByLabel('새 토큰').fill('replacement-fixture-value');await p.getByRole('button',{name:'저장',exact:true}).click();
-  await p.locator('#rows summary').click();p.once('dialog',d=>d.accept());await p.getByRole('button',{name:'삭제'}).click();
+  assert.equal(await p.locator('#migrate input[type=password]').count(),0);
+  await p.locator('#rows summary').click();
+  p.once('dialog',d=>d.dismiss());await p.getByRole('button',{name:'이전'}).click();
+  assert.equal(await p.evaluate(()=>window.transferred),undefined);
+  await p.locator('#rows summary').click();
+  p.once('dialog',d=>d.accept());await p.getByRole('button',{name:'이전'}).click();
   await p.locator('#rows .row').waitFor({state:'detached'});
-  console.log('PASS packaged pairing and device-only credential forms on 337px viewport');
+  assert.deepEqual(await p.evaluate(()=>window.transferred),{name:'sample',revision:'first'});
+  console.log('PASS pairing and migration consent on 337px viewport');
  }finally{await browser.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});

@@ -66,12 +66,14 @@ class SharedCredentialTest(unittest.TestCase):
 
     def test_cross_host_lifecycle(self):
         schema=dict(name="notion",origin="https://api.notion.com",header="Authorization",bearer=True,token=self.expected)
-        self.assertEqual(self.api(self.web,"credential_create",**schema),(200,{}))
+        code,created=self.api(self.web,"credential_create",**schema)
+        self.assertEqual(code,200)
         self.assertEqual(self.api(self.phone,"credential_create",**schema)[0],409)
         req=dict(credential="shared:notion",url=schema["origin"]+"/v1/pages",method="POST",headers={"Notion-Version":"fixture"},body='{"title":"from phone"}')
         code,reply=self.api(self.phone,"credential_request",**req)
         self.assertEqual(code,200);self.assertEqual(json.loads(reply["body"])["echo"],"[REDACTED]")
         meta=self.api(self.phone,"credential_list")[1]["credentials"][0]
+        self.assertEqual(created,{"revision":meta["revision"]})
         self.assertNotIn("token",meta);self.assertNotIn(self.expected.encode(),self.file.read_bytes())
         self.expected="fixture-rotated-credential"
         self.assertEqual(self.api(self.phone,"credential_replace",name="notion",revision=meta["revision"],token=self.expected)[0],200)

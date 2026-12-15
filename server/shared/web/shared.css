@@ -178,9 +178,9 @@ dialog details{border-top:1px solid var(--line);margin-top:.65rem}summary{paddin
 
 
 #filePreview .pickedCell{background:var(--tint);outline:1px solid var(--accent)}
-#credentialForm,#credentialForm label{display:grid;gap:.35rem}
-#credentialForm{margin-top:.75rem;gap:.7rem}
-#credentialForm input,#credentialForm select{width:100%;min-width:0}
+#credentialForm,#credentialForm label,#bashGrant,#bashGrant label{display:grid;gap:.35rem}
+#credentialForm,#bashGrant{margin-top:.75rem;gap:.7rem}
+#credentialForm input,#credentialForm select,#bashGrant input{width:100%;min-width:0}
 #credentialRows p{overflow-wrap:anywhere;margin-bottom:.3rem}
 dialog header .close{display:grid;place-items:center;background:transparent;padding:0;min-width:44px}
 dialog header .close:hover{background:var(--side)}

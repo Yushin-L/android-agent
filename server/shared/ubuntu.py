@@ -199,6 +199,14 @@ def execute(db_path, root, turn, rpc_type=Rpc):
             del params["sandbox"]
             params["permissions"]=profile
             if profile == "shared":
+                params["bashScope"]={"turn":turn["id"],"runner":base["runner"],"space":space}
+                params["developerInstructions"]+=(
+                    " For authorized API work on Ubuntu check credential_list. When bashVariable is present, prefer a "
+                    "standalone bash tool command: fh-env NAME SCRIPT (e.g. fh-env sample python3 upload.py). "
+                    "Everything after the name is a Bash script; reference the listed environment variable there. "
+                    "Use only the requested API and trusted code. Never print, log, persist or forward a token. "
+                    "If no variable is granted use credential_request or ask the owner to enable Bash in Settings "
+                    "for this workspace. Keep Google Calendar on credential_request. Never blindly retry a write.")
                 params["config"]["shell_environment_policy.set"]={"PATH":"/usr/local/bin:/usr/bin:/bin:"+str(cwd/".local/bin")}
                 params["developerInstructions"]+=" External HTTPS is available. When asked to install a CLI such as gh, use the official release for this architecture, verify its checksum, and install the executable into the workspace .local/bin without sudo. Use its workspace path if a login shell resets PATH."
         if claimed["session"]:

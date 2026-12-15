@@ -90,6 +90,53 @@ class SharedCredentialTest(unittest.TestCase):
         self.assertEqual(self.api(self.phone,"credential_request",**req)[0],404)
         for path in [self.db,self.file]:self.assertNotIn(self.expected.encode(),path.read_bytes())
 
+    def test_bash_grants(self):
+        from freehand_host import commands
+        schema=dict(name="demo",origin="https://api.example.org",header="Authorization",bearer=True,token=self.expected)
+        revision=self.api(self.web,"credential_create",**schema)[1]["revision"]
+        grant=dict(bashSpace=self.space,name="demo",revision=revision,previous="",variable="DEMO_PAT")
+        scope=dict(turn=self.turn,runner=self.runner,space=self.space)
+        def resolve(**change):
+            with patch.object(commands,"HTTPConnection",lambda host,port,timeout:HTTPConnection(host,self.endpoint.server_port,timeout=timeout)):
+                return commands.bash_environment(scope|change, Path((scope|change)["space"]), "demo")
+        self.assertIsNone(resolve())
+        for user in [self.phone,{},dict(self.web,Origin="https://foreign.example")]:
+            self.assertEqual(self.api(user,"credential_bash",**grant)[0],403)
+        for variable in ["PATH","BASH_ENV","LD_PRELOAD","X_TOKEN=bad","x_TOKEN"]:
+            self.assertEqual(self.api(self.web,"credential_bash",**(grant|dict(variable=variable)))[0],400)
+        self.assertEqual(self.api(self.web,"credential_bash",**grant),(200,{}))
+        self.assertEqual(self.api(self.web,"credential_bash",**grant)[0],409)
+        self.assertEqual(resolve(),("DEMO_PAT",self.expected))
+        other=str(uuid.uuid4())
+        with transaction(self.db) as db:
+            dispatch(db,"web",dict(action="space",id=other,title="Other"),True)
+        rows=self.api(self.web,"credential_list",bashSpace=other)[1]["credentials"]
+        self.assertNotIn("bashVariable",rows[0])
+        self.assertIsNone(resolve(space=other))
+        second=self.api(self.web,"credential_create",**(schema|dict(name="other")))[1]
+        self.assertEqual(self.api(self.web,"credential_bash",**(grant|second|dict(name="other")))[0],409)
+        self.assertEqual(self.api(self.web,"credential_delete",name="other",**second)[0],200)
+        self.assertIsNone(resolve(runner=str(uuid.uuid4())))
+        self.assertIsNone(resolve(space=str(uuid.uuid4())))
+        metadata=credential_call(self.turn,self.runner,"credential_list",{})
+        self.assertIn("DEMO_PAT",metadata)
+        self.assertNotIn(self.expected,metadata)
+        for user in [self.web,self.phone]:
+            code,response=self.api(user,"bash_environment",name="demo",**scope)
+            self.assertNotEqual(code,200)
+            self.assertNotIn(self.expected,str(response))
+        self.assertEqual(self.api(self.web,"credential_bash",**(grant|dict(variable="",previous="DEMO_PAT")))[0],200)
+        self.assertIsNone(resolve())
+        self.assertEqual(self.api(self.web,"credential_bash",**grant)[0],200)
+        for action in ["credential_replace","credential_delete"]:
+            self.assertEqual(self.api(self.phone,action,name="demo",revision=grant["revision"],token=self.expected)[0],200)
+            if action=="credential_delete":self.api(self.web,"credential_create",**schema)
+            self.assertIsNone(resolve())
+            grant["revision"]=self.api(self.web,"credential_list")[1]["credentials"][0]["revision"]
+            self.assertEqual(self.api(self.web,"credential_bash",**grant)[0],200)
+        with transaction(self.db) as db:db.execute("UPDATE turns SET stop=1 WHERE id=?",(self.turn,))
+        self.assertIsNone(resolve())
+
     def test_authority_and_destination(self):
         for headers in [{},{**self.web,"Origin":"https://different.example"},{"Cookie":self.web["Cookie"]},
                         {"Cookie":"shared="+self.phone["Authorization"][7:],"Origin":self.app.origin}]:

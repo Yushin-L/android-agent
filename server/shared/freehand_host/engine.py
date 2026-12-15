@@ -13,7 +13,7 @@ from upstream.compaction import SummaryRequest
 from upstream.providers import Responses
 from upstream.agent import Agent, Cancelled, image_part, truncate_middle, write_json
 from catalog import API, credentials
-from commands import android_workspace_matches, run_command
+from commands import android_workspace_matches, run_command, bash_environment
 from wire import Peer
 
 PROMPT = Path(__file__).with_name("upstream") / "prompt.md"
@@ -393,14 +393,26 @@ class HostAgent(Agent):
             except (OSError, ValueError) as exc:
                 code, output = 1, f"Cannot open image: {exc}"
         else:
-            code, output = run_command(
-                session.cwd,
-                cmd,
-                timeout,
-                android=session.host.android,
-                network=session.options.get("permissions") == "shared",
-                cancel=self._cancel,
-            )
+            shared = session.options.get("permissions") == "shared"
+            binding = None
+            if name == "fh-env":
+                parts = cmd.split(maxsplit=2)
+                if len(parts) == 3 and shared and not session.host.android:
+                    binding = bash_environment(session.options.get("bashScope"), session.cwd, parts[1])
+                if binding:
+                    cmd = parts[2]
+            if name == "fh-env" and not binding:
+                code, output = 126, "Not run. Check fh-env NAME SCRIPT, active web turn and workspace Bash access in Settings."
+            else:
+                code, output = run_command(
+                    session.cwd,
+                    cmd,
+                    timeout,
+                    android=session.host.android,
+                    network=shared,
+                    cancel=self._cancel,
+                    binding=binding,
+                )
         self._check_cancel()
         session.item(
             self.turn,

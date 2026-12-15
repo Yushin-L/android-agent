@@ -1,6 +1,12 @@
 """Workspace processes with bounded output. Never retry a failed sandbox launch outside it."""
 
+import base64
+from contextlib import closing
+from http.client import HTTPConnection, HTTPException
+import json
 import os
+import re
+from urllib.parse import quote
 import selectors
 import signal
 import stat
@@ -25,7 +31,28 @@ def android_workspace_matches(cwd, roots):
         return False
 
 
-def ubuntu(cwd, argv, network, **pipes):
+def bash_environment(scope, cwd, name):
+    """Resolve one authorized binding on the host. No tool or interactive shell can request its value."""
+    if not scope or scope.get("space") != cwd.name or not re.fullmatch(r"[a-z][a-z0-9._-]{0,63}", name):
+        return None
+    try:
+        with closing(HTTPConnection("127.0.0.1", 8782, timeout=5)) as conn:
+            conn.request("POST", "/internal/bash-environment", json.dumps(dict(scope, name=name)),
+                         {"Content-Type": "application/json"})
+            response = conn.getresponse()
+            if response.status != 200:
+                return None
+            data = json.loads(response.read(20000))
+            variable, value = data["variable"], data["value"]
+            if (re.fullmatch(r"[A-Z][A-Z0-9_]{0,47}_(?:PAT|TOKEN|API_KEY)", variable)
+                    and re.fullmatch(r"[!-~]{8,8192}", value)):
+                return variable, value
+    except (OSError, HTTPException, ValueError, KeyError, TypeError):
+        pass
+    return None
+
+
+def ubuntu(cwd, argv, network, *, binding=None, **pipes):
     if __package__:
         from .egress import Proxy
     else:
@@ -40,6 +67,8 @@ def ubuntu(cwd, argv, network, **pipes):
         HISTFILE="/dev/null",
         PS1=r"\w \$ ",
     )
+    if binding:
+        env[binding[0]] = binding[1]
     args = [
         "/usr/bin/bwrap",
         "--unshare-all",
@@ -115,10 +144,12 @@ def stop(process):
     process.wait()
 
 
-def run_command(cwd, command, timeout, *, android=False, network=False, cancel=None):
+def run_command(cwd, command, timeout, *, android=False, network=False, cancel=None, binding=None):
     cwd = Path(cwd)
     pipes = dict(stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     proxy = None
+    if binding and (android or not network):
+        raise ValueError("Bash credentials require a shared Ubuntu turn")
     if android:
         env = {
             k: os.environ[k]
@@ -135,10 +166,25 @@ def run_command(cwd, command, timeout, *, android=False, network=False, cancel=N
             **pipes
         )
     else:
-        process, proxy = ubuntu(cwd, ["/bin/bash", "--noprofile", "--norc", "-c", command], network, **pipes)
+        process, proxy = ubuntu(cwd, ["/bin/bash", "--noprofile", "--norc", "-c", command], network, binding=binding, **pipes)
     deadline = time.monotonic() + timeout
     output = bytearray()
     truncated = False
+    masks = set()
+    if binding:
+        value = binding[1]
+        masks = {value.encode(), quote(value, safe="").encode(), json.dumps(value)[1:-1].encode(),
+                 base64.b64encode(value.encode())}
+    # Keep enough overlap to mask values split across reads or the output cutoff.
+    limit = 64000 + max(map(len, masks), default=0)
+
+    def captured():
+        data = bytes(output)
+        for mask in sorted(masks, key=len, reverse=True):
+            data = data.replace(mask, b"*" * len(mask))
+        prefix = "[output truncated]\n" if truncated else ""
+        return prefix + data[-64000:].decode(errors="replace")
+
     try:
         with selectors.DefaultSelector() as poll:
             poll.register(process.stdout, selectors.EVENT_READ)
@@ -146,7 +192,7 @@ def run_command(cwd, command, timeout, *, android=False, network=False, cancel=N
                 if cancel and cancel.is_set():
                     return 130, "Command cancelled"
                 if time.monotonic() >= deadline:
-                    return 124, output.decode(errors="replace") + "\nCommand timed out"
+                    return 124, captured() + "\nCommand timed out"
                 for key, _ in poll.select(0.05):
                     block = os.read(key.fd, 65536)
                     if not block:
@@ -154,8 +200,8 @@ def run_command(cwd, command, timeout, *, android=False, network=False, cancel=N
                     output.extend(block)
                     if len(output) > 64000:
                         truncated = True
-                        del output[:-64000]
-        return process.wait(), ("[output truncated]\n" if truncated else "") + output.decode(errors="replace")
+                        del output[:-limit]
+        return process.wait(), captured()
     finally:
         stop(process)
         process.stdout.close()

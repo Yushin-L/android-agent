@@ -295,6 +295,67 @@ class FreeHand(unittest.TestCase):
         self.assertEqual(request["model"], "gpt-6.3-astra")
         self.assertEqual(request["reasoning"]["effort"], "high")
 
+    def test_bash_credential_upload(self):
+        import credential_broker
+        import hashlib
+        import server
+        import tarfile
+
+        for port,handler in [(8781,server.Handler),(8782,credential_broker.Handler)]:
+            service=ThreadingHTTPServer(("127.0.0.1",port),handler)
+            service.db_path=self.db
+            threading.Thread(target=service.serve_forever,daemon=True).start()
+            self.addCleanup(service.server_close)
+            self.addCleanup(service.shutdown)
+        vault=service.vault=credential_broker.Vault(self.root/"keys.sqlite",os.urandom(32))
+        secret=uuid.uuid4().hex
+        created=vault.handle("credential_create",dict(name="demo",origin="https://api.example.org",
+                             token=secret,header="Authorization",bearer=True))
+        grant=dict(name="demo",variable="DEMO_PAT",previous="",**created)
+        self.turn("denied",("fh-env demo touch denied",),"done")
+        self.assertFalse((self.workspace/"denied").exists())
+        vault.configure_bash(self.space,grant)
+        (self.workspace/"data").write_bytes(os.urandom(102400))
+        archive=self.workspace/"release.tar.gz"
+        with tarfile.open(archive,"w:gz") as tar:
+            tar.add(self.workspace/"data",arcname="data")
+        # Loopback fixture runs inside the isolated workspace network. No external upload.
+        (self.workspace/"receive.py").write_text("""
+import hashlib, http.server, pathlib
+class Receiver(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        auth=self.headers.get("Authorization","")
+        assert hashlib.sha256(auth.encode()).hexdigest()==%r
+        assert self.headers.get_content_type()=="multipart/form-data"
+        body=self.rfile.read(int(self.headers["Content-Length"]))
+        assert pathlib.Path("release.tar.gz").read_bytes() in body
+        self.send_response(201)
+        self.end_headers()
+        self.wfile.write(b"verified-upload")
+with http.server.HTTPServer(("127.0.0.1",0),Receiver) as server:
+    pathlib.Path("port").write_text(str(server.server_port))
+    server.timeout=8
+    server.handle_request()
+""" % hashlib.sha256(("Bearer "+secret).encode()).hexdigest())
+        script="""fh-env demo
+        python3 receive.py &
+        for i in {1..100}; do test -s port && break; sleep .03; done
+        curl -fsS --max-time 5 -H "Authorization: Bearer $DEMO_PAT" -F file=@release.tar.gz "http://127.0.0.1:$(cat port)/"
+        wait
+        echo "$DEMO_PAT" >&2"""
+        receipt=self.turn("upload",("fh-call credential_list '{}'",),(script,),
+                          ('test -z "$DEMO_PAT" && echo no-inheritance',),"done")
+        observed=str(self.server.requests[-1][2]["input"])
+        self.assertIn("verified-upload",observed)
+        self.assertIn("no-inheritance",observed)
+        self.assertNotIn(secret,str(self.server.requests))
+        self.assertNotIn(secret,str(receipt))
+        for path in (self.root/"fh").rglob("*.json*"):
+            self.assertNotIn(secret.encode(),path.read_bytes())
+        vault.configure_bash(self.space,dict(grant,previous="DEMO_PAT",variable=""))
+        self.turn("revoked",("fh-env demo touch revoked",),"done")
+        self.assertFalse((self.workspace/"revoked").exists())
+
     def test_shell_uses_workspace_gh_config_across_chats(self):
         for space, marker in ((self.space, "first"), (self.space, "first"), (ident(), "other")):
             workspace = self.workspace.parent / space

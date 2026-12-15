@@ -38,6 +38,24 @@ class Commands(unittest.TestCase):
         work.symlink_to(other, target_is_directory=True)
         self.assertFalse(android_workspace_matches(work, [str(work)]))
 
+    def test_bash_binding_is_per_process_and_redacted(self):
+        secret="fixture-unique+token/value"
+        binding=("DEMO_PAT",secret)
+        script='python3 -c \'import os;print(os.environ["DEMO_PAT"])\'; echo "$DEMO_PAT" >&2'
+        code,result=run_command(self.workspace,script,5,network=True,binding=binding)
+        self.assertEqual(code,0,result)
+        self.assertEqual(result,("*"*len(secret)+"\n")*2)
+        code,result=run_command(self.workspace,'test -z "$DEMO_PAT"',5,network=True)
+        self.assertEqual(code,0,result)
+        code,result=run_command(self.workspace,'printf %s "$DEMO_PAT"; sleep 5',1,network=True,binding=binding)
+        self.assertEqual(code,124)
+        self.assertNotIn(secret,result)
+        code,result=run_command(self.workspace,'printf %s "$DEMO_PAT"; head -c 63990 /dev/zero',5,network=True,binding=binding)
+        self.assertEqual(code,0)
+        self.assertNotIn("value",result)
+        with self.assertRaises(ValueError):
+            run_command(self.workspace,"true",1,network=True,binding=binding,android=True)
+
     def test_timeout_output_and_exit(self):
         code, data = run_command(self.workspace, "head -c 90000 /dev/zero; echo last >&2; exit 7", 5)
         self.assertEqual(code, 7)

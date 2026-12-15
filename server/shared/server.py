@@ -16,7 +16,7 @@ import terminal
 import library
 from preview import preview
 
-from store import ident, exchange_phone_code, issue_phone_code, Error, authenticate, dispatch, purge_expired_chats, initialize, digest, require, transaction
+from store import exchange_phone_code, issue_phone_code, Error, authenticate, dispatch, purge_expired_chats, initialize, digest, require, transaction
 from github_login import CALLBACK, FLOW_SECONDS, SESSION_SECONDS, GithubLogin, web_authenticated
 from device_login import DeviceLogin
 from ubuntu import execute, read_models, reconcile, recover_activity, resolve_model
@@ -197,14 +197,6 @@ class Handler(BaseHTTPRequestHandler):
                 with transaction(self.server.db_path) as db:
                     if any(k in scope for k in ("calendarSpace","calendar","grant")):
                         result=calendar_authority.context(self,db,scope)
-                    elif set(scope)=={"bashSpace"}:
-                        role,_,session=self.credentials(db)
-                        require(role=="web" and session and self.headers.get("Origin")==self.server.origin,
-                                "소유자 로그인 필요",403)
-                        space=ident(scope,"bashSpace")
-                        require(db.execute("SELECT 1 FROM spaces WHERE id=? AND id NOT IN (SELECT id FROM removed_spaces)",
-                                           (space,)).fetchone(),"작업 공간이 없습니다.",404)
-                        result={"space":space}
                     elif scope:
                         require(set(scope)=={"turn","runner"},"권한 범위 오류",403)
                         row=db.execute("""SELECT c.space FROM turns t JOIN chats c ON c.id=t.chat

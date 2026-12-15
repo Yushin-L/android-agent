@@ -90,11 +90,11 @@ Markdown·텍스트·코드·JSON, PNG/JPEG/WebP, PDF, CSV/TSV, XLSX, DOCX, PPTX
 
 ### 웹 에이전트에서 Bash로 키 사용
 
-기본값은 허용 안 함이다. 웹 소유자가 작업 공간을 선택하고 **설정 → 인증정보 → 키 옆 ⋯ → Bash 사용 설정**에서 환경변수 이름을 지정한다. 영문 대문자로 시작하며 `_PAT`, `_TOKEN`, `_API_KEY` 중 하나로 끝나는 이름을 쓴다. 같은 메뉴에서 해제할 수 있다. 허용은 작업 공간 안의 모든 웹 대화에 적용된다. 키를 교체하거나 삭제하면 기존 허용도 사라진다.
+웹이나 Android에서 **설정 → 인증정보**에 한 번 등록한 API 키는 모든 작업 공간의 웹 에이전트가 바로 쓸 수 있다. 기존 키도 재등록할 필요가 없다. 변수 이름은 참조 이름을 대문자로 바꾸고 점과 하이픈을 밑줄로 치환한 뒤 `_PAT`를 붙인다. 예를 들어 `github.personal`은 `GITHUB_PERSONAL_PAT`가 된다.
 
-Ubuntu FreeHand는 `credential_list`의 `bashVariable`을 확인하고 Bash 도구에서 `fh-env demo python3 upload.py`처럼 호출한다. `demo`는 인증정보 이름이다. 그 뒤의 스크립트와 자식 프로세스에만 변수를 주입한다. 실행 중인 명령에는 해제가 소급되지 않는다. 일반 Bash 호출, 수동 터미널, Android에는 주입하지 않는다. Google 캘린더와 기존 이름 기반 HTTPS 호출은 그대로 사용할 수 있다.
+Ubuntu FreeHand는 `credential_list`의 `bashVariable`을 확인하고 Bash 도구에서 `fh-env demo python3 upload.py`처럼 호출한다. 키는 정확한 참조 이름으로 선택하므로 `demo.api`와 `demo-api`처럼 환경변수 이름이 같아도 각 명령에는 선택한 키 하나만 전달된다. 토큰 교체·삭제는 다음 명령부터 적용된다. 일반 셸 명령, 수동 터미널과 Android 실행에는 자동 주입하지 않는다. Google 캘린더 OAuth는 기존 인증 요청 도구로 처리한다.
 
-Bash에서 실행하는 코드는 키 원문을 읽고 다른 서버로 보내거나 파일에 쓸 수 있다. 신뢰할 수 있는 작업 공간에서 최소 권한의 키만 허용한다. 명령 출력의 키 원문과 일부 인코딩은 가리지만 변형한 값이나 생성한 파일까지 보호하지 않는다. 등록 서버 제한이 필요한 경우에는 Bash를 허용하지 않고 `credential_request`를 사용한다.
+Bash 명령과 하위 프로그램은 키 원문을 읽고 다른 서버로 보내거나 파일에 쓸 수 있다. 최소 권한의 키를 등록하고 신뢰하는 코드만 실행한다. 명령 출력의 키 원문과 일부 인코딩은 가리지만 변형한 값이나 생성 파일까지 보호하지 않는다. 등록 서버 제한은 `credential_request`를 거치는 호출에 적용된다.
 
 배포에는 `Dockerfile.vault`로 빌드한 컨테이너, 키 파일 `key`(임의의 32바이트)를 가진 k3s Secret `shared-credential-key`, UID 987 전용 디렉터리 `/var/lib/android-agent-shared/credentials`(모드 0700, 위와 같은 SELinux 라벨)가 필요하다. 키는 최초 한 번 생성한다. 일반 업그레이드는 기존 키를 사용한다. 복구에는 `credentials.sqlite`와 같은 버전의 키가 모두 필요하므로 접근 권한을 분리해 백업한다. 두 볼륨은 credentials 컨테이너에만 마운트한다.
 

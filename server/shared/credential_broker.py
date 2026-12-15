@@ -40,6 +40,10 @@ def alias(value):
     return value
 
 
+def bash_variable(name):
+    return re.sub(r"[.-]", "_", name.upper()) + "_PAT"
+
+
 def address(value, *, origin=False):
     check(isinstance(value, str) and len(value) <= 4096 and value.isascii()
           and not re.search(r"[\x00-\x20\x7f\\#]", value), "HTTPS 주소를 확인하세요.")
@@ -78,10 +82,6 @@ class Vault:
                 revision TEXT NOT NULL, key_version INTEGER NOT NULL, encrypted_value BLOB NOT NULL,
                 updated_at INTEGER NOT NULL)""")
 
-            conn.execute("""CREATE TABLE IF NOT EXISTS bash_grants(
-                space TEXT NOT NULL, name TEXT NOT NULL REFERENCES credentials(name) ON DELETE CASCADE,
-                revision TEXT NOT NULL, variable TEXT NOT NULL, PRIMARY KEY(space,name), UNIQUE(space,variable))""")
-
     def connect(self):
         conn = sqlite3.connect(self.db, timeout=5)
         conn.execute("PRAGMA foreign_keys=ON")
@@ -97,49 +97,25 @@ class Vault:
         aad = self.aad(row["name"], row["origin"], row["header"], row["bearer"], row["revision"])
         return self.cipher.decrypt(sealed[:12], sealed[12:], aad).decode()
 
-    def configure_bash(self, space, data):
-        name, variable = alias(data.get("name")), data.get("variable")
-        check(name != NAME and isinstance(variable, str) and (not variable or
-              re.fullmatch(r"[A-Z][A-Z0-9_]{0,47}_(?:PAT|TOKEN|API_KEY)", variable)),
-              "환경변수 이름은 영문 대문자로 시작하고 _PAT, _TOKEN, _API_KEY 중 하나로 끝나야 합니다.")
-        with closing(self.connect()) as db, db:
-            db.execute("BEGIN IMMEDIATE")
-            check(db.execute("SELECT 1 FROM credentials WHERE name=? AND revision=?",
-                             (name, data.get("revision"))).fetchone(), "목록을 새로 여세요.", 409)
-            # Older broker versions may rotate a key with foreign key enforcement disabled.
-            db.execute("""DELETE FROM bash_grants WHERE space=? AND NOT EXISTS (
-                           SELECT 1 FROM credentials c WHERE c.name=bash_grants.name AND c.revision=bash_grants.revision)""",
-                       (space,))
-            current = db.execute("SELECT variable FROM bash_grants WHERE space=? AND name=?", (space,name)).fetchone()
-            check((current[0] if current else "") == data.get("previous"), "허용 설정이 바뀌었습니다. 다시 확인하세요.",409)
-            db.execute("DELETE FROM bash_grants WHERE space=? AND name=?", (space,name))
-            if variable:
-                try:
-                    db.execute("INSERT INTO bash_grants VALUES(?,?,?,?)", (space,name,data["revision"],variable))
-                except sqlite3.IntegrityError as exc:
-                    raise Failure("이미 사용 중인 환경변수 이름입니다.",409) from exc
-        return {}
-
-    def bash_environment(self, space, name):
-        # Private runner channel only. Public settings and model tools return metadata.
+    def bash_environment(self, name):
+        # Select by exact alias, never by the normalized variable name.
+        name = alias(name)
+        check(name != NAME, "캘린더 OAuth는 Bash에서 사용할 수 없습니다.", 403)
         with closing(self.connect()) as db:
-            row = db.execute("""SELECT c.*,g.variable FROM credentials c JOIN bash_grants g ON c.name=g.name
-                              WHERE g.space=? AND c.name=? AND c.revision=g.revision""", (space,alias(name))).fetchone()
-            check(row and name != NAME, "이 작업 공간에서 허용한 키가 아닙니다.",403)
-            return {"variable":row["variable"],"value":self._decrypt(row)}
+            row = db.execute("SELECT * FROM credentials WHERE name=?", (name,)).fetchone()
+            check(row, "등록된 공유 인증정보가 없습니다.", 404)
+            return {"variable":bash_variable(name),"value":self._decrypt(row)}
 
-    def handle(self, action, data, *, bash_space=None):
+    def handle(self, action, data):
         if action == "credential_request":
             return self.request(data)
         with closing(self.connect()) as conn, conn:
             if action == "credential_list":
-                result = [dict(row) for row in conn.execute("""SELECT c.name,origin,header,bearer,c.revision,updated_at,
-                            g.variable AS bashVariable FROM credentials c LEFT JOIN bash_grants g
-                            ON c.name=g.name AND c.revision=g.revision AND g.space=? ORDER BY c.name""",(bash_space,))]
+                result = [dict(row) for row in conn.execute("SELECT name,origin,header,bearer,revision,updated_at FROM credentials ORDER BY name")]
                 for row in result:
                     row["bearer"] = bool(row["bearer"])
-                    if not row["bashVariable"]:
-                        del row["bashVariable"]
+                    if row["name"] != NAME:
+                        row["bashVariable"] = bash_variable(row["name"])
                 return {"credentials": result}
             name = alias(data.get("name"))
             conn.execute("BEGIN IMMEDIATE")
@@ -233,7 +209,6 @@ class Handler(BaseHTTPRequestHandler):
             cal=getattr(self.server,"calendar",None)
             named=data.get("credential") in (NAME,"shared:"+NAME)
             context=None
-            bash_space=None
             if self.path == "/internal/bash-environment":
                 check(self.client_address[0]=="127.0.0.1" and set(data)=={"turn","runner","name","space"},
                       "실행 권한이 없습니다.",403)
@@ -244,9 +219,6 @@ class Handler(BaseHTTPRequestHandler):
                 scope={"turn":data.pop("turn"),"runner":data.pop("runner")}
                 if cal and (named or action=="credential_list"):scope["calendar"]=True
                 context=authorize({},scope)
-                bash_space=context["space"]
-            elif action=="credential_bash" or (action=="credential_list" and "bashSpace" in data):
-                bash_space=authorize(self.headers,{"bashSpace":data.get("bashSpace")})["space"]
             elif cal and (named or action=="credential_list" and "space" in data):
                 scope={"calendar":"phone","space":data.get("space")}
                 if named:
@@ -259,9 +231,7 @@ class Handler(BaseHTTPRequestHandler):
                 with closing(self.server.vault.connect()) as db:
                     named=not db.execute("SELECT 1 FROM credentials WHERE name=?",(NAME,)).fetchone()
             if self.path=="/internal/bash-environment":
-                result=self.server.vault.bash_environment(context["space"],data["name"])
-            elif action=="credential_bash":
-                result=self.server.vault.configure_bash(bash_space,data)
+                result=self.server.vault.bash_environment(data["name"])
             elif named:
                 check(context and context.get("turn") and action=="credential_request","캘린더 요청에는 활성 턴 권한이 필요합니다.",403)
                 check(cal,"Google 캘린더 OAuth 운영 설정이 필요합니다.",503)
@@ -271,7 +241,7 @@ class Handler(BaseHTTPRequestHandler):
                 result=dict(httpStatus=code,contentType="application/json",body=json.dumps(value,ensure_ascii=False))
             else:
                 check(not (cal and data.get("name")==NAME and action=="credential_create"),"캘린더 연결 전용 이름입니다.",409)
-                result=self.server.vault.handle(action,data,bash_space=bash_space)
+                result=self.server.vault.handle(action,data)
                 if action=="credential_list" and cal and context:
                     result["credentials"]=[r for r in result["credentials"] if r["name"]!=NAME]+[cal.metadata(context)]
             status = 200

@@ -402,7 +402,7 @@ class HostAgent(Agent):
                 if binding:
                     cmd = parts[2]
             if name == "fh-env" and not binding:
-                code, output = 126, "Not run. Check fh-env NAME SCRIPT, active web turn and workspace Bash access in Settings."
+                code, output = 126, "Not run. Check fh-env NAME SCRIPT, the key name in credential_list and the active web turn."
             else:
                 code, output = run_command(
                     session.cwd,

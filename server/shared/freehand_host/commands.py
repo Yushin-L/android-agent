@@ -32,7 +32,8 @@ def android_workspace_matches(cwd, roots):
 
 
 def bash_environment(scope, cwd, name):
-    """Resolve one authorized binding on the host. No tool or interactive shell can request its value."""
+    """Resolve the selected shared key for this web turn only."""
+    name = name.removeprefix("shared:")
     if not scope or scope.get("space") != cwd.name or not re.fullmatch(r"[a-z][a-z0-9._-]{0,63}", name):
         return None
     try:
@@ -44,7 +45,7 @@ def bash_environment(scope, cwd, name):
                 return None
             data = json.loads(response.read(20000))
             variable, value = data["variable"], data["value"]
-            if (re.fullmatch(r"[A-Z][A-Z0-9_]{0,47}_(?:PAT|TOKEN|API_KEY)", variable)
+            if (re.fullmatch(r"[A-Z][A-Z0-9_]{0,63}_PAT", variable)
                     and re.fullmatch(r"[!-~]{8,8192}", value)):
                 return variable, value
     except (OSError, HTTPException, ValueError, KeyError, TypeError):

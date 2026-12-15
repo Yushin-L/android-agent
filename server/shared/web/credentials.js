@@ -3,8 +3,6 @@
  const section=el('credentialSetup'), form=el('credentialForm'), status=el('credentialStatus');
  const name=el('credentialName'), origin=el('credentialOrigin'), scheme=el('credentialScheme');
  const header=el('credentialHeader'), token=el('credentialToken'), add=el('credentialAdd');
- const bashForm=el('bashGrant'),variable=el('bashVariable');
- let grant=null;
  const calendarState=el('calendarState');
  let calendarSpace='', calendarGeneration=0;
  async function refreshCalendar(){
@@ -25,10 +23,6 @@
  window.syncCalendarStatus=selected=>{
   if(calendarSpace===selected)return;
   calendarSpace=selected;
-  if(section.open){
-   if(grant)closeForm();
-   generation++;snapshot='';el('credentialRows').replaceChildren();list();
-  }
   refreshCalendar();
  };
  document.addEventListener('visibilitychange',()=>{
@@ -45,7 +39,7 @@
  function refresh(){refreshCalendar();refreshLegacy();list();}
  window.addEventListener('focus',()=>{if(section.open)refresh();});
  setInterval(()=>{
-  if(section.open&&!document.hidden&&!saving&&form.hidden&&bashForm.hidden&&!section.querySelector('.credentialMenu[open]'))list();
+  if(section.open&&!document.hidden&&!saving&&form.hidden&&!section.querySelector('.credentialMenu[open]'))list();
  },10000);
  window.openCredentialForm=pat=>{
   el('preferences').showModal();section.open=true;edit(null);
@@ -57,7 +51,6 @@
   }
  };
  function closeForm(){
-  grant=null;bashForm.hidden=true;bashForm.reset();
   form.reset();token.value='';form.hidden=true;editing=null;add.hidden=false;
  }
  function edit(row){
@@ -66,26 +59,12 @@
   header.value=row?.header||'Authorization';
   for(const field of [name,origin,scheme])field.disabled=!!row;
   header.disabled=!!row||scheme.value==='bearer';
-  if(row)status.textContent='토큰을 교체하면 모든 작업 공간의 Bash 허용이 해제됩니다.';
   (row?token:name).focus();
  }
- async function setBash(target,value){
-  if(saving||target.space!==calendarSpace||target.space!==space)return;
-  const row=target.row;
-  saving=true;status.textContent='저장 중…';
-  try{
-   await api('credential_bash',{bashSpace:target.space,name:row.name,revision:row.revision,previous:row.bashVariable||'',variable:value});
-   closeForm();status.textContent=value?'이 작업 공간에서 Bash 사용을 허용했습니다.':'다음 명령부터 Bash 사용을 차단합니다.';
-  }catch(error){status.textContent=error.message;}
-  finally{saving=false;await list();}
- }
- bashForm.onsubmit=event=>{event.preventDefault();if(grant)setBash(grant,variable.value);};
- el('bashCancel').onclick=closeForm;
  async function list(){
   const current=++generation;
   try{
-   const bashSpace=role==='web'&&!phoneApp?calendarSpace:'';
-   const result=await api('credential_list',bashSpace?{bashSpace}:{});
+   const result=await api('credential_list');
    if(current!==generation||!section.open)return;
    const next=JSON.stringify([calendarSpace,result.credentials]);
    if(next===snapshot)return;
@@ -98,28 +77,14 @@
     entry.className='credentialRow';
     const title=document.createElement('strong'), url=document.createElement('span');
     title.textContent=row.name;url.textContent=row.origin;url.title=row.origin;label.append(title,url);
+    if(row.bashVariable){
+     const detail=document.createElement('span');
+     detail.textContent='Bash · '+row.bashVariable;detail.title=row.bashVariable;label.append(detail);
+    }
     const menu=document.createElement('details'),toggle=document.createElement('summary'),actions=document.createElement('div');
     menu.name='credential-actions';menu.className='credentialMenu';
     toggle.textContent='⋯';toggle.setAttribute('aria-label',row.name+' 작업');toggle.title=row.name+' 작업';
     actions.className='credentialActions';actions.append(replace,remove);menu.append(toggle,actions);
-    if(bashSpace&&row.name!=='google-calendar-personal'){
-     const button=document.createElement('button'),target={space:bashSpace,row};
-     button.type='button';button.textContent=row.bashVariable?'Bash 허용 해제':'Bash 사용 설정';
-     button.setAttribute('aria-label',row.name+' '+button.textContent);
-     if(row.bashVariable){
-      const detail=document.createElement('span');detail.textContent='Bash · '+row.bashVariable;label.append(detail);
-     }
-     button.onclick=()=>{
-      if(saving||space!==bashSpace)return;
-      menu.open=false;
-      if(row.bashVariable){setBash(target,'');return;}
-      closeForm();grant=target;bashForm.hidden=false;add.hidden=true;status.textContent='';
-      el('bashTarget').textContent=el('workspaceName').textContent+' · '+row.name;
-      variable.value=row.name.toUpperCase().replace(/[^A-Z0-9_]/g,'_').slice(0,48)+'_PAT';
-      variable.focus();variable.select();
-     };
-     actions.prepend(button);
-    }
     remove.className='danger';
     menu.onkeydown=e=>{if(e.key==='Escape'&&menu.open){e.preventDefault();e.stopPropagation();menu.open=false;toggle.focus();}};
     replace.textContent='토큰 교체';replace.setAttribute('aria-label',row.name+' 토큰 교체');

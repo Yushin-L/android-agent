@@ -76,18 +76,40 @@ final class SharedTranscript {
         }
     }
     static JSONArray steps(JSONArray items,JSONArray baseline)throws JSONException{
+        return steps(items,baseline,null);
+    }
+    private static final java.util.regex.Pattern PRIVATE_COMMAND=java.util.regex.Pattern.compile(
+        "(?i)fh-env|bearer|password|secret|token|api[_-]?key|authorization|cookie|passwd|private key|github_pat_|gh[pousr]_|sk-|AIza|://[^/\\s]+@|(?:^|\\s)(?:-u|--user|--header|-H)\\s");
+    static JSONArray steps(JSONArray items,JSONArray baseline,JSONArray log)throws JSONException{
         java.util.Set<String> previous=new java.util.HashSet<>();
         for(int i=0;i<baseline.length();i++)previous.add(baseline.getString(i));
-        JSONArray out=new JSONArray();int offset=0,messages=0;
+        JSONArray out=new JSONArray();int offset=0,messages=0,budget=64000;
         for(int i=0;i<items.length()&&out.length()<512;i++){
             JSONObject item=items.getJSONObject(i);
             if(previous.contains(item.optString("id")))continue;
             String type=item.optString("type"),label,result="",state=item.optString("status","");int created=0;
+            JSONObject detail=new JSONObject();
+            for(String key:new String[]{"startedMs","endedMs"})if(!item.isNull(key))detail.put(key,item.getLong(key));
             switch(type){
+                case "modelCall":case "modelRetry":
+                    if(log!=null&&log.length()<1024){
+                        detail.put("kind",type).put("state",state);
+                        for(String key:new String[]{"model","inputTokens","outputTokens","attempt","httpStatus","waitMs"})
+                            if(!item.isNull(key))detail.put(key,item.get(key));
+                        log.put(detail);
+                    }
+                    continue;
                 case "agentMessage":
                     String text=item.optString("text");offset+=text.codePointCount(0,text.length())+(messages++>0?2:0);continue;
                 case "commandExecution":
                     label="명령 실행";result=item.optString("aggregatedOutput","");
+                    if(!item.isNull("exitCode"))detail.put("exitCode",item.optInt("exitCode"));
+                    String command=item.optString("command","");
+                    if(PRIVATE_COMMAND.matcher(command).find()){
+                        detail.put("private",true);result="인증정보 보호를 위해 출력을 숨겼습니다.";
+                    }else if(command.length()<=4096&&command.length()<=budget){
+                        detail.put("command",command);budget-=command.length();
+                    }else detail.put("limited",true);
                     if(!item.isNull("exitCode"))result="종료 코드 "+item.optInt("exitCode")+(result.isEmpty()?"":"\n"+result);break;
                 case "fileChange":
                     label="파일 변경";JSONArray changes=item.optJSONArray("changes");StringBuilder paths=new StringBuilder();
@@ -140,6 +162,7 @@ final class SharedTranscript {
                 int end=2040;if(Character.isHighSurrogate(result.charAt(end-1)))end--;
                 result=result.substring(0,end)+"\n… (일부)";
             }
+            if(log!=null&&log.length()<1024)log.put(detail.put("index",out.length()));
             out.put(new JSONObject().put("at",offset).put("label",label.substring(0,Math.min(96,label.length())))
                 .put("state",state).put("result",result).put("created",created));
         }

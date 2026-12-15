@@ -137,6 +137,34 @@ class Schedules(unittest.TestCase):
         self.assertEqual(phone("inbox", schedules=True)["activeNotices"], [])
         self.assertEqual(self.call("list")["scheduleUnread"], 0)
 
+    def test_log_is_scoped_sanitized_and_available_on_old_turns(self):
+        from activity import save_log
+        self.create()
+        run = self.call("schedule_run", id=self.key, rev=1, request=uid())
+        target = dict(chat=run["chat"], id=run["turn"])
+        snapshot = self.call("execution_log", **target)
+        self.assertEqual(snapshot["entries"], [])
+        self.assertTrue(self.call("execution_log", rev=snapshot["rev"], **target)["unchanged"])
+        chat = uid()
+        self.call("chat", id=chat, space=self.space, title="other")
+        with self.assertRaises(Error):
+            self.call("execution_log", chat=chat, id=run["turn"])
+        steps = [dict(at=0, label="명령 실행", result="private response", state="failed", created=0),
+                 dict(at=0, label="웹 검색", result="query", state="completed", created=0)]
+        with transaction(self.db) as db:
+            db.execute("UPDATE turns SET activity=?,state='failed',rev=rev+1 WHERE id=?", (json.dumps(steps), run["turn"]))
+        self.assertEqual(self.call("execution_log", **target)["entries"][1]["result"], "query")
+        with transaction(self.db) as db:
+            save_log(db, run["turn"], [dict(index=0, command="curl -H 'Authorization: Bearer secret'",
+                                            output="private response", arguments="ignore me"),
+                                      dict(kind="modelRetry", attempt=2, waitMs=3000, httpStatus=429)])
+            raw = db.execute("SELECT details FROM execution_logs WHERE turn=?", (run["turn"],)).fetchone()[0]
+            for private in ("secret","private response","ignore me"):
+                self.assertNotIn(private, raw)
+        log = self.call("execution_log", role="phone", **target)
+        self.assertNotIn("private response", str(log))
+        self.assertEqual(next(r for r in log["entries"] if r.get("kind")=="modelRetry")["attempt"], 2)
+
     def test_paired_native_writes_and_run_continuation(self):
         with transaction(self.db) as db:
             dispatch(db, "phone", dict(action="schedule_create", **self.fields), True)

@@ -302,7 +302,7 @@ def execute(db_path, root, turn, rpc_type=Rpc):
         watcher=threading.Thread(target=watch,daemon=True)
         watcher.start()
         changed_files=set()
-        from activity import from_items, step
+        from activity import from_items, step, log_details
         items={}
         facts=[]
         while True:
@@ -324,7 +324,7 @@ def execute(db_path, root, turn, rpc_type=Rpc):
                 if item["type"]=="contextCompaction":
                     extra["compacting"]=method=="item/started"
                 else:
-                    if item["type"]!="agentMessage" and step(item,0) is None:continue
+                    if item["type"] not in ("agentMessage","modelCall","modelRetry") and step(item,0) is None:continue
                     items[item["id"]]=item
                     activity_changed=item["type"]!="agentMessage"
                 if method=="item/completed" and item["type"]=="commandExecution":
@@ -345,12 +345,14 @@ def execute(db_path, root, turn, rpc_type=Rpc):
                 if claimed["scheduled"] and state=="failed" and not answer:
                     answer="실행이 실패했습니다. Ubuntu 모델 로그인과 연결 상태를 확인해 주세요."
                 if skipped:answer+="\n\n공유 저장을 완료하지 못한 파일: "+", ".join(skipped)
-                action("update",state=state,native=native,answer=answer,facts=facts,activity=steps)
+                action("update",state=state,native=native,answer=answer,facts=facts,activity=steps,runLog=log_details(items.values()))
                 break
             else:
                 continue
             answer="\n\n".join(i.get("text","") for i in items.values() if i["type"]=="agentMessage")
-            if activity_changed:extra["activity"]=from_items(items.values())[1]
+            if activity_changed:
+                extra["activity"]=from_items(items.values())[1]
+                extra["runLog"]=log_details(items.values())
             action("update",state="running",native=native,answer=answer,facts=facts,**extra)
     except Exception as error:
         if expired.is_set():
@@ -433,8 +435,10 @@ def reconcile(db_path, root):
                 match=next(x for x in recorded if matches(x))
                 native=match["id"]
                 state={"completed":"completed","failed":"failed","interrupted":"cancelled"}.get(match["status"],"unknown")
-                from activity import from_items
+                from activity import from_items, log_details
                 recovered,steps=from_items(match["items"])
+                if state in ("completed","failed","cancelled"):
+                    extra["runLog"]=log_details(match["items"])
                 answer=recovered or answer
                 if steps:extra["activity"]=steps
                 if state=="completed" and t["prompt"].strip()=="/compact":

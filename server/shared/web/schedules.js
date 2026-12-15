@@ -208,15 +208,143 @@ window.schedules=(()=>{
   }
   copy(source.content,safe,0);return safe;
  }
+ function elapsed(ms){
+  if(ms<1000)return ms+'ms';
+  const sec=Math.floor(ms/1000),min=Math.floor(sec/60);
+  return (min?min+'분 ':'')+sec%60+'초';
+ }
+ function span(events,now){
+  const start=events.find(e=>e.kind==='turn'&&e.state==='running');
+  const end=events.find(e=>e.kind==='turn'&&['completed','failed','cancelled','unknown'].includes(e.state));
+  if(!start||!(end||now))return '';
+  const seconds=(end?.stamp||now)-start.stamp;
+  return seconds>0?elapsed(seconds*1000):'1초 미만';
+ }
+ function tabs(result,log,showLog){
+  const bar=group(btn('결과',result),btn('실행 로그',log));
+  bar.classList.add('runTabs');bar.setAttribute('role','group');bar.setAttribute('aria-label','회차 보기');
+  for(const [i,b] of [...bar.children].entries()){
+   b.setAttribute('aria-pressed',String(i===Number(showLog)));
+   if(i===Number(showLog))b.onclick=null;
+  }
+  return bar;
+ }
+ function logStatus(data,now){
+  const live=active.has(data.state)&&data.state!=='unknown';
+  return [labels[data.state],span(data.events,now),live?'자동 갱신':''].filter(Boolean).join(' · ');
+ }
+ function renderLog(target,data,zone){
+  const {entries,events,files,now,state}=data;
+  const live=active.has(state)&&state!=='unknown';
+  const clock=new Intl.DateTimeFormat('ko-KR',{hourCycle:'h23',hour:'2-digit',minute:'2-digit',second:'2-digit',timeZone:zone});
+  const fragment=document.createDocumentFragment();
+  const calls=entries.filter(e=>e.kind==='modelCall');
+  const metered=calls.filter(e=>Number.isInteger(e.inputTokens)&&Number.isInteger(e.outputTokens));
+  const total=k=>metered.reduce((n,e)=>n+e[k],0).toLocaleString('ko-KR');
+  const meta=node('section',null,'runMeta');
+  meta.append(node('strong',logStatus(data,now)));
+  if(events.length)meta.append(node('span',time(events[0].stamp,zone)+' · '+clock.resolvedOptions().timeZone));
+  const models=[...new Set(calls.map(e=>e.model).filter(Boolean))];
+  meta.append(node('span',[data.host==='phone'?'Android':'Ubuntu',...models,calls.length?'모델 호출 '+calls.length+'회':''].filter(Boolean).join(' · ')));
+  if(metered.length)meta.append(node('span','입력 '+total('inputTokens')+' · 출력 '+total('outputTokens')+' 토큰'+(metered.length<calls.length?' (확인된 호출만)':'')));
+  else if(calls.length)meta.append(node('span','토큰 사용량 미제공'));
+  fragment.append(meta);
+  function fold(key,title,text){
+   const d=node('details');d.dataset.logKey=key;d.append(node('summary',title),node('pre',text));return d;
+  }
+  if(data.prompt)fragment.append(fold('prompt','실행 당시 지시문',data.prompt));
+  if(files.length){
+   const list=node('div',null,'runFiles');
+   for(const file of files)list.append(node('span',(file.input?'입력':'결과')+' · '+file.path+' · v'+file.version));
+   fragment.append(node('h3','연결된 파일'),list);
+  }
+  fragment.append(node('h3','실행 기록'),node('small','시각 기록이 없으면 —로 표시합니다.'));
+  const timeline=node('ol',null,'runTimeline');
+  function line(stamp,phase,content){
+   const li=node('li');li.dataset.phase=phase;
+   li.append(node('time',stamp?clock.format(stamp):'—'),content);timeline.append(li);
+  }
+  const stages=events.filter(e=>e.kind==='turn');
+  const order=[];
+  for(const e of stages){
+   const end=['completed','failed','cancelled','unknown','unresolved','expired'].includes(e.state);
+   order.push({at:end?Infinity:e.stamp*1000,show:()=>line(e.stamp*1000,e.state,node('span',e.state==='running'?'실행 시작':labels[e.state]||e.state))});
+  }
+  for(const [i,e] of entries.entries()){
+   const model=e.kind==='modelCall',retry=e.kind==='modelRetry';
+   const stamp=e.startedMs||e.endedMs;
+   let phase=e.state;
+   if(!live&&['inProgress','started'].includes(phase))phase='unfinished';
+   const status=({inProgress:'실행 중',started:'시작',returned:'반환',succeeded:'완료',declined:'거절됨',waiting:'대기 요청',unfinished:'종료 기록 없음',incomplete:'일부 완료'})[phase]||labels[phase]||phase;
+   const title=model?'모델 호출':retry?'모델 재시도 '+(e.attempt||1)+'회차':e.label;
+   const duration=e.startedMs&&e.endedMs?elapsed(Math.max(0,e.endedMs-e.startedMs)):'';
+   const summary=[title,status,duration].filter(Boolean).join(' · ');
+   const lines=[];
+   if(e.model)lines.push(e.model);
+   if(e.inputTokens!=null)lines.push('입력 '+e.inputTokens+' 토큰');
+   if(e.outputTokens!=null)lines.push('출력 '+e.outputTokens+' 토큰');
+   if(e.httpStatus)lines.push('HTTP '+e.httpStatus);
+   if(e.waitMs!=null)lines.push('재시도 대기 '+elapsed(e.waitMs));
+   if(e.command)lines.push('$ '+e.command);
+   if(e.exitCode!=null&&!e.result?.startsWith('종료 코드 '))lines.push('종료 코드 '+e.exitCode);
+   if(e.result)lines.push(e.result);
+   if(e.limited)lines.push('길이 제한으로 명령이나 출력 일부가 생략될 수 있습니다.');
+   const key=e.kind?'model'+i:'tool'+(e.index??i);
+   const content=lines.length?fold(key,summary,lines.join('\n')):node('span',summary);
+   order.push({at:stamp||Number.MAX_SAFE_INTEGER,show:()=>line(stamp,phase,content)});
+  }
+  for(const event of order.sort((a,b)=>a.at-b.at))event.show();
+  fragment.append(timeline.children.length?timeline:node('p','아직 기록된 실행 단계가 없습니다.'));
+  if(data.failure)fragment.append(node('h3','종료 시 응답'),node('p',data.failure,'scheduleCopy danger'));
+  const opened=new Set([...target.querySelectorAll('details[open]')].map(d=>d.dataset.logKey));
+  const focused=document.activeElement?.closest('details')?.dataset.logKey;
+  const top=panel.scrollTop;
+  target.replaceChildren(fragment);
+  for(const d of target.querySelectorAll('details')){
+   d.open=opened.has(d.dataset.logKey);
+   if(d.dataset.logKey===focused)d.firstChild.focus({preventScroll:true});
+  }
+  panel.scrollTop=top;
+ }
+ function log(row,scheduled){
+  const ticket=begin('실행 로그',scheduled?.result||null);
+  if(scheduled)body.append(node('h2',scheduled.name),tabs(scheduled.result,null,true));
+  const output=node('div','불러오는 중…','runLog');body.append(output);
+  let current;
+  async function poll(){
+   if(ticket!==page||!panel.open)return;
+   try{
+    const data=await api('execution_log',{chat:row.chat,id:row.id,rev:current?.rev});
+    if(ticket!==page||!panel.open)return;
+    status.textContent='';
+    if(data.unchanged){
+     output.querySelector('.runMeta strong').textContent=logStatus(current,data.now);
+    }else{
+     renderLog(output,data,scheduled?.zone);
+     current=data;
+     if(!active.has(data.state)||data.state==='unknown')return;
+    }
+    timer=setTimeout(poll,2000);
+   }catch(e){
+    if(ticket!==page||!panel.open)return;
+    status.textContent=e.message||connectionMessage;
+    if(!current)output.replaceChildren();
+    const retry=btn('다시 시도',()=>{retry.remove();poll();});
+    output.prepend(retry);
+   }
+  }
+  poll();
+ }
  function detail(id,turn){
   const again=()=>detail(id,turn);
   load('실행 결과',()=>historyPage(id),()=>api('schedule_result',{id,turn}),({run:r,files,due,schedule:s})=>{
    const ticket=page;
    if(!active.has(r.state)||r.state==='unknown')api('schedule_seen',{turn}).then(refresh).catch(error);
-   body.append(node('h2',s.name),node('small',time(due,s.zone)+' · '+labels[r.state]));
+   body.append(node('h2',s.name),node('small',[time(due,s.zone),labels[r.state],span(r.events||[])].filter(Boolean).join(' · ')),
+    tabs(null,()=>log(r,{name:s.name,zone:s.zone,result:again}),false));
    if(r.answer)body.append(node('p',r.answer,'scheduleCopy'));
    else if(r.state==='failed')body.append(node('p','실행에 실패했습니다. 계정 연결과 실행 기록을 확인하세요.','danger'));
-   for(const [i,block] of (r.blocks||[]).entries())if(block.steps)body.append(showSteps(block,r.id+'-'+i,new Set()));
+
    for(const file of files){
     const link=node('a',file.path+' · v'+file.version+' 다운로드');
     link.href='file?'+new URLSearchParams({space:s.space,id:file.id});link.download=file.path.split('/').pop();
@@ -298,5 +426,5 @@ window.schedules=(()=>{
   }));
   code.closest('.codeBlock').replaceWith(card);
  }
- return {open,back,sync,proposal};
+ return {open,back,sync,proposal,log};
 })();

@@ -15,7 +15,7 @@ const {randomUUID}=require('node:crypto');
   const page=await browser.newPage({viewport:{width:1280,height:800}});
   const errors=[];
   page.on('pageerror',e=>errors.push(e.message));
-  page.setDefaultTimeout(6500);
+  page.setDefaultTimeout(12000);
   await page.context().addCookies([{url,name:'web_session',value:keys.web}]);
   const api=async(action,data={})=>{
    const r=await page.request.post(url+'api',{headers:{Origin:keys.origin},data:{action,...data}});
@@ -42,11 +42,30 @@ const {randomUUID}=require('node:crypto');
   await page.locator('.scheduleInfo').filter({hasText:'다음 실행 20'}).waitFor();
   await click('예약 등록');await click('일시 정지');await click('재개');
   await click('수정');await page.getByLabel('반복').selectOption('weekly');
-  await page.getByLabel('요일').selectOption('2');await click('변경 저장');
+  await page.getByLabel('요일').selectOption('2');
+  await click('변경 저장');await body.getByText('변경을 저장했습니다.').waitFor();
   await click('지금 실행');await body.getByText('실행 중지').waitFor();
   const [s]=(await api('schedule_list')).schedules;
   assert.equal(s.day,'2');
   const [run]=(await api('schedule_history',{id:s.id})).runs;
+  await click('실행 로그');
+  await body.getByText(/자동 갱신/).waitFor();
+  execFileSync('python3',['-c',`
+import json,sys,time
+from activity import save_log
+from store import transaction
+with transaction(sys.argv[1]) as conn:
+ now=int(time.time()*1000)
+ steps=[dict(at=0,label="웹 검색",result="IT 뉴스",state="completed",created=0),
+        dict(at=0,label="명령 실행",result="saved",state="completed",created=0)]
+ conn.execute("UPDATE turns SET state='running',activity=?,rev=rev+1 WHERE id=?",(json.dumps(steps),sys.argv[2]))
+ save_log(conn,sys.argv[2],[dict(kind="modelCall",state="completed",model="fixture",inputTokens=83,outputTokens=15,startedMs=now,endedMs=now+12),
+  dict(index=0,startedMs=now+13,endedMs=now+40),dict(index=1,startedMs=now+44,endedMs=now+85,command="echo <script>test</script>",exitCode=0,output="saved")])
+`,keys.db,run.turn]);
+  await body.getByText('입력 83 · 출력 15 토큰').waitFor();
+  await body.locator('summary').filter({hasText:'명령 실행'}).click();
+  await body.getByText(/echo <script>/).waitFor();
+  assert.equal(await body.locator('script').count(),0);
   execFileSync('python3',['-c',`
 import sys
 from pathlib import Path
@@ -59,11 +78,14 @@ folder.mkdir(parents=True)
 (folder/"news.html").write_text('<h1>오늘의 보고서</h1><script>window.unsafe=true</script><img src=x onerror="window.unsafe=true"><a href="javascript:alert(1)">악성 링크</a>')
 with transaction(db) as conn:
  assert not archive_outputs(root,conn,space,turn,[])
- conn.execute("UPDATE turns SET state='completed',answer='뉴스 3건' WHERE id=?",(turn,))
+ conn.execute("UPDATE turns SET state='completed',answer='뉴스 3건',rev=rev+1 WHERE id=?",(turn,))
 `,keys.db,space,run.turn]);
+  await body.locator('.runFiles').getByText(/news.html/).waitFor();
+  assert(await body.getByText(/echo <script>/).isVisible());
+  await click('결과');await body.getByText('뉴스 3건').waitFor();
   const phone=await browser.newPage({viewport:{width:360,height:720}});
   phone.on('pageerror',e=>errors.push(e.message));
-  phone.setDefaultTimeout(7500);
+  phone.setDefaultTimeout(12000);
   await phone.context().addCookies([{url,name:'shared',value:keys.phone,httpOnly:true}]);
   await phone.exposeFunction('nativeCall',async data=>{
    const r=await phone.request.post(url+'api',{headers:{Authorization:'Bearer '+keys.phone},data});
@@ -81,6 +103,12 @@ with transaction(db) as conn:
    window.postMessage('android-agent-settings',location.origin,[channel.port2]);
   });
   const tap=name=>phone.getByRole('button',{name,exact:true}).click();
+  await tap('실행 로그');
+  await phone.locator('.runMeta').getByText(/fixture/).waitFor();
+  await phone.locator('.runTimeline summary').filter({hasText:'명령 실행'}).click();
+  assert(await phone.locator('#schedulePanel').evaluate(d=>d.scrollWidth<=d.clientWidth));
+  if(require('node:fs').existsSync('/result'))await phone.screenshot({path:'/result/log.png'});
+  await tap('결과');
   await tap('보고서 열기');await phone.getByText('오늘의 보고서').waitFor();
   assert.equal((await api('list')).scheduleUnread,0);
   await tap('이전 화면');await tap('이전 화면');await tap('일시 정지');
@@ -118,6 +146,11 @@ from store import transaction
 with transaction(sys.argv[1]) as db:
  db.execute("INSERT INTO turns(id,chat,host,origin,prompt,answer,state,stamp) VALUES(?,?,'web','web','매일 뉴스 예약',?,'completed',1)",sys.argv[2:])
 `,keys.db,proposal,chat,fence+'schedule\n'+JSON.stringify(draft)+'\n'+fence]);
+  await page.locator('#messages .runLogButton').click();
+  await body.getByText('실행 당시 지시문').click();
+  await body.getByText('매일 뉴스 예약').waitFor();
+  await page.keyboard.press('Escape');
+  console.log('PASS live log, completed log, Android width, expanded receipt preserved, chat log');
   await click('예약 검토');await click('취소');
   assert.equal((await api('schedule_list')).schedules.length,0);
   await click('예약 검토');await click('예약 등록');

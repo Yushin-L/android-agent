@@ -97,7 +97,8 @@ class Responses(BaseHTTPRequestHandler):
         events.extend(
             [
                 dict(type="response.output_item.done", item=item),
-                dict(type="response.completed", response=dict(id=ident(), status="completed")),
+                dict(type="response.completed", response=dict(id=ident(), status="completed",
+                     usage=getattr(self.server, "usage", {}))),
             ]
         )
         try:
@@ -557,6 +558,34 @@ with http.server.HTTPServer(("127.0.0.1",0),Receiver) as server:
         with transaction(self.db) as db:
             return db.execute("SELECT * FROM turns WHERE id=?", (run["turn"],)).fetchone()
 
+    def test_execution_log_records_actual_calls_and_bounded_output(self):
+        self.server.usage = {"input_tokens": 80, "output_tokens": 12}
+        receipt = self.turn("log test", ("printf '%03000d' 0; exit 7",), "done")
+        log = self.call("execution_log", chat=self.chat, id=receipt["id"])
+        first, command, second = log["entries"]
+        self.assertEqual(first["model"], "gpt-6.2-sol")
+        self.assertEqual((first["inputTokens"], second["outputTokens"]), (80, 12))
+        self.assertEqual(command["state"], "failed")
+        self.assertEqual(command["exitCode"], 7)
+        self.assertIn("exit 7", command["command"])
+        self.assertEqual(len(command["result"]), 3000)
+        self.assertLessEqual(first["endedMs"], command["startedMs"])
+        self.assertLessEqual(command["endedMs"], second["startedMs"])
+        self.assertNotIn("exit 7", str(receipt))
+        later = self.turn("again", "done")
+        self.assertEqual(len(self.call("execution_log", chat=self.chat, id=later["id"])["entries"]), 1)
+
+    def test_execution_log_search_and_empty_reply_retry(self):
+        search = dict(type="web_search_call", id=ident(), status="completed",
+                      action=dict(type="search", query="fixture news"))
+        receipt = self.turn("search", search, "done")
+        log = self.call("execution_log", chat=self.chat, id=receipt["id"])
+        self.assertIn("fixture news", [r.get("result") for r in log["entries"]])
+        retry, = [r for r in log["entries"] if r.get("kind")=="modelRetry"]
+        self.assertEqual(retry["attempt"], 1)
+        self.assertGreaterEqual(retry["waitMs"], 0)
+        self.assertEqual(len([r for r in log["entries"] if r.get("kind")=="modelCall"]), 2)
+
     def test_scheduled_auth_expiry_and_call_limit(self):
         turn = self.scheduled_turn()
         self.server.steps.append(401)
@@ -564,6 +593,8 @@ with http.server.HTTPServer(("127.0.0.1",0),Receiver) as server:
         receipt, = self.call("read", chat=turn["chat"])["turns"]
         self.assertEqual(receipt["state"], "failed", receipt)
         self.assertIn("401", receipt["answer"])
+        log = self.call("execution_log", chat=turn["chat"], id=turn["id"])
+        self.assertEqual(log["entries"][0]["state"], "failed")
         self.assertEqual(len(self.server.requests), 1)
         turn = self.scheduled_turn()
         self.server.steps.extend([("fh-delegate 'no'",)] * 16)
@@ -656,6 +687,11 @@ with http.server.HTTPServer(("127.0.0.1",0),Receiver) as server:
                 file, = db.execute("""SELECT f.* FROM file_versions f JOIN turn_files a ON f.id=a.file
                                       WHERE a.turn=?""", (run["turn"],))
             self.assertTrue(file["path"].endswith("/news.html"))
+            log = self.call("execution_log", chat=run["chat"], id=run["turn"])
+            self.assertIn(yesterday, log["prompt"])
+            self.assertEqual(log["files"][0]["path"], file["path"])
+            self.assertFalse(log["files"][0]["input"])
+            self.assertEqual(len([r for r in log["entries"] if r.get("kind")=="modelCall"]), 4)
             self.assertEqual((self.root / "file-objects" / file["hash"]).read_text(),
                              '<h1>fixture news</h1><a href="https://example.org/news">원문</a>')
         finally:

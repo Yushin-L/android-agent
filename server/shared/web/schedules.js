@@ -1,0 +1,230 @@
+'use strict';
+window.schedules=(()=>{
+ const panel=el('schedulePanel'),body=el('scheduleBody'),status=el('scheduleStatus');
+ const repeats={daily:'매일',weekdays:'평일',weekly:'매주',once:'한 번'};
+ const notices={all:'모든 결과',attention:'실패·확인 필요',important:'중요한 변화',off:'끄기'};
+ const days=['월','화','수','목','금','토','일'];
+ const writable=()=>role==='web'||phoneApp&&query.get('schedules')==='1';
+ const write=(action,data)=>role==='phone'?phoneSetting(action,data):api(action,data);
+ let page=0,previous=null,filter='',state='',timer;
+ function node(tag,text,cls){
+  const v=document.createElement(tag);
+  if(text!=null)v.textContent=text;
+  if(cls)v.className=cls;
+  return v;
+ }
+ function group(...items){const v=node('div',null,'scheduleGroup');v.append(...items);return v;}
+ function btn(text,task,cls){
+  const b=node('button',text,cls);b.type='button';
+  b.onclick=async()=>{
+   const ticket=page;b.disabled=true;status.textContent='';
+   try{await task();}catch(e){if(page===ticket)error(e);}finally{b.disabled=false;}
+  };
+  return b;
+ }
+ function choices(label,values,value){
+  const s=node('select');s.setAttribute('aria-label',label);
+  for(const [key,name] of Object.entries(values))s.add(new Option(name,key));
+  s.value=value;return s;
+ }
+ function time(value,zone){
+  return value?new Intl.DateTimeFormat('ko-KR',{dateStyle:'medium',timeStyle:'short',timeZone:zone}).format(new Date(value*1000)):'없음';
+ }
+ function cadence(s){
+  return [repeats[s.repeat],s.repeat==='weekly'?days[Number(s.day)-1]+'요일':s.day,s.clock,s.zone].filter(Boolean).join(' ');
+ }
+ function error(e){status.textContent=e.message||connectionMessage;panel.scrollTop=0;}
+ function begin(title,back){
+  clearTimeout(timer);page++;previous=back;status.textContent='';body.replaceChildren();
+  el('scheduleTitle').textContent=title;el('scheduleBack').hidden=!back;
+  if(!panel.open)panel.showModal();
+  panel.scrollTop=0;el('scheduleTitle').focus({preventScroll:true});
+  return page;
+ }
+ async function load(title,back,read,display){
+  const id=begin(title,back);body.textContent='불러오는 중…';
+  try{const result=await read();if(id!==page||!panel.open)return;body.replaceChildren();display(result);}
+  catch(e){if(id===page){error(e);body.replaceChildren(btn('다시 시도',()=>load(title,back,read,display)));}}
+ }
+ function back(){
+  if(!panel.open)return false;
+  if(previous)previous();else panel.close();
+  return true;
+ }
+ panel.oncancel=e=>{e.preventDefault();back();};
+ panel.onclose=()=>{clearTimeout(timer);page++;previous=null;body.replaceChildren();};
+ el('scheduleClose').onclick=()=>panel.close();
+ el('scheduleBack').onclick=back;
+ el('openSchedules').onclick=()=>open();
+ function open(owner=''){filter=owner;state='';list();}
+ const spaces=()=>Object.fromEntries(catalog.spaces.map(s=>[s.id,s.title]));
+ function entry(name,meta,detail,task){
+  const b=btn('',task,'scheduleEntry');
+  b.append(node('strong',name),node('small',meta),node('span',detail));
+  const row=node('div',null,'scheduleRow');row.append(b);return row;
+ }
+ function list(){
+  load('예약 작업',null,()=>api('schedule_list'),({schedules})=>{
+   const owner=choices('작업 공간 필터',{'':'전체 작업 공간',...spaces()},filter);
+   const mode=choices('예약 상태',{'':'전체 상태',on:'사용 중',off:'정지·종료',active:'실행 중',failed:'확인 필요'},state);
+   const controls=group(owner,mode);
+   if(writable()&&catalog.spaces.length)controls.append(btn('새 예약',()=>edit({space:filter||space},list),'primary'));
+   body.append(controls);
+   if(!writable())body.append(node('p','예약을 변경하려면 앱을 업데이트하거나 웹에서 로그인하세요.','scheduleNote'));
+   const rows=node('div');body.append(rows);
+   function render(){
+    filter=owner.value;state=mode.value;rows.replaceChildren();
+    for(const s of schedules){
+     if(filter&&s.space!==filter)continue;
+     if(state==='on'&&!s.enabled||state==='off'&&s.enabled||state==='active'&&!active.has(s.last_state)||
+        state==='failed'&&!s.last_error&&!['failed','unknown','approval'].includes(s.last_state))continue;
+     const when=s.enabled?'다음 실행 '+time(s.next_at,s.zone):s.last_error?'확인 필요':s.repeat==='once'&&s.last_state?'종료':'일시 정지';
+     rows.append(entry(s.name,s.workspace+' · '+cadence(s),when+(s.last_state?' · 최근 '+labels[s.last_state]:''),()=>historyPage(s.id)));
+    }
+    if(!rows.childElementCount)rows.append(node('p',catalog.spaces.length?'표시할 예약이 없습니다.':'먼저 작업 공간을 만들어 주세요.','scheduleInfo'));
+   }
+   owner.onchange=mode.onchange=render;render();
+  });
+ }
+ function edit(s,back){
+  const ticket=begin(s.id?'예약 수정':'새 예약',back);
+  const form=node('form'),name=node('input'),prompt=node('textarea'),clock=node('input'),zone=node('input'),date=node('input');
+  const owner=choices('작업 공간',spaces(),s.space||space),repeat=choices('반복',repeats,s.repeat||'daily');
+  const day=choices('요일',Object.fromEntries(days.map((d,i)=>[i+1,d+'요일'])),s.repeat==='weekly'?s.day:'1');
+  const notify=choices('완료 알림',notices,s.notify||'all');
+  owner.disabled=!!s.id;owner.required=true;name.value=s.name||'';name.maxLength=100;
+  prompt.value=s.prompt||'';prompt.rows=5;prompt.maxLength=7500;
+  prompt.placeholder='예를 들어 지정한 사이트에서 전날 IT 뉴스를 조사하고 출처가 포함된 HTML 보고서 한 개를 만들어 주세요.';
+  clock.type='time';clock.value=s.clock||'10:00';zone.value=s.zone||'Asia/Seoul';
+  date.type='date';date.value=s.repeat==='once'?s.day:'';
+  for(const field of [name,prompt,clock,zone,repeat,day,date,notify])field.required=true;
+  function field(text,control){const l=node('label',text);l.append(control);return l;}
+  const weekday=field('요일',day),once=field('날짜',date);
+  function toggle(){
+   day.disabled=weekday.hidden=repeat.value!=='weekly';
+   date.disabled=once.hidden=repeat.value!=='once';
+  }
+  repeat.onchange=toggle;toggle();
+  const forecast=node('p',null,'scheduleInfo');
+  const save=node('button',s.id?'변경 저장':'예약 등록','primary');
+  const key=s.id||crypto.randomUUID();
+  function values(){
+   return {id:key,rev:s.rev,space:owner.value,name:name.value.trim(),prompt:prompt.value.trim(),repeat:repeat.value,
+    day:repeat.value==='once'?date.value:repeat.value==='weekly'?day.value:'',clock:clock.value,zone:zone.value.trim(),notify:notify.value};
+  }
+  let revision=0,confirmed='';
+  async function preview(){
+   const serial=++revision;confirmed='';save.disabled=true;
+   if(!form.checkValidity()){forecast.textContent='필수 항목을 입력하면 다음 실행 시각을 확인할 수 있습니다.';return;}
+   const data=values();
+   try{
+    const r=await api('schedule_preview',data);
+    if(ticket!==page||serial!==revision)return;
+    forecast.textContent=(s.id&&!s.enabled?'정지 상태로 저장 · 재개 시 ':'다음 실행 ')+time(r.next_at,data.zone)+' · '+data.zone;
+    confirmed=JSON.stringify(data);save.disabled=false;
+   }catch(e){if(serial===revision)forecast.textContent=e.message;}
+  }
+  form.oninput=()=>{revision++;confirmed='';save.disabled=true;clearTimeout(timer);timer=setTimeout(preview,200);};
+  form.onsubmit=async e=>{
+   e.preventDefault();const data=values();
+   if(save.disabled||confirmed!==JSON.stringify(data))return;
+   save.disabled=true;
+   try{
+    const r=await write(s.id?'schedule_edit':'schedule_create',data);
+    if(ticket===page){historyPage(r.id);refresh();}
+   }catch(e){if(ticket===page){error(e);save.disabled=false;}}
+  };
+  form.append(field('작업 공간',owner),field('예약 이름',name),field('작업 지시',prompt),
+   group(field('반복',repeat),weekday,once,field('시각',clock)),group(field('시간대',zone),field('완료 알림',notify)),
+   forecast,node('p','Ubuntu FreeHand가 이 공간의 파일과 스킬을 사용합니다. 앱을 닫아도 서버에서 실행됩니다.','scheduleNote'),group(btn('취소',back),save));
+  body.append(form);preview();
+ }
+ function historyPage(id){
+  const again=()=>historyPage(id);
+  load('예약 상세',list,()=>api('schedule_history',{id}),({schedule:s,runs})=>{
+   const ticket=page;
+   body.append(node('h2',s.name),node('small',spaces()[s.space]+' · Ubuntu FreeHand · '+cadence(s)),
+    node('p',s.prompt,'scheduleInfo'),node('p',(s.enabled?'다음 실행 '+time(s.next_at,s.zone):'예약 비활성')+' · 알림 '+notices[s.notify],'scheduleNote'));
+   if(s.last_error)body.append(node('p',s.last_error,'danger'));
+   const request=crypto.randomUUID();
+   async function change(op){
+    if(op==='delete'&&!confirm('이 예약과 실행 이력을 목록에서 삭제할까요? 작업 공간 파일은 유지됩니다.'))return;
+    const r=await write('schedule_'+op,{id,rev:s.rev,request});
+    if(page!==ticket)return;
+    if(op==='delete')list();else if(op==='run')detail(id,r.turn);else again();
+   }
+   if(writable())body.append(group(btn('지금 실행',()=>change('run'),'primary'),btn('수정',()=>edit(s,again)),
+    btn(s.enabled?'일시 정지':'재개',()=>change(s.enabled?'pause':'resume')),btn('삭제',()=>change('delete'),'danger')));
+   body.append(group(node('h2','실행 이력'),btn('새로고침',again)));
+   if(!runs.length)body.append(node('p','아직 실행한 기록이 없습니다.','scheduleNote'));
+   function records(items){
+    for(const r of items)body.append(entry(time(r.due,s.zone),r.summary,labels[r.state],()=>detail(id,r.turn)));
+    if(items.length===30){
+     const more=btn('이전 실행 더보기',async()=>{
+      const r=await api('schedule_history',{id,before:items.at(-1).seq});
+      if(ticket===page){more.remove();records(r.runs);}
+     });body.append(more);
+    }
+   }
+   records(runs);
+  });
+ }
+ // Rebuild only passive content. Never insert the agent's document in this origin.
+ function report(text){
+  const source=node('template');source.innerHTML=text;
+  const safe=node('article',null,'scheduleReport');
+  const allowed=new Set('p br hr h1 h2 h3 h4 h5 h6 div section article header main footer ul ol li pre code em strong b i small blockquote time a'.split(' '));
+  function copy(from,to,level){
+   if(level>60)return;
+   for(const c of from.childNodes){
+    if(c.nodeType===3){to.append(c.data);continue;}
+    const tag=c.localName;
+    if(!tag||['script','style','title','noscript','iframe','object','svg'].includes(tag))continue;
+    if(!allowed.has(tag)){copy(c,to,level+1);continue;}
+    const out=node(tag);
+    if(tag==='a'&&/^https?:\/\//i.test(c.getAttribute('href')||'')){out.href=c.getAttribute('href');out.rel='noopener noreferrer';out.target='_blank';}
+    copy(c,out,level+1);to.append(out);
+   }
+  }
+  copy(source.content,safe,0);return safe;
+ }
+ function detail(id,turn){
+  const again=()=>detail(id,turn);
+  load('실행 결과',()=>historyPage(id),()=>api('schedule_result',{id,turn}),({run:r,files,due,schedule:s})=>{
+   const ticket=page;
+   body.append(node('h2',s.name),node('small',time(due,s.zone)+' · '+labels[r.state]));
+   if(r.answer)body.append(node('p',r.answer,'scheduleCopy'));
+   else if(r.state==='failed')body.append(node('p','실행에 실패했습니다. 계정 연결과 실행 기록을 확인하세요.','danger'));
+   for(const [i,block] of (r.blocks||[]).entries())if(block.steps)body.append(showSteps(block,r.id+'-'+i,new Set()));
+   for(const file of files){
+    const link=node('a',file.path+' · v'+file.version+' 다운로드');
+    link.href='file?'+new URLSearchParams({space:s.space,id:file.id});link.download=file.path.split('/').pop();
+    const actions=group(link);
+    if(/\.html?$/i.test(file.path)&&file.size<=2*1024*1024){
+     actions.prepend(btn('보고서 열기',async()=>{
+      const text=await (await request(link.href)).text();if(page!==ticket)return;
+      begin('보고서',again);body.append(report(text));
+     }));
+    }
+    body.append(actions);
+   }
+   if(active.has(r.state)){
+    const command=r.state==='unknown'?'acknowledge':'cancel';
+    body.append(group(btn('새로고침',again),btn(command==='cancel'?'실행 중지':'결과 미상 확인',async()=>{
+     if(!confirm(command==='cancel'?'이 실행을 중지할까요?':'실제 작업 결과를 확인했나요? 다음 예약부터 다시 실행됩니다.'))return;
+     await api(command,{chat:r.chat,id:r.id});if(page===ticket)again();
+    })));
+    if(r.state!=='unknown')timer=setTimeout(()=>{if(ticket===page&&!body.contains(document.activeElement))again();},4000);
+   }else{
+    const requestId=crypto.randomUUID();
+    body.append(group(btn('이어서 대화하기',async()=>{
+     const next=await api('schedule_continue',{id,turn,request:requestId});
+     if(page!==ticket)return;
+     panel.close();space=next.space;expandedSpaces.add(space);choose(next.chat);navigation(false);await refresh();
+    },'primary')));
+   }
+  });
+ }
+ function sync(){el('openSchedules').hidden=quickComposer;}
+ return {open,back,sync,edit,detail};
+})();

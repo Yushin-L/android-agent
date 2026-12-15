@@ -93,6 +93,8 @@ def initialize(path):
         import schedules
         db.executescript(SCHEMA+library.SCHEMA+calendar_authority.SCHEMA+schedules.SCHEMA)
         db.execute("BEGIN IMMEDIATE")
+        if "notify" not in {row["name"] for row in db.execute("PRAGMA table_info(schedules)")}:
+            db.execute("ALTER TABLE schedules ADD COLUMN notify TEXT NOT NULL DEFAULT 'all'")
         if "battery" not in {row["name"] for row in db.execute("PRAGMA table_info(turns)")}:
             db.execute("ALTER TABLE turns ADD COLUMN battery TEXT NOT NULL DEFAULT ''")
             db.execute("ALTER TABLE turns ADD COLUMN battery_until INTEGER NOT NULL DEFAULT 0")
@@ -246,7 +248,7 @@ def dispatch(db, role, data, native=False):
         return {}
     if isinstance(action, str) and action.startswith("schedule_"):
         import schedules
-        return schedules.handle(db,role,data,now)
+        return schedules.handle(db,role,data,now,native)
     if action == "remove_space":
         require(role=="web" or (role=="phone" and native),"연결 권한 필요",403)
         space=ident(data,"space")

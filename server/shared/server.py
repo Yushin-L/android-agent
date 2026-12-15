@@ -27,7 +27,7 @@ ASSETS=Path(__file__).parent/"web"
 MIME={"swallow.svg":"image/svg+xml","browser.js":"text/javascript","browser.css":"text/css","index.html":"text/html; charset=utf-8","shared.js":"text/javascript","shared.css":"text/css","files.js":"text/javascript","fflate.js":"text/javascript","folders.js":"text/javascript","markdown-it.min.js":"text/javascript","credentials.js":"text/javascript"}
 
 
-MIME.update({"terminal.js":"text/javascript", "terminal.css":"text/css",
+MIME.update({"schedules.js":"text/javascript", "schedules.css":"text/css", "terminal.js":"text/javascript", "terminal.css":"text/css",
              "connect.html":"text/html; charset=utf-8", "connect.js":"text/javascript",
              "terminal-frame.html":"text/html; charset=utf-8", "terminal-vendor/xterm.js":"text/javascript",
              "terminal-vendor/fit.js":"text/javascript", "terminal-vendor/xterm.css":"text/css"})

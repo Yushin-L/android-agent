@@ -140,7 +140,32 @@ def tick(db, now):
         db.execute("RELEASE slot")
 
 
-def handle(db, role, data, now):
+def result(db, role, data, row):
+    turn = ident(data, "turn")
+    run = one(db, """SELECT r.chat,r.due,r.created,t.state,t.prompt,t.answer FROM schedule_runs r
+        JOIN turns t ON t.id=r.turn WHERE r.schedule=? AND r.turn=?""", (row["id"], turn))
+    files = [dict(f) for f in db.execute("""SELECT f.id,f.path,f.version,f.size FROM file_versions f
+        JOIN turn_files x ON x.file=f.id WHERE x.turn=?""", (turn,))]
+    if data["action"] == "schedule_result":
+        item, = dispatch(db, role, dict(action="read", chat=run["chat"], view="conversation"))["turns"]
+        return dict(run=item, files=files, due=run["due"], created=run["created"], schedule=dict(row))
+
+    require(run["state"] not in OPEN, "실행이 끝난 뒤 대화를 이어 주세요.", 409)
+    # Copy a historical record, never the live binding or the original request queue.
+    chat = ident(data, "request")
+    record = str(uuid.uuid5(uuid.UUID(chat), "schedule:" + turn))
+    if not db.execute("SELECT 1 FROM turns WHERE id=? AND chat=?", (record, chat)).fetchone():
+        require(not db.execute("SELECT 1 FROM chats WHERE id=?", (chat,)).fetchone(), "대화 ID 충돌", 409)
+        dispatch(db, role, dict(action="chat", id=chat, space=row["space"], title=row["name"]))
+        prompt = run["prompt"] + "".join(f"\n[{f['path']} v{f['version']}](shared-file:{f['id']})" for f in files)
+        db.execute("""INSERT INTO turns(id,chat,host,origin,prompt,answer,state,stamp)
+                      VALUES(?,?,'web','web',?,?,'record',?)""",
+                   (record, chat, prompt, run["answer"], run["created"]))
+        db.execute("INSERT INTO turn_files SELECT ?,file FROM turn_files WHERE turn=?", (record, turn))
+    return dict(chat=chat, space=row["space"])
+
+
+def handle(db, role, data, now, native=False):
     action = data["action"]
     if action == "schedule_list":
         space = ident(data, "space") if "space" in data else None
@@ -150,7 +175,14 @@ def handle(db, role, data, now):
             FROM schedules s JOIN spaces w ON w.id=s.space
             WHERE s.deleted=0 AND s.space NOT IN (SELECT id FROM removed_spaces)
             AND (? IS NULL OR s.space=?) ORDER BY s.enabled DESC,s.next_at,s.name""", (space, space))]}
+    if action == "schedule_preview":
+        space = ident(data, "space")
+        one(db, "SELECT id FROM spaces WHERE id=? AND id NOT IN (SELECT id FROM removed_spaces)", (space,))
+        values = settings(db, space, data)
+        return {"next_at": next_time(dict(zip(FIELDS, values)), now)}
     key = ident(data, "id")
+    if action in ("schedule_result", "schedule_continue"):
+        return result(db, role, data, schedule(db, key))
     if action == "schedule_history":
         row = schedule(db, key)
         before = data.get("before", 2**63-1)
@@ -160,19 +192,21 @@ def handle(db, role, data, now):
             WHERE r.schedule=? AND t.seq<? ORDER BY t.seq DESC LIMIT 30""", (key, before))]
         return {"schedule": dict(row), "runs": runs}
 
-    require(role == "web", "Ubuntu 예약 변경은 웹 소유자 로그인이 필요합니다.", 403)
+    require(role == "web" or (role == "phone" and native), "웹 소유자 또는 연결된 앱에서 변경해 주세요.", 403)
+    notify = data.get("notify", "all")
+    require(notify in ("all", "attention", "important", "off"), "알림 설정 오류")
     if action == "schedule_create":
         space = ident(data, "space")
         one(db, "SELECT id FROM spaces WHERE id=? AND id NOT IN (SELECT id FROM removed_spaces)", (space,))
         values = settings(db, space, data)
         existing = db.execute("SELECT * FROM schedules WHERE id=?", (key,)).fetchone()
         if existing:
-            require(not existing["deleted"] and existing["space"] == space and
+            require(not existing["deleted"] and existing["space"] == space and existing["notify"] == notify and
                     tuple(existing[k] for k in FIELDS) == values, "이미 사용한 예약 ID입니다.", 409)
             return dict(existing)
         first = next_time(dict(zip(FIELDS, values)), now)
-        db.execute("""INSERT INTO schedules(id,space,name,prompt,zone,repeat,clock,day,enabled,next_at)
-            VALUES(?,?,?,?,?,?,?,?,1,?)""", (key, space, *values, first))
+        db.execute("""INSERT INTO schedules(id,space,name,prompt,zone,repeat,clock,day,enabled,next_at,notify)
+            VALUES(?,?,?,?,?,?,?,?,1,?,?)""", (key, space, *values, first, notify))
         return dict(schedule(db, key))
 
     row = schedule(db, key)
@@ -194,7 +228,7 @@ def handle(db, role, data, now):
         values = settings(db, row["space"], data)
         upcoming = next_time(dict(zip(FIELDS, values)), now) if row["enabled"] else None
         db.execute("""UPDATE schedules SET name=?,prompt=?,zone=?,repeat=?,clock=?,day=?,next_at=?,
-                      rev=rev+1,last_error=NULL WHERE id=?""", (*values, upcoming, key))
+                      notify=?,rev=rev+1,last_error=NULL WHERE id=?""", (*values, upcoming, notify, key))
     elif action in ("schedule_pause", "schedule_resume"):
         enabled = action == "schedule_resume"
         require(bool(row["enabled"]) != enabled, "이미 처리된 예약입니다.", 409)

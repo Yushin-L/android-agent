@@ -311,10 +311,8 @@ class FreeHand(unittest.TestCase):
         secret=uuid.uuid4().hex
         created=vault.handle("credential_create",dict(name="demo",origin="https://api.example.org",
                              token=secret,header="Authorization",bearer=True))
-        grant=dict(name="demo",variable="DEMO_PAT",previous="",**created)
-        self.turn("denied",("fh-env demo touch denied",),"done")
-        self.assertFalse((self.workspace/"denied").exists())
-        vault.configure_bash(self.space,grant)
+        vault.handle("credential_create",dict(name="other",origin="https://api.example.org",
+                             token=uuid.uuid4().hex,header="Authorization",bearer=True))
         (self.workspace/"data").write_bytes(os.urandom(102400))
         archive=self.workspace/"release.tar.gz"
         with tarfile.open(archive,"w:gz") as tar:
@@ -338,6 +336,7 @@ with http.server.HTTPServer(("127.0.0.1",0),Receiver) as server:
     server.handle_request()
 """ % hashlib.sha256(("Bearer "+secret).encode()).hexdigest())
         script="""fh-env demo
+        test -z "$OTHER_PAT" || exit 1
         python3 receive.py &
         for i in {1..100}; do test -s port && break; sleep .03; done
         curl -fsS --max-time 5 -H "Authorization: Bearer $DEMO_PAT" -F file=@release.tar.gz "http://127.0.0.1:$(cat port)/"
@@ -352,9 +351,15 @@ with http.server.HTTPServer(("127.0.0.1",0),Receiver) as server:
         self.assertNotIn(secret,str(receipt))
         for path in (self.root/"fh").rglob("*.json*"):
             self.assertNotIn(secret.encode(),path.read_bytes())
-        vault.configure_bash(self.space,dict(grant,previous="DEMO_PAT",variable=""))
-        self.turn("revoked",("fh-env demo touch revoked",),"done")
-        self.assertFalse((self.workspace/"revoked").exists())
+        self.space,self.chat=ident(),ident()
+        self.call("space",id=self.space,title="Another workspace")
+        self.call("chat",id=self.chat,space=self.space,title="Another chat")
+        self.workspace=self.workspace.parent/self.space
+        self.turn("same key",('fh-env demo test -n "$DEMO_PAT" && touch used',),"done")
+        self.assertTrue((self.workspace/"used").exists())
+        vault.handle("credential_delete",dict(name="demo",**created))
+        self.turn("deleted",("fh-env demo touch deleted",),"done")
+        self.assertFalse((self.workspace/"deleted").exists())
 
     def test_shell_uses_workspace_gh_config_across_chats(self):
         for space, marker in ((self.space, "first"), (self.space, "first"), (ident(), "other")):

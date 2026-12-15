@@ -1,0 +1,37 @@
+#openSchedules{display:flex;align-items:center;gap:.65rem;text-align:start;background:transparent;width:100%;margin-top:.35rem}
+#openSchedules:hover,.scheduleEntry:hover{background:var(--tint)}
+#scheduleBadge{margin-left:auto;background:var(--accent);color:var(--on);padding:0 .55rem;border-radius:2rem;font-size:.82rem}
+#openSchedules+.workspaceNav{margin-top:.45rem}
+#schedulePanel{width:min(40rem,94vw);padding:0;max-height:88dvh}
+#schedulePanel>header{position:sticky;top:0;background:var(--paper);padding:.6rem .8rem;border-bottom:1px solid var(--line);z-index:1}
+#scheduleTitle{flex:1;margin-left:.45rem;overflow-wrap:anywhere}
+#scheduleBody{padding:1.15rem 1.4rem 1.5rem;display:grid;gap:.95rem;grid-template-columns:minmax(0,1fr);overflow-wrap:anywhere}
+#scheduleBody :focus-visible{scroll-margin:6rem 0 1rem}
+#scheduleBody form,#scheduleBody label{display:grid;min-width:0;gap:.4rem;grid-template-columns:minmax(0,1fr)}
+#scheduleBody label{font-size:.9rem;font-weight:600}
+#scheduleBody form{gap:1rem}
+#scheduleBody :is(select,input,textarea){font-size:1rem;min-width:0;width:100%;font-weight:400}
+#scheduleBody textarea{border:1px solid var(--line);border-radius:.65rem;padding:.7rem;background:var(--paper);resize:vertical;min-height:8rem}
+#scheduleBody .scheduleGroup{display:flex;gap:.5rem;flex-wrap:wrap;align-items:center}
+.scheduleGroup>label,.scheduleGroup>select{flex:1 1 9rem}
+.scheduleGroup>button.primary{margin-inline-start:auto}
+#scheduleBody small,.scheduleNote{font-size:.88rem;color:var(--muted);font-weight:400}
+.scheduleRow{border-top:1px solid var(--line);padding-top:.65rem}
+.scheduleEntry{display:grid;gap:.27rem;text-align:left;width:100%;background:transparent;font-size:1rem;line-height:1.55;padding:.7rem .5rem}
+.scheduleEntry span{font-size:.88rem;color:var(--accent)}
+.scheduleEntry strong{overflow-wrap:anywhere}
+.scheduleInfo{background:var(--side);padding:.9rem 1rem;border-radius:.8rem;white-space:pre-wrap}
+.scheduleCopy{white-space:pre-wrap;overflow-wrap:anywhere}
+#scheduleBody .danger,#scheduleStatus{color:var(--err)}
+#scheduleStatus:not(:empty){padding:.8rem 1.4rem 0}
+#scheduleBody a{color:var(--accent);padding-block:.45rem}
+#scheduleBody pre{white-space:pre-wrap;max-width:100%}
+.scheduleReport{font-size:1.04rem;line-height:1.72;border-top:1px solid var(--line);padding-top:1rem}
+.scheduleReport :is(h1,h2,h3,p,li){margin:0 0 .85rem}
+.scheduleReport h2,.scheduleReport h3{margin-top:1.2rem}
+@media(max-width:700px){
+ #schedulePanel{margin:0;border:0;border-radius:0;width:100%;max-width:100%;height:100dvh;max-height:100dvh}
+ #scheduleBody{padding:1rem 1.05rem calc(1.5rem + env(safe-area-inset-bottom))}
+ #schedulePanel>header{padding-top:max(.55rem,env(safe-area-inset-top))}
+}
+.scheduleDraft{display:grid;gap:.45rem;white-space:normal;margin-block:.7rem}.scheduleDraft button{justify-self:start;background:var(--paper)}

@@ -70,6 +70,9 @@ class Responses(BaseHTTPRequestHandler):
         action = self.server.steps.pop(0)
         if callable(action):
             action = action()
+        if action == 401:
+            self.send_error(401, "Expired session")
+            return
         key = ident()
         if isinstance(action, dict):
             item = action
@@ -532,6 +535,133 @@ with http.server.HTTPServer(("127.0.0.1",0),Receiver) as server:
             self.assertEqual(completed(one)["status"], "interrupted")
         finally:
             release.set()
+
+    def test_interactive_schedule_draft_is_read_only_and_workspace_scoped(self):
+        s = self.call("schedule_create", id=ident(), space=self.space, name="IT 뉴스", prompt="전날 뉴스",
+                      repeat="daily", clock="10:00")
+        other = ident()
+        self.call("space", id=other, title="other")
+        hidden = self.call("schedule_create", id=ident(), space=other, name="다른 공간", prompt="검토",
+                           repeat="daily", clock="09:00")
+        proposal = json.dumps(dict(op="pause", id=s["id"], rev=s["rev"]))
+        self.turn("IT 뉴스 예약을 일시 정지해 줘", "```schedule\n" + proposal + "\n```")
+        model_input = json.dumps(self.server.requests[-1][2])
+        self.assertIn(s["id"], model_input)
+        self.assertNotIn(hidden["id"], model_input)
+        self.assertTrue(self.call("schedule_history", id=s["id"])["schedule"]["enabled"])
+
+    def scheduled_turn(self):
+        schedule = self.call("schedule_create", id=ident(), space=self.space, name="IT 뉴스",
+                             prompt="전날 뉴스", repeat="daily", clock="10:00")
+        run = self.call("schedule_run", id=schedule["id"], rev=schedule["rev"], request=ident())
+        with transaction(self.db) as db:
+            return db.execute("SELECT * FROM turns WHERE id=?", (run["turn"],)).fetchone()
+
+    def test_scheduled_auth_expiry_and_call_limit(self):
+        turn = self.scheduled_turn()
+        self.server.steps.append(401)
+        execute(self.db, self.workspace.parent, turn)
+        receipt, = self.call("read", chat=turn["chat"])["turns"]
+        self.assertEqual(receipt["state"], "failed", receipt)
+        self.assertIn("401", receipt["answer"])
+        self.assertEqual(len(self.server.requests), 1)
+        turn = self.scheduled_turn()
+        self.server.steps.extend([("fh-delegate 'no'",)] * 16)
+        execute(self.db, self.workspace.parent, turn)
+        receipt, = self.call("read", chat=turn["chat"])["turns"]
+        self.assertEqual(receipt["state"], "failed", receipt)
+        self.assertIn("16회", receipt["answer"])
+        self.assertEqual(len(self.server.requests), 17)
+
+    def test_scheduled_timeout_and_stop(self):
+        for cancel in (False, True):
+            turn = self.scheduled_turn()
+            started = threading.Event()
+            def command():
+                started.set()
+                return ("sleep 30",)
+            self.server.steps.append(command)
+            with patch("ubuntu.SCHEDULE_TIMEOUT", 10 if cancel else 3):
+                worker = threading.Thread(target=execute, args=(self.db, self.workspace.parent, turn))
+                worker.start()
+                self.assertTrue(started.wait(6))
+                if cancel:
+                    self.call("cancel", chat=turn["chat"], id=turn["id"])
+                worker.join(12)
+                self.assertFalse(worker.is_alive())
+            receipt, = self.call("read", chat=turn["chat"])["turns"]
+            self.assertEqual(receipt["state"], "cancelled" if cancel else "failed", receipt)
+            if not cancel:
+                self.assertIn("시간 한도", receipt["answer"])
+        self.assertEqual(len(self.server.requests), 2)
+
+    def test_schedule_picks_workspace_and_archives_html_via_web_queue(self):
+        import time
+        from datetime import datetime, timedelta
+        from zoneinfo import ZoneInfo
+        from server import run_web_queue
+
+        now = datetime.now(ZoneInfo("Asia/Seoul"))
+        slot = now.replace(hour=10, minute=0, second=0, microsecond=0)
+        if slot > now:
+            slot -= timedelta(days=1)
+        yesterday = (slot.date() - timedelta(days=1)).isoformat()
+        key = ident()
+        for path, data in {
+            "source.txt": "fixture news",
+            "skills/news/SKILL.md": "cite sources",
+            "template.html": '<h1>%s</h1><a href="https://example.org/news">원문</a>',
+            "shared-results/prior/news.html": "older",
+            ".config/gh/hosts.yml": "test-only",
+        }.items():
+            file = self.workspace / path
+            file.parent.mkdir(exist_ok=True, parents=True)
+            file.write_text(data)
+        with patch("store.time.time", return_value=slot.timestamp() - 60):
+            self.call("schedule_create", id=key, space=self.space, name="IT 뉴스", prompt="전날 소식을 HTML로 저장",
+                      repeat="daily", zone="Asia/Seoul", clock="10:00")
+
+        def write_report():
+            run, = self.call("schedule_history", id=key)["runs"]
+            dest = "shared-results/" + run["turn"]
+            return ("set -e; test ! -e .config/gh/hosts.yml; test ! -w source.txt; "
+                    "test ! -w shared-results/prior/news.html; test ! -w .; "
+                    "test -z \"$HTTPS_PROXY\"; grep -q 'cite sources' skills/news/SKILL.md; "
+                    "grep -q older shared-results/prior/news.html; "
+                    f'printf "$(cat template.html)" "$(cat source.txt)" > {dest}/news.html',)
+
+        self.server.steps.extend([("fh-env SAMPLE env",), ("fh-delegate 'no'",),
+                                  write_report, "보고서를 저장했습니다."])
+        stop = threading.Event()
+        worker = threading.Thread(target=run_web_queue, args=(self.db, self.workspace.parent, stop), daemon=True)
+        worker.start()
+        try:
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline:
+                runs = self.call("schedule_history", id=key)["runs"]
+                if runs and runs[0]["state"] not in ("queued", "running"):
+                    break
+                time.sleep(0.1)
+            run, = runs
+            self.assertEqual(run["state"], "completed", run)
+            self.assertEqual(run["due"], int(slot.timestamp()))
+            self.assertEqual(len(self.server.requests), 4)
+            self.assertNotIn("only propose a draft", str(self.server.requests[0][2]))
+            self.assertIn({"type": "web_search"}, self.server.requests[0][2]["tools"])
+            self.assertIn("only offline bash", str(self.server.requests[2][2]["input"]))
+            self.assertIn(yesterday, str(self.server.requests[0][2]["input"]))
+            self.assertEqual(run["summary"], "보고서를 저장했습니다.")
+            self.assertEqual([c["id"] for c in self.call("list")["chats"]], [self.chat])
+            with transaction(self.db) as db:
+                file, = db.execute("""SELECT f.* FROM file_versions f JOIN turn_files a ON f.id=a.file
+                                      WHERE a.turn=?""", (run["turn"],))
+            self.assertTrue(file["path"].endswith("/news.html"))
+            self.assertEqual((self.root / "file-objects" / file["hash"]).read_text(),
+                             '<h1>fixture news</h1><a href="https://example.org/news">원문</a>')
+        finally:
+            stop.set()
+            worker.join(10)
+            self.assertFalse(worker.is_alive())
 
     def test_cloud_tool_selection_and_saved_artifact(self):
         image = {

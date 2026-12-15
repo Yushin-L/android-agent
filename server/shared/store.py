@@ -90,8 +90,11 @@ def initialize(path):
     with transaction(path) as db:
         import library
         import calendar_authority
-        db.executescript(SCHEMA+library.SCHEMA+calendar_authority.SCHEMA)
+        import schedules
+        db.executescript(SCHEMA+library.SCHEMA+calendar_authority.SCHEMA+schedules.SCHEMA)
         db.execute("BEGIN IMMEDIATE")
+        if "notify" not in {row["name"] for row in db.execute("PRAGMA table_info(schedules)")}:
+            db.execute("ALTER TABLE schedules ADD COLUMN notify TEXT NOT NULL DEFAULT 'all'")
         if "battery" not in {row["name"] for row in db.execute("PRAGMA table_info(turns)")}:
             db.execute("ALTER TABLE turns ADD COLUMN battery TEXT NOT NULL DEFAULT ''")
             db.execute("ALTER TABLE turns ADD COLUMN battery_until INTEGER NOT NULL DEFAULT 0")
@@ -243,6 +246,9 @@ def dispatch(db, role, data, native=False):
         db.execute("DELETE FROM grants WHERE role=?", (role,))
         db.execute("UPDATE turns SET state='cancelled',rev=rev+1 WHERE (host=? OR origin=?) AND state IN ('queued','phone_request','notified')",(role,role))
         return {}
+    if isinstance(action, str) and action.startswith("schedule_"):
+        import schedules
+        return schedules.handle(db,role,data,now,native)
     if action == "remove_space":
         require(role=="web" or (role=="phone" and native),"연결 권한 필요",403)
         space=ident(data,"space")
@@ -251,6 +257,7 @@ def dispatch(db, role, data, native=False):
             "진행 상태를 먼저 확인해 주세요",409)
         # Keep file versions and history. The tombstone also fences delayed phone publications.
         db.execute("INSERT OR IGNORE INTO removed_spaces VALUES(?)",(space,))
+        db.execute("UPDATE schedules SET enabled=0,next_at=NULL,rev=rev+1 WHERE space=? AND enabled=1",(space,))
         return {}
     if action == "list":
         result = {"role":role, "phoneConnected":bool(db.execute("SELECT 1 FROM grants WHERE role='phone'").fetchone()), "spaces":[dict(r) for r in db.execute("SELECT s.*,m.model,m.effort FROM spaces s LEFT JOIN web_model_settings m ON m.space=s.id WHERE s.id NOT IN (SELECT id FROM removed_spaces) ORDER BY s.rowid")],
@@ -262,9 +269,11 @@ def dispatch(db, role, data, native=False):
                     SELECT seq FROM turns WHERE chat=c.id AND state IN ('completed','record') AND answer!=''
                     ORDER BY stamp DESC,seq DESC LIMIT 1)
                 WHERE c.id NOT IN (SELECT id FROM deleted_chats) AND c.space NOT IN (SELECT id FROM removed_spaces)
+                AND c.id NOT IN (SELECT chat FROM schedule_runs)
                 ORDER BY reply.stamp DESC,
                     (SELECT max(rowid) FROM turn_events WHERE turn=reply.id AND kind='turn' AND state='completed') DESC,
                     reply.seq DESC,c.rowid DESC""",(now,))]}
+        result["scheduleUnread"]=db.execute("SELECT count(*) FROM unread_schedules").fetchone()[0]
         for chat in result["chats"]:
             if chat["firstPrompt"]:
                 title=" ".join(ATTACHMENT_LINK.sub("",chat["firstPrompt"]).split())
@@ -323,8 +332,16 @@ def dispatch(db, role, data, native=False):
             inbox.append(row)
             if row["state"]=="running":
                 row["hasFollowup"]=bool(db.execute("SELECT 1 FROM followups WHERE parent=? AND delivery='waiting' LIMIT 1",(row["id"],)).fetchone())
-        return {"turns":inbox}
+        result={"turns":inbox}
+        if data.get("schedules") is True:
+            result["notices"]=[dict(r) for r in db.execute("""SELECT * FROM unread_schedules
+                WHERE delivered=0 ORDER BY seq LIMIT 10""")]
+            result["activeNotices"]=[r[0] for r in db.execute("SELECT turn FROM unread_schedules ORDER BY seq DESC LIMIT 100")]
+        return result
     chat = ident(data,"chat")
+    if action in ("send","followup","import","delete") and db.execute(
+            "SELECT 1 FROM schedule_runs WHERE chat=?", (chat,)).fetchone():
+        raise Error(409,"예약 실행 기록은 일반 대화와 별도로 관리합니다.")
     if action=="undo_delete":
         require(db.execute("SELECT 1 FROM chat_undo u JOIN chats c ON c.id=u.chat WHERE u.chat=? AND c.space NOT IN (SELECT id FROM removed_spaces)",(chat,)).fetchone(),"실행 취소 시간이 지났습니다",409)
         db.execute("DELETE FROM chat_undo WHERE chat=?",(chat,))
@@ -522,7 +539,9 @@ def dispatch(db, role, data, native=False):
         if turn["prompt"].strip()!="/compact" and not any(f["image"] for f in files):
             prior=previous_images(db,space,chat,turn["seq"])
         model=db.execute("SELECT model,effort FROM turn_models WHERE turn=?",(key,)).fetchone()
-        return {"session":binding["session"] if binding else "", "history":history,"files":files,"previousImages":prior,"modelSettings":dict(model) if model else None}
+        import schedules
+        scheduled=bool(db.execute("SELECT 1 FROM schedule_runs WHERE turn=?", (key,)).fetchone())
+        return {"session":binding["session"] if binding else "", "history":history,"files":files,"previousImages":prior,"modelSettings":dict(model) if model else None,"scheduled":scheduled,"scheduleGuide":schedules.guide(db,space,now) if not scheduled and harness=="freehand" else ""}
     require(runner==turn["runner"] and state in ("running","approval","unknown"),"실행 식별자가 다릅니다",409)
     binding_host = role + "/freehand" if turn["harness"]=="freehand" else role
     if action=="bind":

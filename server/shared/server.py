@@ -15,6 +15,7 @@ import calendar_authority
 import browser_access
 import terminal
 import library
+import schedules
 from preview import preview
 
 from store import exchange_phone_code, issue_phone_code, Error, authenticate, dispatch, purge_expired_chats, initialize, digest, require, transaction
@@ -26,7 +27,7 @@ ASSETS=Path(__file__).parent/"web"
 MIME={"swallow.svg":"image/svg+xml","browser.js":"text/javascript","browser.css":"text/css","index.html":"text/html; charset=utf-8","shared.js":"text/javascript","shared.css":"text/css","files.js":"text/javascript","fflate.js":"text/javascript","folders.js":"text/javascript","markdown-it.min.js":"text/javascript","credentials.js":"text/javascript"}
 
 
-MIME.update({"terminal.js":"text/javascript", "terminal.css":"text/css",
+MIME.update({"schedules.js":"text/javascript", "schedules.css":"text/css", "terminal.js":"text/javascript", "terminal.css":"text/css",
              "connect.html":"text/html; charset=utf-8", "connect.js":"text/javascript",
              "terminal-frame.html":"text/html; charset=utf-8", "terminal-vendor/xterm.js":"text/javascript",
              "terminal-vendor/fit.js":"text/javascript", "terminal-vendor/xterm.css":"text/css"})
@@ -347,7 +348,9 @@ def session_cookie(token,seconds):
 
 def run_web_queue(path, workspaces, stop):
     reconcile(path,workspaces)
+    last_check=None
     workers={}
+    scheduled=set()
     def run(turn):
         try:
             execute(path,workspaces,turn)
@@ -357,10 +360,19 @@ def run_web_queue(path, workspaces, stop):
     while not stop.wait(.25):
         workers={key: worker for key,worker in workers.items() if worker.is_alive()}
         with transaction(path) as db:
-            purge_expired_chats(db,int(time.time()))
-            queued=db.execute("SELECT * FROM turns WHERE state='queued' AND host='web' ORDER BY seq").fetchall()
+            now=int(time.time())
+            purge_expired_chats(db,now)
+            if last_check!=now:
+                schedules.tick(db,now)
+                last_check=now
+            queued=db.execute("""SELECT t.*,r.turn IS NOT NULL AS scheduled FROM turns t
+                LEFT JOIN schedule_runs r ON r.turn=t.id
+                WHERE t.state='queued' AND t.host='web' ORDER BY t.seq""").fetchall()
+        scheduled.intersection_update(workers)
         for turn in queued:
             if turn["id"] in workers:
+                continue
+            if turn["scheduled"] and len(scheduled)>=2:
                 continue
             worker=threading.Thread(target=run,args=(turn,),daemon=True)
             try:
@@ -369,6 +381,8 @@ def run_web_queue(path, workspaces, stop):
                 # OS thread resources are temporarily exhausted. Unclaimed jobs stay queued.
                 break
             workers[turn["id"]]=worker
+            if turn["scheduled"]:
+                scheduled.add(turn["id"])
     for worker in workers.values():
         worker.join()
 

@@ -133,7 +133,7 @@ function navigationMenu(e){
  e.preventDefault();
  const box=button.getBoundingClientRect(),isSpace=Boolean(button.dataset.space);
  if(isSpace&&role!=='web'&&!phoneApp)return;
- const actions=isSpace?[['작업 공간 삭제',()=>deleteSpace(button.dataset.space,button.title)]]
+ const actions=isSpace?[['예약 작업',()=>window.schedules.open(button.dataset.space)],['작업 공간 삭제',()=>deleteSpace(button.dataset.space,button.title)]]
                     :[['대화 삭제',()=>deleteChat(button.dataset.id,button.title,el('status'))]];
  openMenu(button,button.title+' 작업',e.clientX||box.left,e.clientY||box.bottom,actions);
 }
@@ -420,6 +420,7 @@ function draw(changed){
     if(block.steps){fragment.append(showSteps(block,row.id+'-'+index,opened));continue;}
     const answer=document.createElement('div');answer.className='message agent';
     answer.setAttribute('role','group');answer.setAttribute('aria-label','답변');renderAnswer(answer,block.text);
+    window.schedules?.proposal(answer,row);
     fragment.append(answer);
    }
    if(!active.has(row.state)&&(row.state==='cancelled'||row.answer)){
@@ -538,7 +539,7 @@ async function refresh(){
   el('disconnectPhone').hidden=phoneApp||!list.phoneConnected;
   el('issuePhone').textContent=list.phoneConnected?'다른 휴대폰 연결':'휴대폰 연결';
   const pairingChanged=catalog&&catalog.phoneConnected!==list.phoneConnected;
-  catalog=list;showCatalog(list);
+  catalog=list;showCatalog(list);window.schedules?.sync(list);
   if(pairingChanged&&role==='web'&&el('preferences').open)refreshAccount();
   const current=chat;
   if(current){
@@ -958,6 +959,7 @@ refresh();
 document.addEventListener('visibilitychange',()=>{clearTimeout(refreshTimer);if(!document.hidden)refresh();});
 
 window.backFromSharedUI=()=>{
+ if(window.schedules?.back())return true;
  if(!actionMenu.hidden){dismissMenu();return true;}
  const dialog=[...document.querySelectorAll('dialog[open]')].at(-1);
  if(dialog){

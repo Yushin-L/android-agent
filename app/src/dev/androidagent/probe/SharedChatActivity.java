@@ -286,7 +286,12 @@ public class SharedChatActivity extends Activity {
         String url=origin+"/shared/"+(chat!=null&&chat.matches("[a-f0-9-]{36}")?"?chat="+chat:"")+(request!=null&&request.matches("[a-f0-9-]{36}")?"&request="+request:"");
         String space=getIntent().getStringExtra("space");
         final String target=space!=null&&space.matches("[a-f0-9-]{36}")?origin+"/shared/?space="+space:url;
-        Uri.Builder pageURL=Uri.parse(target).buildUpon().appendQueryParameter("client","android84").appendQueryParameter("sharedKeys","1");
+        Uri.Builder pageURL=Uri.parse(target).buildUpon().appendQueryParameter("client","android84").appendQueryParameter("sharedKeys","1").appendQueryParameter("schedules","1");
+        Uri notice=getIntent().getData();
+        if(notice!=null&&"scheduled".equals(notice.getAuthority())&&id(notice.getQueryParameter("scheduleId"))&&id(notice.getQueryParameter("scheduleRun"))){
+            pageURL.appendQueryParameter("scheduleId",notice.getQueryParameter("scheduleId")).appendQueryParameter("scheduleRun",notice.getQueryParameter("scheduleRun"));
+            getIntent().setData(null);
+        }
         if(getIntent().hasExtra("selectForWidget"))pageURL.appendQueryParameter("entryMode","widgetSelect");
         if(floating())pageURL.appendQueryParameter("entryMode","floating");
         if(quick())pageURL.appendQueryParameter("entryMode","compose");

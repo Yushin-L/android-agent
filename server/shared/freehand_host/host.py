@@ -95,13 +95,15 @@ class Conversation:
                 api_base=self.host.fixture or "https://api.openai.com/v1",
                 reasoning_effort=effort or "medium",
             )
+            if agent.scheduled:
+                agent.cfg.update(max_turns=agent.schedule_call_limit, request_max_retries=0, stream_max_retries=0)
             # Existing sessions also keep the upstream prompt that suggests editing in image paths.
             transcript = str(agent.h / "transcript.json")
             agent.prompt = agent.prompt.replace(
                 f"To view an image, add it as {agent.provider.image_part} to {transcript}; you will see it on the next turn.",
                 "",
             ).replace(transcript, "the session transcript accessed using fh-context")
-            agent.prompt += "\n" + HOST_GUIDE + "\n" + self.options.get("developerInstructions", "")
+            agent.prompt += "\n" + ("" if agent.scheduled else HOST_GUIDE) + "\n" + self.options.get("developerInstructions", "")
             if self.host.android:
                 from phone_shell import GUIDE
 
@@ -156,6 +158,8 @@ class Conversation:
             else:
                 while True:
                     outcome, answer = agent.submit(text, images, clear_cancel=False)
+                    if agent.scheduled and outcome == "stopped_max_turns":
+                        answer = f"예약 작업의 모델 호출 한도({agent.schedule_call_limit}회)에 도달했습니다."
                     agent.finish_output(answer)
                     if outcome != "replied":
                         break

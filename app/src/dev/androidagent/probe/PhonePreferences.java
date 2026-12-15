@@ -11,6 +11,8 @@ final class PhonePreferences {
             case "credential_legacy_status":
                 return new JSONObject().put("count",service.legacyCredentials.list().length());
             case "credential_list":case "credential_create":case "credential_replace":case "credential_delete":
+            case "schedule_create":case "schedule_edit":case "schedule_delete":
+            case "schedule_pause":case "schedule_resume":case "schedule_run":
             case "remove_space":
                 return SharedPhone.api(cfg,action,fields);
             case "device_info":

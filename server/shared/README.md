@@ -2,6 +2,33 @@
 
 웹과 Android에서 같은 GUI 쓰레드와 대화를 연다. 웹 입력은 Ubuntu의 FreeHand가, 폰 입력은 Android 앱 내부의 FreeHand가 처리한다. 호스트별 세션은 각 기기에 있고, 쓰레드에 저장한 파일 버전은 서버가 보관한다. [M7](https://github.com/Yushin-L/android-agent/milestone/8)
 
+## 예약 작업 서버 API
+
+[M15 예약 작업](https://github.com/Yushin-L/android-agent/milestone/16)은 웹과 앱의 사이드바에서 관리한다. 공간별 메뉴로 열면 해당 공간의 예약만 보인다. 새 예약에서 **IT 뉴스 예시 채우기**를 누르면 공개 사이트 두 곳을 조사하는 지시가 입력된다. 출처와 시각을 검토하고 **예약 등록**을 눌러야 저장된다. 채팅으로 요청한 예약도 제안 카드를 열어 확인해야 적용된다. 실행할 때마다 새로운 세션을 만들며, 실행 결과에서 **이어서 대화하기**를 선택하면 해당 회차의 내용과 파일 버전이 있는 일반 대화가 생긴다.
+
+등록과 변경은 로그인한 소유자가 같은 출처의 `POST /shared/api`로 요청하거나 연결된 Android 앱(0.43.8 이상)의 네이티브 설정 연결을 통해 요청한다. 폰의 WebView 쿠키로는 예약 정의를 변경할 수 없다.
+
+| 작업 | 요청 필드 |
+|---|---|
+| `schedule_preview` | 등록 필드로 다음 시각을 계산한다. 저장하지 않는다 |
+| `schedule_create` | 새 UUID `id`, 작업 공간 UUID `space`, `name`, `prompt`, `zone`(기본 Asia/Seoul), `clock`(HH:MM), `repeat`, 필요 시 `day` |
+| `schedule_list` | 선택 필터 `space` |
+| `schedule_edit` | `id`, 최신 `rev`, 등록 시와 동일한 전체 설정. 작업 공간은 고정 |
+| `schedule_pause`, `schedule_resume`, `schedule_delete` | `id`, 최신 `rev` |
+| `schedule_run` | `id`, 최신 `rev`, 수동 실행 요청 UUID `request`. 같은 실행을 재조회할 때는 같은 UUID를 사용 |
+| `schedule_history` | `id`, 이전 30건을 조회하려면 마지막 `seq`를 `before`로 전달. |
+| `schedule_result`, `schedule_continue` | 예약 `id`, 회차 `turn`. 새 대화로 이어갈 때는 재전송을 구분하는 UUID `request`도 전달 |
+| `schedule_seen`, `schedule_delivered` | 읽은 회차 `turn` 또는 Android가 알림을 게시한 회차 목록 `turns` |
+
+`repeat`는 `daily`, `weekdays`, `weekly`(월요일 "1"부터 일요일 "7"까지), `once`(YYYY-MM-DD)를 지원한다. 요일과 날짜는 `day`에 넣는다. 현지 시각이 사라지는 날은 건너뛰고 중복 시각에는 처음 한 번만 실행한다. 응답의 `next_at`, `due`, `created`는 Unix 초 단위다.
+
+서버가 다시 시작되면 밀린 회차 중 가장 최근 예약만 접수한다. 이미 접수된 회차는 일시 정지해도 유지된다. 결과 미상인 회차는 사용자가 확인하기 전까지 다음 실행을 막는다. 진행 중인 회차는 실행 결과에서 중지할 수 있다.
+
+- 무인 실행은 서버의 Ubuntu FreeHand 모델 계정과 해당 공간의 모델 설정을 사용한다. 최대 2개를 동시에 실행한다. 회차당 실행 시간은 10분, 모델 호출은 16회로 제한한다. 금액 기준의 과금 상한은 아니다.
+- 공개 페이지는 호스팅된 웹 검색으로 조사한다. 셸 네트워크, 등록한 인증정보 주입, 폰·브라우저 제어, 위임과 외부 게시 도구는 제공하지 않는다. 셸은 공간의 일반 파일과 첨부 사본을 읽고, 작업 공간 안에서는 `shared-results/<회차 UUID>/`에만 쓴다. 최상위 숨김 경로는 `.shared-inputs` 외에 노출하지 않는다. 모델에 전달하면 안 되는 자료는 같은 작업 공간에 두지 않는다.
+- `notify`는 모든 결과(`all`, 기본값), 실패·결과 미상(`attention`), 여기에 모델이 근거와 함께 `[중요]`로 표시한 결과를 포함하는 `important`, 끄기(`off`) 중 선택한다. 정책과 관계없이 이력은 남는다. 웹과 앱의 읽음 상태를 공유한다. Android 시스템 알림은 연결 서비스가 서버 수신함을 조회할 때 게시한다. 서비스가 멈추면 재연결까지 지연되며 FCM은 사용하지 않는다.
+- 로컬 검증은 임시 DB, Responses 대역과 실제 FreeHand·bubblewrap을 사용한다. `test_schedules.py`, `test_freehand.py`, `browser_schedule_test.cjs`에서 일정, 오류 처리, 보고서 보관과 화면을 확인한다. 실시간 뉴스의 품질과 절전 중 알림 도착은 별도로 확인해야 한다.
+
 ## 웹 터미널과 작업공간 도구
 
 소유자 웹 대화의 오른쪽 위에서 터미널을 열면 현재 쓰레드의 Ubuntu 작업 공간에서 Bash를 사용할 수 있다. 브라우저나 파일 패널로 전환하면 세션이 유지된다. 터미널을 닫거나 대화를 바꾸면 셸이 종료된다. `.local/bin` 도구와 `.config/gh` 로그인은 같은 작업 공간에서만 공유한다.

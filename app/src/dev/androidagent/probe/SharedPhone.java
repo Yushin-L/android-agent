@@ -364,7 +364,9 @@ final class SharedPhone {
                 sharedFiles.flush(cfg);
                 try{if(ChatWidget.ids(service).length>0)visibleCatalog(cfg);syncCatalog(cfg);}catch(Exception ignored){/* Inbox remains available while metadata is retried. */}
             }
-            JSONArray turns=api(cfg,"inbox",new JSONObject().put("intents",true)).getJSONArray("turns");
+            JSONObject inbox=api(cfg,"inbox",new JSONObject().put("intents",true).put("schedules",true));
+            JSONArray turns=inbox.getJSONArray("turns");
+            try{scheduleNotices(cfg,inbox);}catch(Exception ignored){/* Unacknowledged results remain in the inbox. */}
             java.util.HashSet<String> waiting=new java.util.HashSet<>();
             for(int i=0;i<turns.length();i++){
                 JSONObject row=turns.getJSONObject(i);
@@ -380,6 +382,37 @@ final class SharedPhone {
                 try{handle(cfg,t);}catch(Exception ignored){/* Reconcile from the durable marker on the next poll. */}
             }
         }catch(Exception ignored){/* No independent retry of a FreeHand invocation. */}
+    }
+    private void scheduleNotices(JSONObject cfg,JSONObject inbox)throws Exception{
+        JSONArray notices=inbox.optJSONArray("notices"),unread=inbox.optJSONArray("activeNotices");
+        if(notices==null||unread==null)return;
+        NotificationManager manager=service.getSystemService(NotificationManager.class);
+        java.util.Set<String> active=new java.util.HashSet<>();
+        for(int i=0;i<unread.length();i++)active.add("schedule:"+unread.getString(i));
+        for(android.service.notification.StatusBarNotification item:manager.getActiveNotifications()){
+            String tag=item.getTag();
+            if(tag!=null&&tag.startsWith("schedule:")&&!active.contains(tag))manager.cancel(tag,item.getId());
+        }
+        NotificationChannel channel=manager.getNotificationChannel("agent-results");
+        if(!manager.areNotificationsEnabled()||channel==null||channel.getImportance()==NotificationManager.IMPORTANCE_NONE)return;
+        JSONArray delivered=new JSONArray();
+        for(int i=0;i<notices.length();i++){
+            JSONObject notice=notices.getJSONObject(i);
+            String turn=notice.getString("turn");
+            Uri target=new Uri.Builder().scheme("android-agent").authority("scheduled")
+                .appendQueryParameter("scheduleId",notice.getString("schedule")).appendQueryParameter("scheduleRun",turn).build();
+            Intent intent=new Intent(service,SharedChatActivity.class).setData(target).putExtra("origin",cfg.getString("origin"));
+            PendingIntent open=PendingIntent.getActivity(service,0,intent,PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
+            String state=notice.getString("state");
+            String message=state.equals("completed")?"실행 완료 · 결과 보기":state.equals("cancelled")?"실행 취소됨":
+                state.equals("failed")?"실행 실패 · 상세 보기":"실행 결과 확인 필요";
+            manager.notify("schedule:"+turn,6,new Notification.Builder(service,"agent-results")
+                .setSmallIcon(android.R.drawable.stat_notify_chat).setContentTitle(notice.getString("name"))
+                .setContentText(message).setContentIntent(open).setOnlyAlertOnce(true).setAutoCancel(true)
+                .setVisibility(Notification.VISIBILITY_PRIVATE).build());
+            delivered.put(turn);
+        }
+        if(delivered.length()>0)api(cfg,"schedule_delivered",new JSONObject().put("turns",delivered));
     }
     private void handle(JSONObject cfg,JSONObject t)throws Exception{
         String id=t.getString("id"),state=t.getString("state");
@@ -593,7 +626,7 @@ final class SharedPhone {
         String destination="shared-results/"+t.getString("id");
         service.files.mkdir(workspace,destination);
         String instruction="\nUse credentials/list for shared credentials, including google-calendar-personal via network.http/request. Never request tokens in chat or use credentials/store. Direct registration to /credential. If Calendar requires authorization ask the user to connect in Settings and retry. When editing a shared file use its workspace-relative workingPath. .shared-inputs contains historical attachment copies. Keep AGENTS.md and skills/ in the workspace root. Save other new deliverables in "+destination+"/ so they appear in the shared file panel.";
-        synchronized(sharedFiles){service.sendSharedMessage(workspace,session,t.getString("prompt")+attached+instruction,refs,history,t.getString("id"));}
+        synchronized(sharedFiles){service.sendSharedMessage(workspace,session,t.getString("prompt")+attached+instruction+claim.optString("scheduleGuide"),refs,history,t.getString("id"));}
         marker.put("native",service.sessions.turnId(session));
         persist(t.getString("id"),marker);
     }

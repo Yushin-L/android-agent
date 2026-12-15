@@ -74,7 +74,7 @@ async function api(action,fields={}){
  if(phoneApp&&role==='phone'&&(action.startsWith('credential_')||action==='remove_space'))return phoneSetting(action,fields);
  const options={method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,...fields})};
  // A stalled status poll must release the refresh loop so subsequent polls can reconnect.
- const controller=['bootstrap','list','read'].includes(action)?new AbortController():null;
+ const controller=['bootstrap','list','read','execution_log'].includes(action)?new AbortController():null;
  let timeout;
  if(controller){options.signal=controller.signal;timeout=setTimeout(()=>controller.abort(),12000);}
  try{return await readJson(await request(action.startsWith('credential_')?'credentials':'api',options));}

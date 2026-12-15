@@ -14,7 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
-from store import dispatch, initialize, transaction
+from store import Error, dispatch, initialize, transaction
 from ubuntu import Rpc, execute, reconcile, read_models
 
 
@@ -97,7 +97,8 @@ class Responses(BaseHTTPRequestHandler):
         events.extend(
             [
                 dict(type="response.output_item.done", item=item),
-                dict(type="response.completed", response=dict(id=ident(), status="completed")),
+                dict(type="response.completed", response=dict(id=ident(), status="completed",
+                     usage=getattr(self.server, "usage", {}))),
             ]
         )
         try:
@@ -557,6 +558,69 @@ with http.server.HTTPServer(("127.0.0.1",0),Receiver) as server:
         with transaction(self.db) as db:
             return db.execute("SELECT * FROM turns WHERE id=?", (run["turn"],)).fetchone()
 
+    def run_with_log(self, *steps):
+        turn = self.scheduled_turn()
+        self.server.steps.extend(steps)
+        execute(self.db, self.workspace.parent, turn)
+        log = self.call("execution_log", chat=turn["chat"], id=turn["id"])
+        self.assertEqual(log["state"], "completed")
+        self.assertEqual(self.server.steps, [])
+        return log
+
+    def test_normal_chat_retains_compact_steps_without_collecting_execution_log(self):
+        self.server.usage = {"input_tokens": 80, "output_tokens": 12}
+        with patch("activity.log_details", side_effect=AssertionError("ordinary run logged")) as collect:
+            receipt = self.turn("log test", ("echo hello",), "done")
+            collect.assert_not_called()
+        self.assertIn("hello", str(self.call("read", chat=self.chat, view="conversation")["turns"][0]["blocks"]))
+        with transaction(self.db) as db:
+            self.assertIsNone(db.execute("SELECT turn FROM execution_logs").fetchone())
+        native = json.loads(next((self.root / "fh").rglob("host-turns.json")).read_text())
+        for item in native["turns"][-1]["items"]:
+            self.assertNotIn(item["type"], ("modelCall", "modelRetry"))
+            self.assertFalse({"startedMs", "endedMs"} & item.keys())
+        with self.assertRaises(Error):
+            self.call("execution_log", chat=self.chat, id=receipt["id"])
+
+    def test_old_phone_log_ignored_and_previous_ordinary_logs_inaccessible(self):
+        fields = dict(chat=self.chat, id=ident())
+        self.call("send", "phone", **fields, prompt="phone")
+        runner = dict(**fields, runner=ident(), harness="freehand")
+        self.call("claim", "phone", **runner)
+        self.call("update", "phone", **runner, native=ident(), state="completed", answer="done",
+                  runLog=[dict(index=0, command="echo example")])
+        with transaction(self.db) as db:
+            self.assertIsNone(db.execute("SELECT turn FROM execution_logs").fetchone())
+            db.execute("INSERT INTO execution_logs VALUES(?,?)", (fields["id"], "[]"))
+        for role in ("phone", "web"):
+            with self.assertRaises(Error):
+                self.call("execution_log", role, **fields)
+        self.assertEqual(self.call("read", chat=self.chat)["turns"][0]["answer"], "done")
+
+    def test_execution_log_records_actual_calls_and_bounded_output(self):
+        self.server.usage = {"input_tokens": 80, "output_tokens": 12}
+        log = self.run_with_log(("printf '%03000d' 0; exit 7",), "done")
+        first, command, second = log["entries"]
+        self.assertEqual(first["model"], "gpt-6.2-sol")
+        self.assertEqual((first["inputTokens"], second["outputTokens"]), (80, 12))
+        self.assertEqual(command["state"], "failed")
+        self.assertEqual(command["exitCode"], 7)
+        self.assertIn("exit 7", command["command"])
+        self.assertEqual(len(command["result"]), 3000)
+        self.assertLessEqual(first["endedMs"], command["startedMs"])
+        self.assertLessEqual(command["endedMs"], second["startedMs"])
+        self.assertEqual(len(self.run_with_log("done")["entries"]), 1)
+
+    def test_execution_log_search_and_empty_reply_retry(self):
+        search = dict(type="web_search_call", id=ident(), status="completed",
+                      action=dict(type="search", query="fixture news"))
+        log = self.run_with_log(search, "done")
+        self.assertIn("fixture news", [r.get("result") for r in log["entries"]])
+        retry, = [r for r in log["entries"] if r.get("kind")=="modelRetry"]
+        self.assertEqual(retry["attempt"], 1)
+        self.assertGreaterEqual(retry["waitMs"], 0)
+        self.assertEqual(len([r for r in log["entries"] if r.get("kind")=="modelCall"]), 2)
+
     def test_scheduled_auth_expiry_and_call_limit(self):
         turn = self.scheduled_turn()
         self.server.steps.append(401)
@@ -564,6 +628,8 @@ with http.server.HTTPServer(("127.0.0.1",0),Receiver) as server:
         receipt, = self.call("read", chat=turn["chat"])["turns"]
         self.assertEqual(receipt["state"], "failed", receipt)
         self.assertIn("401", receipt["answer"])
+        log = self.call("execution_log", chat=turn["chat"], id=turn["id"])
+        self.assertEqual(log["entries"][0]["state"], "failed")
         self.assertEqual(len(self.server.requests), 1)
         turn = self.scheduled_turn()
         self.server.steps.extend([("fh-delegate 'no'",)] * 16)
@@ -656,6 +722,11 @@ with http.server.HTTPServer(("127.0.0.1",0),Receiver) as server:
                 file, = db.execute("""SELECT f.* FROM file_versions f JOIN turn_files a ON f.id=a.file
                                       WHERE a.turn=?""", (run["turn"],))
             self.assertTrue(file["path"].endswith("/news.html"))
+            log = self.call("execution_log", chat=run["chat"], id=run["turn"])
+            self.assertIn(yesterday, log["prompt"])
+            self.assertEqual(log["files"][0]["path"], file["path"])
+            self.assertFalse(log["files"][0]["input"])
+            self.assertEqual(len([r for r in log["entries"] if r.get("kind")=="modelCall"]), 4)
             self.assertEqual((self.root / "file-objects" / file["hash"]).read_text(),
                              '<h1>fixture news</h1><a href="https://example.org/news">원문</a>')
         finally:

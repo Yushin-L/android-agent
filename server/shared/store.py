@@ -27,6 +27,8 @@ CREATE TABLE IF NOT EXISTS turns(seq INTEGER PRIMARY KEY AUTOINCREMENT,id TEXT U
  host TEXT, origin TEXT, prompt TEXT, answer TEXT DEFAULT '', state TEXT, stamp INTEGER, rev INTEGER DEFAULT 1, runner TEXT DEFAULT '', native TEXT DEFAULT '',facts TEXT DEFAULT '[]',stop INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS web_model_settings(space TEXT PRIMARY KEY REFERENCES spaces(id) ON DELETE CASCADE,
  model TEXT NOT NULL,effort TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS execution_logs(
+ turn TEXT PRIMARY KEY REFERENCES turns(id) ON DELETE CASCADE, details TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS turn_models(turn TEXT PRIMARY KEY REFERENCES turns(id) ON DELETE CASCADE,
  model TEXT NOT NULL,effort TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS turn_events(
@@ -458,6 +460,13 @@ def dispatch(db, role, data, native=False):
         return public(one(db,"SELECT * FROM turns WHERE id=?",(key,)))
     turn=one(db,"SELECT * FROM turns WHERE id=? AND chat=?",(key,chat))
     state=turn["state"]
+    if action=="execution_log":
+        one(db,"""SELECT 1 FROM schedule_runs r JOIN schedules s ON s.id=r.schedule
+                  WHERE r.turn=? AND r.chat=? AND s.deleted=0""",(key,chat))
+        if data.get("rev")==turn["rev"] and state in OPEN and state!="unknown":
+            return {"unchanged":True,"now":now}
+        from activity import execution_log
+        return execution_log(db,turn,now)
     if action in ("intent_notice","intent_review","intent_allow","intent_decline","intent_receipt"):
         require(role=="phone" and native,"폰 앱에서 확인해 주세요",403)
         require(ident(data,"request")==turn["intent_request"] and turn["host"]=="web" and state=="running"
@@ -568,6 +577,10 @@ def dispatch(db, role, data, native=False):
         else:
             require(set(fact)=={"file"} and isinstance(fact["file"],str) and len(fact["file"])<=255
                     and "/" not in fact["file"] and chr(0) not in fact["file"],"file reference")
+    # The 0.43.9 phone may still send log data on ordinary updates. Ignore it.
+    if "runLog" in data and db.execute("SELECT 1 FROM schedule_runs WHERE turn=? AND chat=?",(key,chat)).fetchone():
+        from activity import save_log
+        save_log(db,key,data["runLog"])
     if "activity" in data:
         steps=data["activity"]
         require(isinstance(steps,list) and len(steps)<=512,"activity")

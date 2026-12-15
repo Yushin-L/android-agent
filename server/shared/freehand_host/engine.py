@@ -148,9 +148,12 @@ class HostAgent(Agent):
         self.specs = {s["name"]: s for s in session.options.get("dynamicTools", [])}
         self.routes = {}
         self.stream_listener = self.stream_event
+        self.searches = {}
         self.parts = {}
         self.output_items = set()
         self.scheduled = bool(session.options.get("scheduled"))
+        if self.scheduled:
+            self.observer = self.observe_run
         self.hosted = {"web_search"} if self.scheduled else set()
         self.remaining_calls = self.schedule_call_limit
         self.generated = set()
@@ -165,11 +168,34 @@ class HostAgent(Agent):
         return resumed
 
     def call_model(self):
-        if self.scheduled:
-            if self.remaining_calls <= 0:
-                raise RuntimeError("Scheduled call limit reached")
-            self.remaining_calls -= 1
-        return super().call_model()
+        if not self.scheduled:
+            return super().call_model()
+        if self.remaining_calls <= 0:
+            raise RuntimeError("Scheduled call limit reached")
+        self.remaining_calls -= 1
+        # Emit per-request usage, never cumulative session counters or request bodies.
+        item = dict(type="modelCall", id=unique(), model=self.cfg["model"], status="inProgress")
+        self.session.event("item/started", self.turn, item=item)
+        try:
+            response = super().call_model()
+        except Cancelled:
+            self.session.item(self.turn, dict(item, status="cancelled"))
+            raise
+        except Exception as exc:
+            status = getattr(exc, "status", None)
+            self.session.item(self.turn, dict(item, status="failed", httpStatus=status if isinstance(status, int) else None))
+            raise
+        usage = response.get("usage") or {}
+        self.session.item(self.turn, dict(item, status=response.get("status") or "completed",
+                                          inputTokens=usage.get("input_tokens"),
+                                          outputTokens=usage.get("output_tokens")))
+        return response
+
+    def observe_run(self, kind, data):
+        if kind == "retry":
+            self.session.item(self.turn, dict(type="modelRetry", id=unique(), status="waiting",
+                                              attempt=data.get("attempt"), httpStatus=data.get("status"),
+                                              waitMs=round((data.get("wait_s") or 0) * 1000)))
 
     def credentials(self, force_refresh=False):
         token, kind = credentials(self.session.host, force_refresh)
@@ -212,14 +238,22 @@ class HostAgent(Agent):
             delta = data.get("delta", "")
             item["text"] += delta
             self.session.event("item/agentMessage/delta", self.turn, itemId=item["id"], delta=delta)
+        elif self.scheduled and event == "response.output_item.added" and data.get("item", {}).get("type") == "web_search_call":
+            item = dict(type="webSearch", id=unique(), status="inProgress")
+            self.searches[data["item"].get("id")] = item
+            self.session.event("item/started", self.turn, item=item)
         elif event == "response.output_item.done":
             remote = data.get("item", {})
             if remote.get("type") == "web_search_call":
-                action = remote.get("action", {})
-                self.session.item(
-                    self.turn,
-                    dict(type="webSearch", id=unique(), action=action, query=action.get("query", "")),
-                )
+                action = remote.get("action") or {}
+                item = self.searches.pop(remote.get("id"), None) or dict(type="webSearch", id=unique())
+                query = action.get("query", "")
+                if self.scheduled:
+                    item["status"] = remote.get("status") or "completed"
+                    query = query or action.get("queries") or action.get("url") or ""
+                    if isinstance(query, list):
+                        query = "\n".join(map(str, query))
+                self.session.item(self.turn, dict(item, action=action, query=query))
             if not self.scheduled and remote.get("type") == "image_generation_call" and remote.get("result"):
                 self.save_image(remote)
             if remote.get("type") == "message" and remote.get("role") == "assistant":

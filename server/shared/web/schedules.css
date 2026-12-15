@@ -35,3 +35,23 @@
  #schedulePanel>header{padding-top:max(.55rem,env(safe-area-inset-top))}
 }
 .scheduleDraft{display:grid;gap:.45rem;white-space:normal;margin-block:.7rem}.scheduleDraft button{justify-self:start;background:var(--paper)}
+
+/* Scheduled run details. */
+.runTabs{background:var(--side);border-radius:.9rem;padding:.25rem}
+.runTabs button{flex:1;background:transparent;color:var(--muted);font-weight:600}
+.runTabs [aria-pressed=true]{background:var(--paper);color:var(--accent);box-shadow:0 1px 3px #0001}
+.runLog{display:grid;grid-template-columns:minmax(0,1fr);gap:.65rem}
+.runLog h3{font-size:1rem;margin:.65rem 0 0}
+.runMeta,.runFiles{display:grid;gap:.2rem;color:var(--muted);font-size:.9rem}
+.runMeta{padding:1rem;border-radius:.85rem;background:var(--side);font-variant-numeric:tabular-nums}
+.runMeta strong{color:var(--ink);font-size:1rem}
+.runLog summary{padding:.55rem 0;cursor:pointer}
+.runLog pre{background:var(--side);padding:.85rem;margin:.1rem 0 .6rem;border-radius:.65rem;line-height:1.55;font-size:.88rem;overflow-wrap:anywhere;max-height:22rem;overflow:auto}
+.runTimeline{list-style:none;margin:0;padding:0}
+.runTimeline li{display:grid;grid-template-columns:5.2rem minmax(0,1fr);align-items:baseline;border-top:1px solid var(--line);font-size:.95rem}
+.runTimeline li>span{padding:.55rem 0}
+.runTimeline time{font-size:.83rem;color:var(--muted);font-variant-numeric:tabular-nums}
+.runTimeline [data-phase=failed],.runTimeline [data-phase=unfinished]{color:var(--err)}
+.runTimeline [data-phase=inProgress],.runTimeline [data-phase=running]{color:var(--accent)}
+.runTimeline details[open] summary{font-weight:600}
+@media(max-width:480px){.runTimeline li:has(details[open]){grid-template-columns:minmax(0,1fr);padding-top:.5rem}}

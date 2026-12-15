@@ -200,12 +200,16 @@ def browser_step(item,at):
     return dict(at=at,label=label,result="\n".join([*actions,detail]).rstrip() if len(actions)>1 else detail,state=state,created=0)
 
 
-def excerpt(value):
+def excerpt(value, limit=LIMIT):
     if not isinstance(value,str):
         value=json.dumps(value,ensure_ascii=False)
     value=re.sub(r"(?i)\bbearer\s+[^\s\x22,}]+","Bearer [숨김]",value)
     value=re.sub(r'(?i)((?:api[_-]?key|access[_-]?token|authorization|client_secret|password)["\s:=]+)[^\s",}]+',r'\1[숨김]',value)
-    return value if len(value)<=LIMIT else value[:LIMIT-8]+"\n… (일부)"
+    value=re.sub(r"(?i)\b(?:github_pat_|gh[pousr]_|sk-|AIza)[\w-]{12,}", "[숨김]", value)
+    if len(value)<=limit:
+        return value
+    suffix="\n… (일부)"
+    return value[:max(0,limit-len(suffix))]+suffix[:limit]
 
 def step(item,at):
     kind=item.get("type","")
@@ -220,6 +224,8 @@ def step(item,at):
         if len(actions)==1:
             label={"listFiles":"파일 목록 확인","read":"파일 읽기","search":"검색"}.get(next(iter(actions)),label)
         output=item.get("aggregatedOutput") or ""
+        if SENSITIVE_COMMAND.search(str(item.get("command") or "")):
+            output="인증정보 보호를 위해 출력을 숨겼습니다."
         if item.get("exitCode") is not None:output="종료 코드 "+str(item["exitCode"])+("\n"+output if output else "")
     elif kind=="fileChange":
         changes=item.get("changes") or []
@@ -311,3 +317,107 @@ def blocks(row,steps,shared):
         if not parts:g["summary"]=f"{records[0]['label']}"+(f" 외 {len(records)-1}단계" if len(records)>1 else "")
         else:g["summary"]=", ".join(parts)+(f" 외 {remaining}단계" if remaining else "")
     return groups
+
+
+# Detailed receipts stay out of normal conversation polling. Indexes identify the
+# compact activity entries in this same update, never a model-generated message.
+def log_details(items):
+    out=[]
+    index=0
+    for item in items:
+        kind=item.get("type")
+        record={k:item[k] for k in ("startedMs","endedMs") if k in item}
+        if kind in ("modelCall","modelRetry"):
+            record.update(kind=kind,state=item.get("status",""))
+            for k in ("model","inputTokens","outputTokens","httpStatus","attempt","waitMs"):
+                if item.get(k) is not None:
+                    record[k]=item[k]
+        elif step(item,0) and index<512:
+            record["index"]=index
+            index+=1
+            if kind=="commandExecution":
+                record["command"]=item.get("command","")
+                if type(item.get("exitCode")) is int:
+                    record["exitCode"]=item["exitCode"]
+                if item.get("aggregatedOutput"):
+                    record["output"]=item["aggregatedOutput"]
+                    if len(record["output"])>=16000:
+                        record["limited"]=True
+        else:
+            continue
+        out.append(record)
+    return out
+
+
+SENSITIVE_COMMAND=re.compile(
+    r"(?i)(?:\bfh-env\b|bearer\s|(?:password|secret|token|api[_-]?key|authorization|cookie|passwd)"
+    r"|(?:^|\s)(?:-u|--user|--header|-H)\s|://[^/\s]+@|-----BEGIN .*PRIVATE KEY)"
+)
+
+
+def save_log(db,key,entries):
+    from store import require
+    require(isinstance(entries,list),"실행 로그 형식 오류")
+    # Do not let large tool responses prevent the final state from being saved.
+    budget=256_000
+    cleaned=[]
+    for raw in entries[:1024]:
+        require(isinstance(raw,dict),"실행 단계 형식 오류")
+        row={k:raw[k] for k in ("startedMs","endedMs","index","exitCode","inputTokens","outputTokens",
+                                 "httpStatus","waitMs","attempt")
+             if type(raw.get(k)) is int and abs(raw[k])<10**14}
+        if raw.get("kind") in ("modelCall","modelRetry"):
+            row.update(kind=raw["kind"],state=str(raw.get("state",""))[:40])
+            if isinstance(raw.get("model"),str):
+                row["model"]=excerpt(raw["model"],128)
+        elif "index" not in row:
+            continue
+        for flag in ("private","limited"):
+            if raw.get(flag) is True:
+                row[flag]=True
+        command=raw.get("command")
+        if isinstance(command,str) and command:
+            if row.get("private") or SENSITIVE_COMMAND.search(command):
+                row["private"]=True
+            elif budget>=8:
+                row["command"]=excerpt(command,min(4096,budget))
+                budget-=len(row["command"])
+                if isinstance(raw.get("output"),str) and budget>=8:
+                    row["output"]=excerpt(raw["output"],min(16000,budget))
+                    budget-=len(row["output"])
+            else:
+                row["limited"]=True
+        cleaned.append(row)
+    db.execute("INSERT OR REPLACE INTO execution_logs VALUES(?,?)",
+               (key,json.dumps(cleaned,ensure_ascii=False)))
+
+
+def execution_log(db,turn,now):
+    from store import conversation_files, public
+    key=turn["id"]
+    record=public(turn)
+    conversation_files(db,record)
+    inputs={f["id"] for f in record["files"]}
+    events=[dict(e) for e in db.execute("SELECT kind,state,stamp FROM turn_events WHERE turn=? ORDER BY rowid",(key,))]
+    files=[dict(f,input=f["id"] in inputs) for f in db.execute(
+        """SELECT f.id,f.path,f.version FROM file_versions f JOIN turn_files x ON x.file=f.id
+           WHERE x.turn=? ORDER BY f.path,f.version""",(key,))]
+    saved=db.execute("SELECT details FROM execution_logs WHERE turn=?",(key,)).fetchone()
+    details=json.loads(saved[0]) if saved else []
+    indexed={r["index"]:r for r in details if "index" in r}
+    timeline=[r for r in details if "kind" in r]
+    steps=json.loads(turn["activity"] or "[]")
+    if not steps:
+        steps=[s for group in blocks(record,[],0) for s in group.get("steps",[])]
+    for index,step_record in enumerate(steps):
+        item=dict(step_record,**indexed.get(index,{}))
+        if item.get("private"):
+            item["result"]="인증정보 보호를 위해 명령과 출력을 숨겼습니다."
+            item.pop("output",None)
+        elif "output" in item:
+            item["result"]=item.pop("output")
+        timeline.append(item)
+    timeline.sort(key=lambda item:item.get("startedMs") or item.get("endedMs") or 10**15)
+    return dict(state=turn["state"],host=turn["host"],prompt=record["prompt"],events=events,
+                entries=timeline,files=files,now=now,rev=turn["rev"],
+                failure=excerpt(turn["answer"]) if turn["state"] in ("unknown","failed") else "")

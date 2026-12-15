@@ -49,9 +49,13 @@ class Conversation:
         return dict(threadId=self.id, turnId=record["id"], **fields)
 
     def event(self, method, record, **fields):
+        if self.options.get("scheduled") and method == "item/started":
+            fields["item"]["startedMs"] = time.time_ns() // 1_000_000
         self.host.notify(method, self.scope(record, **fields))
 
     def item(self, turn, item):
+        if self.options.get("scheduled") and item["type"] not in ("agentMessage", "userMessage"):
+            item["endedMs"] = time.time_ns() // 1_000_000
         with self.lock:
             turn["items"].append(item)
             self.save()

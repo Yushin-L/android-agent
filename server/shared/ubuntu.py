@@ -210,6 +210,8 @@ def execute(db_path, root, turn, rpc_type=Rpc):
                     "Keep Google Calendar on credential_request. Never blindly retry a write.")
                 params["config"]["shell_environment_policy.set"]={"PATH":"/usr/local/bin:/usr/bin:/bin:"+str(cwd/".local/bin")}
                 params["developerInstructions"]+=" External HTTPS is available. When asked to install a CLI such as gh, use the official release for this architecture, verify its checksum, and install the executable into the workspace .local/bin without sudo. Use its workspace path if a login shell resets PATH."
+        if claimed["scheduleGuide"]:
+            params["developerInstructions"]+=claimed["scheduleGuide"]
         if claimed["scheduled"]:
             # No interactive device tools, shared browser or broker binding in unattended runs.
             params["config"]={}

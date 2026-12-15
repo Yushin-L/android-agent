@@ -34,3 +34,4 @@
  #scheduleBody{padding:1rem 1.05rem calc(1.5rem + env(safe-area-inset-bottom))}
  #schedulePanel>header{padding-top:max(.55rem,env(safe-area-inset-top))}
 }
+.scheduleDraft{display:grid;gap:.45rem;white-space:normal;margin-block:.7rem}.scheduleDraft button{justify-self:start;background:var(--paper)}

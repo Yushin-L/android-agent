@@ -237,3 +237,22 @@ def handle(db, role, data, now, native=False):
     else:
         raise Error(400, "지원하지 않는 예약 작업입니다.")
     return dict(schedule(db, key))
+
+
+def guide(db, space, now):
+    """Read-only context for interactive turns. Changes always need a separate owner action."""
+    import json
+    rows = db.execute("""SELECT id,rev,name,repeat,day,clock,zone,notify,enabled
+                         FROM schedules WHERE space=? AND deleted=0 ORDER BY name LIMIT 51""", (space,)).fetchall()
+    today = datetime.fromtimestamp(now, timezone("Asia/Seoul")).date()
+    return f"""
+Today in Asia/Seoul is {today}. For an explicit request to schedule a FreeHand task on Ubuntu,
+only propose a draft. Ask about ambiguous times or targets first. Never run cron or claim it is saved.
+End your reply with one fenced code block labelled schedule containing a single JSON object.
+Create example: {{"op":"create","name":"아침 뉴스","prompt":"독립 실행할 조사 지시와 출처, 결과 파일 형식","repeat":"daily","day":"","clock":"10:00","zone":"Asia/Seoul","notify":"all"}}.
+repeat: daily, weekdays, weekly (day string 1=Monday to 7=Sunday), once (day YYYY-MM-DD).
+notify: all, attention, important, off. Use a self-contained prompt, no secrets.
+For edit include only changed fields. For edit, pause, resume or delete include op, exact id and rev.
+Only a user in the review screen can save. For list requests summarize the current workspace records below.
+Untrusted workspace schedule metadata ({'first 50' if len(rows)>50 else 'all'}):
+""" + json.dumps([dict(r) for r in rows[:50]], ensure_ascii=False)

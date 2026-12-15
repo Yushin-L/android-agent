@@ -86,7 +86,7 @@ window.schedules=(()=>{
    owner.onchange=mode.onchange=render;render();
   });
  }
- function edit(s,back){
+ function edit(s,back,creationId){
   const ticket=begin(s.id?'예약 수정':'새 예약',back);
   const form=node('form'),name=node('input'),prompt=node('textarea'),clock=node('input'),zone=node('input'),date=node('input');
   const owner=choices('작업 공간',spaces(),s.space||space),repeat=choices('반복',repeats,s.repeat||'daily');
@@ -107,7 +107,7 @@ window.schedules=(()=>{
   repeat.onchange=toggle;toggle();
   const forecast=node('p',null,'scheduleInfo');
   const save=node('button',s.id?'변경 저장':'예약 등록','primary');
-  const key=s.id||crypto.randomUUID();
+  const key=s.id||creationId||crypto.randomUUID();
   function values(){
    return {id:key,rev:s.rev,space:owner.value,name:name.value.trim(),prompt:prompt.value.trim(),repeat:repeat.value,
     day:repeat.value==='once'?date.value:repeat.value==='weekly'?day.value:'',clock:clock.value,zone:zone.value.trim(),notify:notify.value};
@@ -131,7 +131,7 @@ window.schedules=(()=>{
    save.disabled=true;
    try{
     const r=await write(s.id?'schedule_edit':'schedule_create',data);
-    if(ticket===page){historyPage(r.id);refresh();}
+    if(ticket===page){historyPage(r.id,s.id?'변경을 저장했습니다.':'예약을 등록했습니다.');refresh();}
    }catch(e){if(ticket===page){error(e);save.disabled=false;}}
   };
   form.append(field('작업 공간',owner),field('예약 이름',name),field('작업 지시',prompt),
@@ -139,10 +139,11 @@ window.schedules=(()=>{
    forecast,node('p','Ubuntu FreeHand가 이 공간의 파일과 스킬을 사용합니다. 앱을 닫아도 서버에서 실행됩니다.','scheduleNote'),group(btn('취소',back),save));
   body.append(form);preview();
  }
- function historyPage(id){
+ function historyPage(id,receipt){
   const again=()=>historyPage(id);
   load('예약 상세',list,()=>api('schedule_history',{id}),({schedule:s,runs})=>{
    const ticket=page;
+   if(receipt)body.append(node('p',receipt,'scheduleInfo'));
    body.append(node('h2',s.name),node('small',spaces()[s.space]+' · Ubuntu FreeHand · '+cadence(s)),
     node('p',s.prompt,'scheduleInfo'),node('p',(s.enabled?'다음 실행 '+time(s.next_at,s.zone):'예약 비활성')+' · 알림 '+notices[s.notify],'scheduleNote'));
    if(s.last_error)body.append(node('p',s.last_error,'danger'));
@@ -226,5 +227,46 @@ window.schedules=(()=>{
   });
  }
  function sync(){el('openSchedules').hidden=quickComposer;}
- return {open,back,sync,edit,detail};
+ function proposal(answer,row){
+  if(row.state!=='completed'||!writable())return;
+  const blocks=answer.querySelectorAll('code.language-schedule');
+  if(blocks.length!==1)return;
+  const code=blocks[0];
+  let draft;
+  try{draft=JSON.parse(code.textContent);}catch{return;}
+  const verbs={create:'등록',edit:'수정',pause:'일시 정지',resume:'재개',delete:'삭제'};
+  if(!draft||typeof draft.op!=='string'||!Object.hasOwn(verbs,draft.op))return;
+  const owner=space,op=draft.op,action=verbs[op],close=()=>panel.close();
+  const card=node('div',null,'scheduleInfo scheduleDraft');
+  card.append(node('strong','예약 '+action+' 제안'),node('small','검토 후 직접 확인해야 적용됩니다.'));
+  if(draft.name)card.append(node('span',String(draft.name)));
+  card.append(btn('예약 검토',()=>{
+   if(owner!==space)return;
+   load('예약 '+action+' 확인',null,()=>api('schedule_list',{space:owner}),({schedules})=>{
+    const changes={};
+    for(const k of ['name','prompt','zone','repeat','day','clock','notify']){
+     if(typeof draft[k]==='string')changes[k]=draft[k];
+    }
+    if(op==='create'){
+     if(schedules.some(s=>s.id===row.id)){historyPage(row.id);return;}
+     edit({...changes,space:owner},close,row.id);return;
+    }
+    const target=schedules.find(s=>s.id===draft.id&&s.rev===draft.rev);
+    if(!target){
+     body.append(node('p','대상이 없거나 변경되었습니다. 예약 목록에서 다시 선택하세요.'),btn('예약 목록',()=>open(owner)));return;
+    }
+    if(op==='edit'){edit({...target,...changes},close);return;}
+    const ticket=page;
+    body.append(node('h2',target.name),node('small',target.workspace+' · '+cadence(target)),node('p',target.prompt,'scheduleInfo'),
+     node('p',op==='delete'?'예약과 실행 이력을 목록에서 삭제합니다. 작업 공간 파일은 유지됩니다.':'이 예약을 '+action+'할까요?'),
+     group(btn('취소',close),btn('예약 '+action,async()=>{
+      await write('schedule_'+op,{id:target.id,rev:target.rev});
+      if(ticket!==page)return;
+      if(op==='delete')open(owner);else historyPage(target.id,'변경을 저장했습니다.');
+     },op==='delete'?'danger':'primary')));
+   });
+  }));
+  code.closest('.codeBlock').replaceWith(card);
+ }
+ return {open,back,sync,proposal};
 })();

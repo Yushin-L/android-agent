@@ -533,8 +533,9 @@ def dispatch(db, role, data, native=False):
         if turn["prompt"].strip()!="/compact" and not any(f["image"] for f in files):
             prior=previous_images(db,space,chat,turn["seq"])
         model=db.execute("SELECT model,effort FROM turn_models WHERE turn=?",(key,)).fetchone()
+        import schedules
         scheduled=bool(db.execute("SELECT 1 FROM schedule_runs WHERE turn=?", (key,)).fetchone())
-        return {"session":binding["session"] if binding else "", "history":history,"files":files,"previousImages":prior,"modelSettings":dict(model) if model else None,"scheduled":scheduled}
+        return {"session":binding["session"] if binding else "", "history":history,"files":files,"previousImages":prior,"modelSettings":dict(model) if model else None,"scheduled":scheduled,"scheduleGuide":schedules.guide(db,space,now) if not scheduled and harness=="freehand" else ""}
     require(runner==turn["runner"] and state in ("running","approval","unknown"),"실행 식별자가 다릅니다",409)
     binding_host = role + "/freehand" if turn["harness"]=="freehand" else role
     if action=="bind":

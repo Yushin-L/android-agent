@@ -70,6 +70,22 @@ with transaction(db) as conn:
   await page.getByLabel('예약 상태').selectOption('on');
   await body.getByText('아침 뉴스').click();
   page.once('dialog',d=>d.accept());await click('삭제');await body.getByText('표시할 예약이 없습니다.').waitFor();
+  await page.click('#scheduleClose');await page.click('#navClose');
+  const proposal=randomUUID();
+  const draft={op:'create',name:'뉴스 초안',prompt:'IT 뉴스 HTML',clock:'10:00',repeat:'daily',zone:'Asia/Seoul'};
+  const fence=String.fromCharCode(96).repeat(3);
+  execFileSync('python3',['-c',`
+import sys
+from store import transaction
+with transaction(sys.argv[1]) as db:
+ db.execute("INSERT INTO turns(id,chat,host,origin,prompt,answer,state,stamp) VALUES(?,?,'web','web','매일 뉴스 예약',?,'completed',1)",sys.argv[2:])
+`,keys.db,proposal,chat,fence+'schedule\n'+JSON.stringify(draft)+'\n'+fence]);
+  await click('예약 검토');await click('취소');
+  assert.equal((await api('schedule_list')).schedules.length,0);
+  await click('예약 검토');await click('예약 등록');
+  await page.getByText('예약을 등록했습니다.').waitFor();
+  assert.equal((await api('schedule_list')).schedules[0].id,proposal);
+  console.log('PASS chat proposal, cancel without saving and explicit registration');
   assert.deepEqual(errors,[]);
   console.log('PASS CRUD, manual run, report safety, history handoff, draft, keyboard, 360px dark mobile form');
  }finally{await browser?.close();fixture.kill();}

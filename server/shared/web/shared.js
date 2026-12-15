@@ -420,6 +420,7 @@ function draw(changed){
     if(block.steps){fragment.append(showSteps(block,row.id+'-'+index,opened));continue;}
     const answer=document.createElement('div');answer.className='message agent';
     answer.setAttribute('role','group');answer.setAttribute('aria-label','답변');renderAnswer(answer,block.text);
+    window.schedules?.proposal(answer,row);
     fragment.append(answer);
    }
    if(!active.has(row.state)&&(row.state==='cancelled'||row.answer)){

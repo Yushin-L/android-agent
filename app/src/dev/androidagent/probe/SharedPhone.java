@@ -460,7 +460,7 @@ final class SharedPhone {
         }
         String session=marker.optString("session"),nativeId=marker.optString("native");
         String phase="unknown",answer=t.optString("answer");
-        JSONArray facts=t.optJSONArray("facts"),activity=null,runLog=new JSONArray();
+        JSONArray facts=t.optJSONArray("facts"),activity=null;
         if(nativeId.isEmpty()&&!session.isEmpty()){
             JSONObject found=service.sharedTurn(session,"",id);
             if(found!=null){
@@ -482,7 +482,7 @@ final class SharedPhone {
                 JSONArray observed=sessions.items(session);
                 answer=answerAfter(observed,marker.getJSONArray("baseline"));
                 facts=factsAfter(observed,marker.getJSONArray("baseline"));
-                activity=SharedTranscript.steps(observed,marker.getJSONArray("baseline"),runLog);
+                activity=SharedTranscript.steps(observed,marker.getJSONArray("baseline"));
             }else{
                 JSONObject record=service.sharedTurn(session,nativeId,id);
                 if(record!=null){
@@ -491,7 +491,7 @@ final class SharedPhone {
                     if(nativeState.equals("interrupted"))phase="cancelled";
                     answer=answerAfter(record.getJSONArray("items"),new JSONArray());
                     facts=factsAfter(record.getJSONArray("items"),new JSONArray());
-                    activity=SharedTranscript.steps(record.getJSONArray("items"),new JSONArray(),runLog);
+                    activity=SharedTranscript.steps(record.getJSONArray("items"),new JSONArray());
                     if(phase.equals("completed")||phase.equals("failed")||phase.equals("cancelled")){
                         if(t.getString("prompt").trim().equals("/compact")){
                             answer=phase.equals("completed")?"대화 문맥을 압축했습니다.":"문맥 압축을 완료하지 못했습니다.";
@@ -503,11 +503,11 @@ final class SharedPhone {
         }
         JSONArray tools=service.sharedTools(session,nativeId);
         boolean toolsChanged=tools!=null&&!tools.toString().equals(String.valueOf(t.optJSONArray("tools")));
-        String activityHash=activity==null?"":JsonDigest.hash(new JSONObject().put("steps",activity).put("runLog",runLog));
+        String activityHash=activity==null?"":JsonDigest.hash(new JSONObject().put("steps",activity));
         boolean activityChanged=activity!=null&&!activityHash.equals(marker.optString("activityHash"));
         boolean compacting=phase.equals("running")&&service.sessions.compacting(session,nativeId);
         if(compacting==t.optBoolean("compacting")&&!activityChanged&&!toolsChanged&&phase.equals(state)&&answer.equals(t.optString("answer"))&&String.valueOf(facts).equals(String.valueOf(t.optJSONArray("facts")))&&t.optLong("runnerAge",System.currentTimeMillis()/1000-t.optLong("stamp"))<20)return;
-        api(cfg,"update",scope(t).put("runner",marker.getString("runner")).put("native",nativeId).put("state",phase).put("answer",answer).put("facts",facts).put("tools",tools).put("activity",activityChanged?activity:null).put("runLog",activityChanged?runLog:null).put("compacting",compacting));
+        api(cfg,"update",scope(t).put("runner",marker.getString("runner")).put("native",nativeId).put("state",phase).put("answer",answer).put("facts",facts).put("tools",tools).put("activity",activityChanged?activity:null).put("compacting",compacting));
         if(activityChanged){marker.put("activityHash",activityHash);persist(id,marker);}
         if(phase.equals("completed")||phase.equals("failed")||phase.equals("cancelled")){journal.edit().remove(id).apply();sharedFiles.flush(cfg);}
     }

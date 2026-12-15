@@ -399,10 +399,6 @@ def execution_log(db,turn,now):
     conversation_files(db,record)
     inputs={f["id"] for f in record["files"]}
     events=[dict(e) for e in db.execute("SELECT kind,state,stamp FROM turn_events WHERE turn=? ORDER BY rowid",(key,))]
-    for followup in db.execute("SELECT prompt FROM followups WHERE parent=? AND delivery='delivered'",(key,)):
-        message=dict(id=key,prompt=followup["prompt"])
-        conversation_files(db,message)
-        inputs.update(f["id"] for f in message["files"])
     files=[dict(f,input=f["id"] in inputs) for f in db.execute(
         """SELECT f.id,f.path,f.version FROM file_versions f JOIN turn_files x ON x.file=f.id
            WHERE x.turn=? ORDER BY f.path,f.version""",(key,))]

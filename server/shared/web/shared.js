@@ -423,17 +423,13 @@ function draw(changed){
     window.schedules?.proposal(answer,row);
     fragment.append(answer);
    }
-   if(row.state!=='record'||row.answer){
+   if(!active.has(row.state)&&(row.state==='cancelled'||row.answer)){
     const actions=document.createElement('div');actions.className='answerActions';
     if(row.state==='cancelled'){
      const note=document.createElement('span');note.textContent=row.answer?'중단됨':'요청 취소됨';actions.append(note);
     }
-    if(row.answer&&!active.has(row.state))actions.append(copyButton('답변 복사',row.answer));
-    if(row.state!=='record'&&!quickComposer){
-     const log=document.createElement('button');log.textContent='실행 로그';log.className='runLogButton';
-     log.onclick=()=>window.schedules.log(row);actions.append(log);
-    }
-    if(actions.childElementCount)fragment.append(actions);
+    if(row.answer)actions.append(copyButton('답변 복사',row.answer));
+    fragment.append(actions);
    }
   }
   box.replaceChildren(fragment);

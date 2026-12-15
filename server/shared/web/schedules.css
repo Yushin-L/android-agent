@@ -36,9 +36,7 @@
 }
 .scheduleDraft{display:grid;gap:.45rem;white-space:normal;margin-block:.7rem}.scheduleDraft button{justify-self:start;background:var(--paper)}
 
-/* Shared run details for scheduled runs and conversation turns. */
-#messages .runLogButton{background:transparent;color:var(--muted);font-size:.85rem;min-height:2.5rem;padding:.35rem .6rem}
-#messages .runLogButton:hover{color:var(--accent);background:var(--tint)}
+/* Scheduled run details. */
 .runTabs{background:var(--side);border-radius:.9rem;padding:.25rem}
 .runTabs button{flex:1;background:transparent;color:var(--muted);font-weight:600}
 .runTabs [aria-pressed=true]{background:var(--paper);color:var(--accent);box-shadow:0 1px 3px #0001}

@@ -181,6 +181,8 @@ class Schedules(unittest.TestCase):
         self.assertEqual((receipt["state"], receipt["answer"]), ("record", "보고서"))
         self.assertNotEqual(receipt["id"], run["turn"])
         with self.assertRaises(Error):
+            self.call("execution_log", chat=next_chat["chat"], id=receipt["id"])
+        with self.assertRaises(Error):
             self.call("schedule_result", id=self.key, turn=receipt["id"])
 
     def test_manual_retries_busy_unknown_and_independent_chats(self):

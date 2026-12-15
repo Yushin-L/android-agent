@@ -146,11 +146,11 @@ from store import transaction
 with transaction(sys.argv[1]) as db:
  db.execute("INSERT INTO turns(id,chat,host,origin,prompt,answer,state,stamp) VALUES(?,?,'web','web','매일 뉴스 예약',?,'completed',1)",sys.argv[2:])
 `,keys.db,proposal,chat,fence+'schedule\n'+JSON.stringify(draft)+'\n'+fence]);
-  await page.locator('#messages .runLogButton').click();
-  await body.getByText('실행 당시 지시문').click();
-  await body.getByText('매일 뉴스 예약').waitFor();
-  await page.keyboard.press('Escape');
-  console.log('PASS live log, completed log, Android width, expanded receipt preserved, chat log');
+  await page.getByRole('button',{name:'예약 검토'}).waitFor();
+  assert.equal(await page.locator('#messages').getByRole('button',{name:'실행 로그'}).count(),0);
+  const denied=await page.request.post(url+'api',{headers:{Origin:keys.origin},data:{action:'execution_log',chat,id:proposal}});
+  assert.equal(denied.status(),404);
+  console.log('PASS scheduled logs only, live updates, Android width, expanded receipt preserved, chat log denied');
   await click('예약 검토');await click('취소');
   assert.equal((await api('schedule_list')).schedules.length,0);
   await click('예약 검토');await click('예약 등록');

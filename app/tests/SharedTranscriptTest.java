@@ -41,14 +41,6 @@ public final class SharedTranscriptTest {
             .put(new JSONObject().put("type","commandExecution").put("status","completed").put("aggregatedOutput","done").put("exitCode",0));
         JSONObject receipt=SharedTranscript.steps(ordered,new JSONArray()).getJSONObject(0);
         if(receipt.getInt("at")!=3||!receipt.getString("result").equals("종료 코드 0\ndone"))throw new AssertionError("tool position/output");
-        JSONArray log=new JSONArray();
-        ordered.getJSONObject(1).put("startedMs",123L).put("command","ls");
-        ordered.put(new JSONObject().put("type","modelCall").put("model","test").put("inputTokens",12));
-        ordered.put(new JSONObject().put("type","commandExecution").put("command","curl -H 'Authorization: Bearer secret'").put("aggregatedOutput","hidden-value"));
-        JSONArray compact=SharedTranscript.steps(ordered,new JSONArray(),log);
-        if(compact.length()!=2||log.length()!=3||!log.getJSONObject(0).getString("command").equals("ls")
-                ||log.getJSONObject(1).getInt("inputTokens")!=12||log.getJSONObject(2).getInt("index")!=1
-                ||log.toString().contains("secret")||compact.toString().contains("hidden-value"))throw new AssertionError("execution log");
         finalRow.put("rev",20).put("blocks",new JSONArray().put(new JSONObject().put("text","first part"))
             .put(new JSONObject().put("summary","명령 실행").put("steps",new JSONArray().put(receipt))).put(new JSONObject().put("text","last part")));
         feed.update(new JSONArray().put(finalRow));

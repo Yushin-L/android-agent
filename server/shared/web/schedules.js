@@ -307,8 +307,8 @@ window.schedules=(()=>{
   panel.scrollTop=top;
  }
  function log(row,scheduled){
-  const ticket=begin('실행 로그',scheduled?.result||null);
-  if(scheduled)body.append(node('h2',scheduled.name),tabs(scheduled.result,null,true));
+  const ticket=begin('실행 로그',scheduled.result);
+  body.append(node('h2',scheduled.name),tabs(scheduled.result,null,true));
   const output=node('div','불러오는 중…','runLog');body.append(output);
   let current;
   async function poll(){
@@ -320,7 +320,7 @@ window.schedules=(()=>{
     if(data.unchanged){
      output.querySelector('.runMeta strong').textContent=logStatus(current,data.now);
     }else{
-     renderLog(output,data,scheduled?.zone);
+     renderLog(output,data,scheduled.zone);
      current=data;
      if(!active.has(data.state)||data.state==='unknown')return;
     }
@@ -344,7 +344,6 @@ window.schedules=(()=>{
     tabs(null,()=>log(r,{name:s.name,zone:s.zone,result:again}),false));
    if(r.answer)body.append(node('p',r.answer,'scheduleCopy'));
    else if(r.state==='failed')body.append(node('p','실행에 실패했습니다. 계정 연결과 실행 기록을 확인하세요.','danger'));
-
    for(const file of files){
     const link=node('a',file.path+' · v'+file.version+' 다운로드');
     link.href='file?'+new URLSearchParams({space:s.space,id:file.id});link.download=file.path.split('/').pop();
@@ -426,5 +425,5 @@ window.schedules=(()=>{
   }));
   code.closest('.codeBlock').replaceWith(card);
  }
- return {open,back,sync,proposal,log};
+ return {open,back,sync,proposal};
 })();

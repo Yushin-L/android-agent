@@ -345,14 +345,17 @@ def execute(db_path, root, turn, rpc_type=Rpc):
                 if claimed["scheduled"] and state=="failed" and not answer:
                     answer="실행이 실패했습니다. Ubuntu 모델 로그인과 연결 상태를 확인해 주세요."
                 if skipped:answer+="\n\n공유 저장을 완료하지 못한 파일: "+", ".join(skipped)
-                action("update",state=state,native=native,answer=answer,facts=facts,activity=steps,runLog=log_details(items.values()))
+                if claimed["scheduled"]:
+                    extra["runLog"]=log_details(items.values())
+                action("update",state=state,native=native,answer=answer,facts=facts,activity=steps,**extra)
                 break
             else:
                 continue
             answer="\n\n".join(i.get("text","") for i in items.values() if i["type"]=="agentMessage")
             if activity_changed:
                 extra["activity"]=from_items(items.values())[1]
-                extra["runLog"]=log_details(items.values())
+                if claimed["scheduled"]:
+                    extra["runLog"]=log_details(items.values())
             action("update",state="running",native=native,answer=answer,facts=facts,**extra)
     except Exception as error:
         if expired.is_set():
@@ -411,7 +414,8 @@ def recover_activity(db_path,root):
 def reconcile(db_path, root):
     # Recover recorded outcomes without resubmitting prompts.
     with transaction(db_path) as db:
-        rows=list(db.execute("""SELECT t.*,b.session,c.space FROM turns t JOIN chats c ON c.id=t.chat
+        rows=list(db.execute("""SELECT t.*,b.session,c.space,r.turn IS NOT NULL AS scheduled FROM turns t
+            JOIN chats c ON c.id=t.chat LEFT JOIN schedule_runs r ON r.turn=t.id
             LEFT JOIN bindings b ON b.chat=t.chat AND b.host=(CASE t.harness WHEN 'freehand' THEN t.host||'/freehand' ELSE t.host END) WHERE t.host='web'
             AND t.state IN ('running','approval','unknown')"""))
     for t in rows:
@@ -437,7 +441,7 @@ def reconcile(db_path, root):
                 state={"completed":"completed","failed":"failed","interrupted":"cancelled"}.get(match["status"],"unknown")
                 from activity import from_items, log_details
                 recovered,steps=from_items(match["items"])
-                if state in ("completed","failed","cancelled"):
+                if t["scheduled"] and state in ("completed","failed","cancelled"):
                     extra["runLog"]=log_details(match["items"])
                 answer=recovered or answer
                 if steps:extra["activity"]=steps

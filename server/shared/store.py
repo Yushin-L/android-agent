@@ -461,6 +461,8 @@ def dispatch(db, role, data, native=False):
     turn=one(db,"SELECT * FROM turns WHERE id=? AND chat=?",(key,chat))
     state=turn["state"]
     if action=="execution_log":
+        one(db,"""SELECT 1 FROM schedule_runs r JOIN schedules s ON s.id=r.schedule
+                  WHERE r.turn=? AND r.chat=? AND s.deleted=0""",(key,chat))
         if data.get("rev")==turn["rev"] and state in OPEN and state!="unknown":
             return {"unchanged":True,"now":now}
         from activity import execution_log
@@ -575,7 +577,8 @@ def dispatch(db, role, data, native=False):
         else:
             require(set(fact)=={"file"} and isinstance(fact["file"],str) and len(fact["file"])<=255
                     and "/" not in fact["file"] and chr(0) not in fact["file"],"file reference")
-    if "runLog" in data:
+    # The 0.43.9 phone may still send log data on ordinary updates. Ignore it.
+    if "runLog" in data and db.execute("SELECT 1 FROM schedule_runs WHERE turn=? AND chat=?",(key,chat)).fetchone():
         from activity import save_log
         save_log(db,key,data["runLog"])
     if "activity" in data:

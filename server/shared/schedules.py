@@ -20,6 +20,24 @@ CREATE TABLE IF NOT EXISTS schedule_runs(
  chat TEXT NOT NULL UNIQUE REFERENCES chats(id) ON DELETE CASCADE,
  turn TEXT NOT NULL UNIQUE REFERENCES turns(id) ON DELETE CASCADE,
  PRIMARY KEY(schedule, occurrence));
+CREATE TABLE IF NOT EXISTS schedule_notices(
+ turn TEXT PRIMARY KEY REFERENCES schedule_runs(turn) ON DELETE CASCADE,
+ seen INTEGER NOT NULL DEFAULT 0, delivered INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS schedule_unread ON schedule_notices(seen, delivered);
+CREATE TRIGGER IF NOT EXISTS schedule_notify AFTER UPDATE OF state ON turns
+ WHEN NEW.state!=OLD.state AND NEW.state IN ('completed','failed','cancelled','unknown')
+ BEGIN
+  INSERT OR IGNORE INTO schedule_notices(turn)
+   SELECT NEW.id FROM schedule_runs r JOIN schedules s ON s.id=r.schedule
+   WHERE r.turn=NEW.id AND s.deleted=0 AND (s.notify='all'
+      OR (s.notify IN ('attention','important') AND NEW.state IN ('failed','unknown'))
+      OR (s.notify='important' AND NEW.state='completed' AND trim(NEW.answer) LIKE '[중요] %'));
+ END;
+CREATE VIEW IF NOT EXISTS unread_schedules AS
+ SELECT n.turn,r.schedule,r.due,n.delivered,s.name,s.space,t.state,t.seq
+ FROM schedule_notices n JOIN schedule_runs r ON r.turn=n.turn
+ JOIN schedules s ON s.id=r.schedule JOIN turns t ON t.id=r.turn
+ WHERE n.seen=0 AND s.deleted=0 AND s.space NOT IN (SELECT id FROM removed_spaces);
 """
 FIELDS = ("name", "prompt", "zone", "repeat", "clock", "day")
 
@@ -167,9 +185,21 @@ def result(db, role, data, row):
 
 def handle(db, role, data, now, native=False):
     action = data["action"]
+    if action == "schedule_delivered":
+        require(role == "phone" and native, "연결된 휴대폰이 필요합니다.", 403)
+        ids = data.get("turns")
+        require(isinstance(ids, list) and 0 < len(ids) <= 10, "알림 목록 오류")
+        db.executemany("UPDATE schedule_notices SET delivered=1 WHERE turn=?",
+                       [(ident({"turn": key}, "turn"),) for key in ids])
+        return {}
+    if action == "schedule_seen":
+        db.execute("UPDATE schedule_notices SET seen=1 WHERE turn=?", (ident(data, "turn"),))
+        return {}
     if action == "schedule_list":
         space = ident(data, "space") if "space" in data else None
-        return {"schedules": [dict(r) for r in db.execute("""SELECT s.*,w.title AS workspace,
+        notices = db.execute("""SELECT * FROM unread_schedules WHERE (? IS NULL OR space=?)
+                                ORDER BY seq DESC LIMIT 30""", (space, space))
+        return {"notices": [dict(r) for r in notices], "schedules": [dict(r) for r in db.execute("""SELECT s.*,w.title AS workspace,
             (SELECT t.state FROM schedule_runs r JOIN turns t ON t.id=r.turn
               WHERE r.schedule=s.id ORDER BY t.seq DESC LIMIT 1) AS last_state
             FROM schedules s JOIN spaces w ON w.id=s.space

@@ -273,6 +273,7 @@ def dispatch(db, role, data, native=False):
                 ORDER BY reply.stamp DESC,
                     (SELECT max(rowid) FROM turn_events WHERE turn=reply.id AND kind='turn' AND state='completed') DESC,
                     reply.seq DESC,c.rowid DESC""",(now,))]}
+        result["scheduleUnread"]=db.execute("SELECT count(*) FROM unread_schedules").fetchone()[0]
         for chat in result["chats"]:
             if chat["firstPrompt"]:
                 title=" ".join(ATTACHMENT_LINK.sub("",chat["firstPrompt"]).split())
@@ -331,7 +332,12 @@ def dispatch(db, role, data, native=False):
             inbox.append(row)
             if row["state"]=="running":
                 row["hasFollowup"]=bool(db.execute("SELECT 1 FROM followups WHERE parent=? AND delivery='waiting' LIMIT 1",(row["id"],)).fetchone())
-        return {"turns":inbox}
+        result={"turns":inbox}
+        if data.get("schedules") is True:
+            result["notices"]=[dict(r) for r in db.execute("""SELECT * FROM unread_schedules
+                WHERE delivered=0 ORDER BY seq LIMIT 10""")]
+            result["activeNotices"]=[r[0] for r in db.execute("SELECT turn FROM unread_schedules ORDER BY seq DESC LIMIT 100")]
+        return result
     chat = ident(data,"chat")
     if action in ("send","followup","import","delete") and db.execute(
             "SELECT 1 FROM schedule_runs WHERE chat=?", (chat,)).fetchone():

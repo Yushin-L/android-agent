@@ -105,6 +105,56 @@ class Schedules(unittest.TestCase):
             with self.assertRaises(Error):
                 self.call(action, chat=run["chat"], id=uid(), prompt="other")
 
+    def test_notice_policies_offline_delivery_and_shared_reads(self):
+        expected = set()
+        for policy, state, answer, alert in [
+            ("all", "completed", "완료", True), ("attention", "completed", "완료", False),
+            ("attention", "failed", "", True), ("off", "failed", "", False),
+            ("important", "completed", "변화 없음", False),
+            ("important", "completed", "[중요] 새 버전 발표 · 공식 출처", True),
+            ("important", "unknown", "", True),
+        ]:
+            row = self.create(id=uid(), notify=policy)
+            run = self.call("schedule_run", id=row["id"], rev=1, request=uid())
+            with transaction(self.db) as db:
+                db.execute("UPDATE turns SET state=?,answer=? WHERE id=?", (state, answer, run["turn"]))
+            if alert:
+                expected.add(run["turn"])
+        initialize(self.db)
+
+        def phone(action, **fields):
+            with transaction(self.db) as db:
+                return dispatch(db, "phone", dict(action=action, **fields), True)
+
+        for _ in range(2):
+            self.assertEqual({n["turn"] for n in phone("inbox", schedules=True)["notices"]}, expected)
+        phone("schedule_delivered", turns=list(expected))
+        self.assertEqual(phone("inbox", schedules=True)["notices"], [])
+        self.assertEqual(self.call("list")["scheduleUnread"], len(expected))
+        for turn in expected:
+            self.call("schedule_seen", turn=turn)
+            self.call("schedule_seen", turn=turn)
+        self.assertEqual(phone("inbox", schedules=True)["activeNotices"], [])
+        self.assertEqual(self.call("list")["scheduleUnread"], 0)
+
+    def test_paired_native_writes_and_run_continuation(self):
+        with transaction(self.db) as db:
+            dispatch(db, "phone", dict(action="schedule_create", **self.fields), True)
+        run = self.call("schedule_run", id=self.key, rev=1, request=uid())
+        fields = dict(id=self.key, turn=run["turn"], request=uid())
+        with self.assertRaises(Error):
+            self.call("schedule_continue", **fields)
+        with transaction(self.db) as db:
+            db.execute("UPDATE turns SET state='completed',answer='보고서' WHERE id=?", (run["turn"],))
+        for _ in range(2):
+            next_chat = self.call("schedule_continue", **fields)
+        self.assertEqual(len(self.call("list")["chats"]), 1)
+        receipt, = self.call("read", chat=next_chat["chat"])["turns"]
+        self.assertEqual((receipt["state"], receipt["answer"]), ("record", "보고서"))
+        self.assertNotEqual(receipt["id"], run["turn"])
+        with self.assertRaises(Error):
+            self.call("schedule_result", id=self.key, turn=receipt["id"])
+
     def test_manual_retries_busy_unknown_and_independent_chats(self):
         row = self.create()
         request = dict(id=self.key, rev=row["rev"], request=uid())

@@ -64,7 +64,7 @@ window.schedules=(()=>{
   const row=node('div',null,'scheduleRow');row.append(b);return row;
  }
  function list(){
-  load('예약 작업',null,()=>api('schedule_list'),({schedules})=>{
+  load('예약 작업',null,()=>api('schedule_list'),({schedules,notices:unread=[]})=>{
    const owner=choices('작업 공간 필터',{'':'전체 작업 공간',...spaces()},filter);
    const mode=choices('예약 상태',{'':'전체 상태',on:'사용 중',off:'정지·종료',active:'실행 중',failed:'확인 필요'},state);
    const controls=group(owner,mode);
@@ -74,6 +74,12 @@ window.schedules=(()=>{
    const rows=node('div');body.append(rows);
    function render(){
     filter=owner.value;state=mode.value;rows.replaceChildren();
+    const pending=unread.filter(n=>!filter||filter===n.space);
+    if(pending.length&&!state){
+     rows.append(node('h2','읽지 않은 결과'));
+     for(const n of pending)rows.append(entry(n.name,spaces()[n.space]+' · '+time(n.due,schedules.find(s=>s.id===n.schedule)?.zone),labels[n.state],()=>detail(n.schedule,n.turn)));
+     rows.append(node('h2','예약 목록'));
+    }
     for(const s of schedules){
      if(filter&&s.space!==filter)continue;
      if(state==='on'&&!s.enabled||state==='off'&&s.enabled||state==='active'&&!active.has(s.last_state)||
@@ -193,6 +199,7 @@ window.schedules=(()=>{
   const again=()=>detail(id,turn);
   load('실행 결과',()=>historyPage(id),()=>api('schedule_result',{id,turn}),({run:r,files,due,schedule:s})=>{
    const ticket=page;
+   if(!active.has(r.state)||r.state==='unknown')api('schedule_seen',{turn}).then(refresh).catch(error);
    body.append(node('h2',s.name),node('small',time(due,s.zone)+' · '+labels[r.state]));
    if(r.answer)body.append(node('p',r.answer,'scheduleCopy'));
    else if(r.state==='failed')body.append(node('p','실행에 실패했습니다. 계정 연결과 실행 기록을 확인하세요.','danger'));
@@ -226,7 +233,17 @@ window.schedules=(()=>{
    }
   });
  }
- function sync(){el('openSchedules').hidden=quickComposer;}
+ function sync(data){
+  el('openSchedules').hidden=quickComposer;
+  const badge=el('scheduleBadge'),count=data.scheduleUnread||0;
+  badge.hidden=!count;badge.textContent=count;badge.setAttribute('aria-label','읽지 않은 결과 '+count+'개');
+  const id=query.get('scheduleId'),turn=query.get('scheduleRun');
+  if(!quickComposer&&id&&turn){
+   query.delete('scheduleId');query.delete('scheduleRun');
+   const url=new URL(location.href);url.searchParams.delete('scheduleId');url.searchParams.delete('scheduleRun');
+   history.replaceState(null,'',url);detail(id,turn);
+  }
+ }
  function proposal(answer,row){
   if(row.state!=='completed'||!writable())return;
   const blocks=answer.querySelectorAll('code.language-schedule');

@@ -1,0 +1,205 @@
+"""Owner schedules. All writes share the existing BEGIN IMMEDIATE turn transaction."""
+from datetime import date, datetime, timedelta
+import re
+import uuid
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from store import Error, OPEN, dispatch, ident, one, require, string
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS schedules(
+ id TEXT PRIMARY KEY, space TEXT NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+ name TEXT NOT NULL, prompt TEXT NOT NULL, zone TEXT NOT NULL,
+ repeat TEXT NOT NULL, clock TEXT NOT NULL, day TEXT NOT NULL,
+ enabled INTEGER NOT NULL, next_at INTEGER, rev INTEGER NOT NULL DEFAULT 1,
+ deleted INTEGER NOT NULL DEFAULT 0, last_error TEXT);
+CREATE INDEX IF NOT EXISTS scheduled_due ON schedules(next_at) WHERE enabled=1;
+CREATE TABLE IF NOT EXISTS schedule_runs(
+ schedule TEXT NOT NULL REFERENCES schedules(id) ON DELETE CASCADE,
+ occurrence TEXT NOT NULL, due INTEGER NOT NULL, created INTEGER NOT NULL,
+ chat TEXT NOT NULL UNIQUE REFERENCES chats(id) ON DELETE CASCADE,
+ turn TEXT NOT NULL UNIQUE REFERENCES turns(id) ON DELETE CASCADE,
+ PRIMARY KEY(schedule, occurrence));
+"""
+FIELDS = ("name", "prompt", "zone", "repeat", "clock", "day")
+
+
+def timezone(name):
+    require(isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9_+/-]{1,80}", name), "시간대를 확인해 주세요.")
+    try:
+        return ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError, OSError):
+        raise Error(400, "지원하지 않는 시간대입니다.") from None
+
+
+def settings(db, space, data):
+    from library import referenced
+    zone = data.get("zone", "Asia/Seoul")
+    timezone(zone)
+    repeat = data.get("repeat")
+    require(repeat in ("once", "daily", "weekdays", "weekly"), "반복 조건을 확인해 주세요.")
+    clock = string(data, "clock", 5)
+    require(re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", clock), "시각은 HH:MM 형식으로 입력하세요.")
+    day = ""
+    if repeat == "once":
+        day = string(data, "day", 10)
+        try:
+            parsed = date.fromisoformat(day)
+        except ValueError:
+            raise Error(400, "날짜를 확인해 주세요.") from None
+        require(day == parsed.isoformat() and 1970 <= parsed.year <= 9998, "날짜를 확인해 주세요.")
+    if repeat == "weekly":
+        day = string(data, "day", 1)
+        require(day in "1234567", "요일은 월요일 1부터 일요일 7까지입니다.")
+    name, prompt = string(data, "name", 100).strip(), string(data, "prompt", 7500).strip()
+    referenced(db, space, name + "\n" + prompt)
+    return (name, prompt, zone, repeat, clock, day)
+
+
+def occurrence(row, now, *, previous=False):
+    """First slot after now, or latest slot up to now. Use wall dates, never 24h offsets."""
+    zone = timezone(row["zone"])
+    today = datetime.fromtimestamp(now, zone).date()
+    hour, minute = map(int, row["clock"].split(":"))
+    repeat, day = row["repeat"], row["day"]
+    # Two weeks cover a missing weekly slot at the spring DST transition.
+    for delta in range(15):
+        if repeat == "once":
+            if delta:
+                break
+            local = date.fromisoformat(day)
+        else:
+            local = today + timedelta(days=-delta if previous else delta)
+            if repeat == "weekdays" and local.isoweekday() > 5:
+                continue
+            if repeat == "weekly" and local.isoweekday() != int(day):
+                continue
+        wall = datetime(local.year, local.month, local.day, hour, minute, tzinfo=zone, fold=0)
+        stamp = int(wall.timestamp())
+        # Skip nonexistent wall times. At fall-back only the first occurrence counts.
+        if datetime.fromtimestamp(stamp, zone) == wall and (stamp <= now) == previous:
+            return stamp
+    return None
+
+
+def next_time(row, now):
+    stamp = occurrence(row, now)
+    require(stamp is not None, "미래에 실제로 존재하는 현지 시각을 선택해 주세요.")
+    return stamp
+
+
+def schedule(db, key):
+    return one(db, """SELECT * FROM schedules WHERE id=? AND deleted=0
+        AND space NOT IN (SELECT id FROM removed_spaces)""", (key,))
+
+
+def run_info(db, key, occurrence_id):
+    return one(db, """SELECT r.chat,r.turn,r.due,r.created,t.state FROM schedule_runs r
+        JOIN turns t ON t.id=r.turn WHERE r.schedule=? AND r.occurrence=?""", (key, occurrence_id))
+
+
+def busy(db, key):
+    return db.execute("""SELECT 1 FROM schedule_runs r JOIN turns t ON t.id=r.turn
+        WHERE r.schedule=? AND t.state IN (?,?,?,?,?,?) LIMIT 1""", (key, *OPEN)).fetchone()
+
+
+def queue(db, row, due, now, occurrence_id):
+    local = datetime.fromtimestamp(due, timezone(row["zone"]))
+    yesterday = local.date() - timedelta(days=1)
+    prompt = (f"[예약 작업 · {row['name']}] 기준 시각 {local:%Y-%m-%d %H:%M} ({row['zone']})"
+              f" · 기준일의 전날 {yesterday.isoformat()}\n\n{row['prompt']}")
+    chat, turn = str(uuid.uuid4()), str(uuid.uuid4())
+    dispatch(db, "web", dict(action="chat", id=chat, space=row["space"], title=row["name"]))
+    dispatch(db, "web", dict(action="send", chat=chat, id=turn, prompt=prompt))
+    db.execute("INSERT INTO schedule_runs VALUES(?,?,?,?,?,?)",
+               (row["id"], occurrence_id, due, now, chat, turn))
+
+
+def tick(db, now):
+    rows = db.execute("""SELECT * FROM schedules WHERE enabled=1 AND next_at<=?
+        AND space NOT IN (SELECT id FROM removed_spaces) ORDER BY next_at""", (now,)).fetchall()
+    for row in rows:
+        key = row["id"]
+        if busy(db, key):
+            continue
+        # A bad stored reference must not stop interactive turns or other schedules.
+        db.execute("SAVEPOINT slot")
+        try:
+            due = occurrence(row, now, previous=True)
+            upcoming = occurrence(row, now)
+            if due is not None and not db.execute(
+                    "SELECT 1 FROM schedule_runs WHERE schedule=? AND occurrence=?", (key, str(due))).fetchone():
+                queue(db, row, due, now, str(due))
+            db.execute("UPDATE schedules SET next_at=?,enabled=?,rev=rev+1 WHERE id=?",
+                       (upcoming, int(upcoming is not None), key))
+        except (Error, ValueError, OverflowError) as exc:
+            db.execute("ROLLBACK TO slot")
+            message = str(exc) if isinstance(exc, Error) else "예약 시각을 확인해 주세요."
+            db.execute("UPDATE schedules SET enabled=0,next_at=NULL,rev=rev+1,last_error=? WHERE id=?",
+                       (message, key))
+        db.execute("RELEASE slot")
+
+
+def handle(db, role, data, now):
+    action = data["action"]
+    if action == "schedule_list":
+        space = ident(data, "space") if "space" in data else None
+        return {"schedules": [dict(r) for r in db.execute("""SELECT s.*,w.title AS workspace,
+            (SELECT t.state FROM schedule_runs r JOIN turns t ON t.id=r.turn
+              WHERE r.schedule=s.id ORDER BY t.seq DESC LIMIT 1) AS last_state
+            FROM schedules s JOIN spaces w ON w.id=s.space
+            WHERE s.deleted=0 AND s.space NOT IN (SELECT id FROM removed_spaces)
+            AND (? IS NULL OR s.space=?) ORDER BY s.enabled DESC,s.next_at,s.name""", (space, space))]}
+    key = ident(data, "id")
+    if action == "schedule_history":
+        row = schedule(db, key)
+        before = data.get("before", 2**63-1)
+        require(type(before) is int and 0 < before < 2**63, "실행 기록 위치 오류")
+        runs = [dict(r) for r in db.execute("""SELECT r.chat,r.turn,r.due,r.created,t.seq,t.state,t.stamp,
+            substr(t.answer,1,240) AS summary FROM schedule_runs r JOIN turns t ON t.id=r.turn
+            WHERE r.schedule=? AND t.seq<? ORDER BY t.seq DESC LIMIT 30""", (key, before))]
+        return {"schedule": dict(row), "runs": runs}
+
+    require(role == "web", "Ubuntu 예약 변경은 웹 소유자 로그인이 필요합니다.", 403)
+    if action == "schedule_create":
+        space = ident(data, "space")
+        one(db, "SELECT id FROM spaces WHERE id=? AND id NOT IN (SELECT id FROM removed_spaces)", (space,))
+        values = settings(db, space, data)
+        existing = db.execute("SELECT * FROM schedules WHERE id=?", (key,)).fetchone()
+        if existing:
+            require(not existing["deleted"] and existing["space"] == space and
+                    tuple(existing[k] for k in FIELDS) == values, "이미 사용한 예약 ID입니다.", 409)
+            return dict(existing)
+        first = next_time(dict(zip(FIELDS, values)), now)
+        db.execute("""INSERT INTO schedules(id,space,name,prompt,zone,repeat,clock,day,enabled,next_at)
+            VALUES(?,?,?,?,?,?,?,?,1,?)""", (key, space, *values, first))
+        return dict(schedule(db, key))
+
+    row = schedule(db, key)
+    require(data.get("space", row["space"]) == row["space"], "예약의 작업 공간을 변경할 수 없습니다.", 409)
+    if action == "schedule_run":
+        manual = ident(data, "request")
+        if db.execute("SELECT 1 FROM schedule_runs WHERE schedule=? AND occurrence=?", (key, manual)).fetchone():
+            return dict(run_info(db, key, manual))
+    require(type(data.get("rev")) is int and data["rev"] == row["rev"], "변경된 예약을 다시 확인해 주세요.", 409)
+    if action == "schedule_run":
+        require(not busy(db, key), "진행 중인 실행을 먼저 확인해 주세요.", 409)
+        queue(db, row, now, now, manual)
+        return dict(run_info(db, key, manual))
+    if action == "schedule_delete":
+        require(not busy(db, key), "진행 중인 실행을 먼저 확인해 주세요.", 409)
+        db.execute("UPDATE schedules SET deleted=1,enabled=0,next_at=NULL,rev=rev+1 WHERE id=?", (key,))
+        return {"id": key}
+    if action == "schedule_edit":
+        values = settings(db, row["space"], data)
+        upcoming = next_time(dict(zip(FIELDS, values)), now) if row["enabled"] else None
+        db.execute("""UPDATE schedules SET name=?,prompt=?,zone=?,repeat=?,clock=?,day=?,next_at=?,
+                      rev=rev+1,last_error=NULL WHERE id=?""", (*values, upcoming, key))
+    elif action in ("schedule_pause", "schedule_resume"):
+        enabled = action == "schedule_resume"
+        require(bool(row["enabled"]) != enabled, "이미 처리된 예약입니다.", 409)
+        upcoming = next_time(row, now) if enabled else None
+        db.execute("UPDATE schedules SET enabled=?,next_at=?,rev=rev+1,last_error=NULL WHERE id=?", (int(enabled), upcoming, key))
+    else:
+        raise Error(400, "지원하지 않는 예약 작업입니다.")
+    return dict(schedule(db, key))

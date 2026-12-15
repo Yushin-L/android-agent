@@ -533,6 +533,51 @@ with http.server.HTTPServer(("127.0.0.1",0),Receiver) as server:
         finally:
             release.set()
 
+    def test_schedule_picks_workspace_and_archives_html_via_web_queue(self):
+        import time
+        from datetime import datetime, timedelta
+        from zoneinfo import ZoneInfo
+        from server import run_web_queue
+
+        slot = datetime.now(ZoneInfo("Asia/Seoul")).replace(second=0, microsecond=0)
+        yesterday = (slot.date() - timedelta(days=1)).isoformat()
+        key = ident()
+        (self.workspace / "source.txt").write_text("fixture news")
+        with patch("store.time.time", return_value=slot.timestamp() - 60):
+            self.call("schedule_create", id=key, space=self.space, name="IT 뉴스", prompt="전날 소식을 HTML로 저장",
+                      repeat="once", day=slot.date().isoformat(), clock=slot.strftime("%H:%M"))
+
+        def write_report():
+            run, = self.call("schedule_history", id=key)["runs"]
+            dest = "shared-results/" + run["turn"]
+            return (f"mkdir -p {dest} && printf '<h1>%s</h1>' \"$(cat source.txt)\" > {dest}/news.html",)
+
+        self.server.steps.extend([write_report, "보고서를 저장했습니다."])
+        stop = threading.Event()
+        worker = threading.Thread(target=run_web_queue, args=(self.db, self.workspace.parent, stop), daemon=True)
+        worker.start()
+        try:
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline:
+                runs = self.call("schedule_history", id=key)["runs"]
+                if runs and runs[0]["state"] not in ("queued", "running"):
+                    break
+                time.sleep(0.1)
+            run, = runs
+            self.assertEqual(run["state"], "completed", run)
+            self.assertIn(yesterday, str(self.server.requests[0][2]["input"]))
+            self.assertEqual(run["summary"], "보고서를 저장했습니다.")
+            self.assertEqual([c["id"] for c in self.call("list")["chats"]], [self.chat])
+            with transaction(self.db) as db:
+                file, = db.execute("""SELECT f.* FROM file_versions f JOIN turn_files a ON f.id=a.file
+                                      WHERE a.turn=?""", (run["turn"],))
+            self.assertTrue(file["path"].endswith("/news.html"))
+            self.assertEqual((self.root / "file-objects" / file["hash"]).read_text(), "<h1>fixture news</h1>")
+        finally:
+            stop.set()
+            worker.join(10)
+            self.assertFalse(worker.is_alive())
+
     def test_cloud_tool_selection_and_saved_artifact(self):
         image = {
             "type": "image_generation_call",

@@ -15,6 +15,7 @@ import calendar_authority
 import browser_access
 import terminal
 import library
+import schedules
 from preview import preview
 
 from store import exchange_phone_code, issue_phone_code, Error, authenticate, dispatch, purge_expired_chats, initialize, digest, require, transaction
@@ -347,6 +348,7 @@ def session_cookie(token,seconds):
 
 def run_web_queue(path, workspaces, stop):
     reconcile(path,workspaces)
+    last_check=None
     workers={}
     def run(turn):
         try:
@@ -357,7 +359,11 @@ def run_web_queue(path, workspaces, stop):
     while not stop.wait(.25):
         workers={key: worker for key,worker in workers.items() if worker.is_alive()}
         with transaction(path) as db:
-            purge_expired_chats(db,int(time.time()))
+            now=int(time.time())
+            purge_expired_chats(db,now)
+            if last_check!=now:
+                schedules.tick(db,now)
+                last_check=now
             queued=db.execute("SELECT * FROM turns WHERE state='queued' AND host='web' ORDER BY seq").fetchall()
         for turn in queued:
             if turn["id"] in workers:

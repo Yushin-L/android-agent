@@ -2,6 +2,23 @@
 
 웹과 Android에서 같은 GUI 쓰레드와 대화를 연다. 웹 입력은 Ubuntu의 FreeHand가, 폰 입력은 Android 앱 내부의 FreeHand가 처리한다. 호스트별 세션은 각 기기에 있고, 쓰레드에 저장한 파일 버전은 서버가 보관한다. [M7](https://github.com/Yushin-L/android-agent/milestone/8)
 
+## 예약 작업 서버 API
+
+[M15 #120](https://github.com/Yushin-L/android-agent/issues/120)의 개발용 API다. 공유 웹과 같은 출처에서 로그인한 소유자가 `POST /shared/api`로 등록한다. 연결된 폰은 이 단계에서 목록과 실행 이력을 조회할 수 있다.
+
+| 작업 | 요청 필드 |
+|---|---|
+| `schedule_create` | 새 UUID `id`, 작업 공간 UUID `space`, `name`, `prompt`, `zone`(기본 Asia/Seoul), `clock`(HH:MM), `repeat`, 필요 시 `day` |
+| `schedule_list` | 선택 필터 `space` |
+| `schedule_edit` | `id`, 최신 `rev`, 등록 시와 동일한 전체 설정. 작업 공간은 고정 |
+| `schedule_pause`, `schedule_resume`, `schedule_delete` | `id`, 최신 `rev` |
+| `schedule_run` | `id`, 최신 `rev`, 수동 실행 요청 UUID `request`. 같은 실행을 재조회할 때는 같은 UUID를 사용 |
+| `schedule_history` | `id`, 이전 30건을 조회하려면 마지막 `seq`를 `before`로 전달. 상세 결과와 파일 버전은 각 회차의 `chat`으로 `read` 요청 |
+
+`repeat`는 `daily`, `weekdays`, `weekly`(월요일 "1"부터 일요일 "7"까지), `once`(YYYY-MM-DD)를 지원한다. 요일과 날짜는 `day`에 넣는다. 현지 시각이 사라지는 날은 건너뛰고 중복 시각에는 처음 한 번만 실행한다. 응답의 `next_at`, `due`, `created`는 Unix 초 단위다.
+
+서버가 다시 시작되면 밀린 회차 중 가장 최근 예약만 접수한다. 이미 접수된 회차는 일시 정지해도 유지된다. 결과 미상인 회차는 사용자가 확인하기 전까지 다음 실행을 막는다. 무인 실행은 해당 공간의 파일을 읽고 쓸 수 있다. 현재 예약 실행에는 휴대폰·공유 브라우저 도구 및 저장된 키를 주입하는 Bash 연결을 제공하지 않는다. 외부 게시와 비용 제한은 [#124](https://github.com/Yushin-L/android-agent/issues/124) 검증 대상이다.
+
 ## 웹 터미널과 작업공간 도구
 
 소유자 웹 대화의 오른쪽 위에서 터미널을 열면 현재 쓰레드의 Ubuntu 작업 공간에서 Bash를 사용할 수 있다. 브라우저나 파일 패널로 전환하면 세션이 유지된다. 터미널을 닫거나 대화를 바꾸면 셸이 종료된다. `.local/bin` 도구와 `.config/gh` 로그인은 같은 작업 공간에서만 공유한다.

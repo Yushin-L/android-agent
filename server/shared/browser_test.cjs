@@ -187,14 +187,30 @@ const {randomUUID}=require('node:crypto');
   const longName='이미지'.repeat(33)+'.png';
   await web.evaluate(({bytes,name})=>{
    const transfer=new DataTransfer();
-   transfer.items.add(new File([new Uint8Array(50*1024*1024+1)],'너무큰사진.png',{type:'image/png'}));
+   transfer.items.add(new File([new Uint8Array(50*1024*1024),Uint8Array.of(37)],'large.bin'));
    transfer.items.add(new File([Uint8Array.from(bytes)],name,{type:'image/png'}));
    const surface=document.querySelector('#messages');
    surface.dispatchEvent(new DragEvent('dragover',{bubbles:true,cancelable:true,dataTransfer:transfer}));
    if(document.querySelector('#dropHint').hidden)throw Error('missing drop feedback');
    surface.dispatchEvent(new DragEvent('drop',{bubbles:true,cancelable:true,dataTransfer:transfer}));
   },{bytes:Array.from(imageBytes),name:longName});
-  await web.waitForFunction(()=>document.querySelector('#uploadStatus').textContent.includes('50 MiB')&&document.querySelector('#attachmentDraft button'));
+  await web.waitForFunction(()=>document.querySelectorAll('#attachmentDraft button').length===2);
+  const large=(await api('phone','file_versions',{space:await currentSpace(web),path:'첨부/large.bin'})).versions[0];
+  assert.equal(large.size,50*1024*1024+1);
+  await web.getByRole('button',{name:'large.bin 첨부 제거'}).click();
+  const archive=await web.evaluate(async()=>{
+   const blob=new Blob([new Uint8Array(50*1024*1024),Uint8Array.of(41)]);
+   const zip=await folderAttachment('test',[{path:'test',folder:true},{path:'test/file',read:()=>blob}]).prepare();
+   const names=[];
+   for await(const entry of phoneFolderEntries(zip)){
+    names.push(entry.path);
+    if(entry.folder)continue;
+    const file=await entry.read();
+    names.push(file.size,new Uint8Array(await file.slice(-1).arrayBuffer())[0]);
+   }
+   return names;
+  });
+  assert.deepEqual(archive,['test','test/file',50*1024*1024+1,41]);
   const chip=web.locator('#attachmentDraft button').first();
   const storedName=(await chip.getAttribute('aria-label')).replace(/ 첨부 제거$/,'');
   assert.ok(storedName.endsWith('.png')&&Buffer.byteLength(storedName)<=255);
@@ -214,7 +230,7 @@ const {randomUUID}=require('node:crypto');
   assert.ok(await web.locator('#prompt').evaluate(n=>n.clientHeight)>smallHeight);
   await web.locator('#prompt').evaluate(n=>n.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',isComposing:true,bubbles:true,cancelable:true})));
   assert.equal(await web.inputValue('#prompt'),'첫 줄\na');
-  console.log('PASS multi-file drop partial failure, Unicode image name, phone byte round-trip, clipboard, draft sizing and IME');
+  console.log('PASS >50 MiB file and ZIP, multi-file drop, Unicode image name, phone byte round-trip, clipboard, draft sizing and IME');
   await web.fill('#prompt','/mo');
   await web.getByRole('button',{name:'/model · 모델 설정'}).click();
   await web.click('#send');

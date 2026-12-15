@@ -1,5 +1,6 @@
 """Run behind the owner's HTTPS reverse proxy at /shared/."""
 import argparse
+import shutil
 import fcntl
 import json
 import os
@@ -38,13 +39,13 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
-    def reply(self, code, content, mime="application/json", cookie=None, filename=None):
+    def reply(self, code, content, mime="application/json", cookie=None, filename=None, stream_size=None):
         route=urlsplit(self.path).path
         if code in (403,409,415,422) and route in ('/shared/browser','/shared/preview','/shared/api','/shared/file','/shared/upload'):
             print("shared request", code, route, getattr(self,'diagnostic_op',''), flush=True)
         self.send_response(code)
         self.send_header("Content-Type",mime)
-        self.send_header("Content-Length",str(len(content)))
+        self.send_header("Content-Length",str(len(content) if stream_size is None else stream_size))
         self.send_header("Cache-Control","no-store")
         self.send_header("Referrer-Policy","no-referrer")
         self.send_header("X-Content-Type-Options","nosniff")
@@ -59,8 +60,11 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Set-Cookie",cookie)
         try:
             self.end_headers()
-            self.wfile.write(content)
-        except (BrokenPipeError,ConnectionResetError):
+            if stream_size is None:
+                self.wfile.write(content)
+            else:
+                shutil.copyfileobj(content,self.wfile,length=128*1024)
+        except (BrokenPipeError,ConnectionResetError,TimeoutError):
             # A hidden or closed browser panel cancels its pending frame request.
             self.close_connection=True
 
@@ -115,6 +119,9 @@ class Handler(BaseHTTPRequestHandler):
                     row=dict(library.revision(db,data))
             if mode=="upload":
                 size=int(self.headers.get("Content-Length",-1))
+                # A regular upload needs both an immutable version and a working copy.
+                copies=1 if data.get("linkOnly")=="1" and data.get("turn") else 2
+                require(size*copies<=shutil.disk_usage(root).free,"서버 저장 공간이 부족합니다.",507)
                 key=library.ingest(root,self.rfile,size)
                 with transaction(self.server.db_path) as db:
                     role,_,_=self.credentials(db)
@@ -127,7 +134,8 @@ class Handler(BaseHTTPRequestHandler):
                 result=preview(library.objects(root)/row["hash"],row["path"],int(data.get("page",1)))
                 self.reply(200,json.dumps(result,ensure_ascii=False).encode())
             else:
-                self.reply(200,(library.objects(root)/row["hash"]).read_bytes(),"application/octet-stream",filename=Path(row["path"]).name)
+                with (library.objects(root)/row["hash"]).open("rb") as src:
+                    self.reply(200,src,"application/octet-stream",filename=Path(row["path"]).name,stream_size=row["size"])
         except Error as error:
             self.reply(error.status,json.dumps({"error":str(error)}).encode())
         except (OSError,ValueError):

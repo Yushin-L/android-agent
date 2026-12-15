@@ -377,9 +377,8 @@ public final class AgentService extends Service implements AppServerConnection.L
                     name=tree!=null?archive.documents(getContentResolver(),tree):archive.workspace(files,owner,relative);
                 }
                 if(cancelled.getAsBoolean())throw new IOException("폴더 첨부를 취소했습니다.");
-                if(temp.length()>WorkspaceFiles.MAX_BYTES)throw new IOException("폴더 첨부는 최대 50 MiB입니다.");
                 try(java.io.InputStream input=new java.io.FileInputStream(temp)){
-                    JSONObject item=files.copyIn(owner,WorkspaceFiles.safeName(name)+".zip",input,cancelled);
+                    JSONObject item=files.copyAttachment(owner,WorkspaceFiles.safeName(name)+".zip",input,cancelled);
                     store.appendAttachment(owner,session,item.put("mime","application/zip"));
                 }
             }finally{temp.delete();}
@@ -393,7 +392,7 @@ public final class AgentService extends Service implements AppServerConnection.L
             String name="file",mime=getContentResolver().getType(uri);
             try(android.database.Cursor c=getContentResolver().query(uri,new String[]{android.provider.OpenableColumns.DISPLAY_NAME},null,null,null)){if(c!=null&&c.moveToFirst())name=c.getString(0);}
             try(java.io.InputStream in=getContentResolver().openInputStream(uri)){
-                if(in==null)throw new IOException("FILE_UNAVAILABLE");JSONObject item=files.copyIn(owner,name,in,cancelled).put("mime",mime==null?WorkspaceProvider.mime(name):mime);
+                if(in==null)throw new IOException("FILE_UNAVAILABLE");JSONObject item=files.copyAttachment(owner,name,in,cancelled).put("mime",mime==null?WorkspaceProvider.mime(name):mime);
                 store.appendAttachment(owner,id,item);
             }
         }}finally{endFiles(owner);}

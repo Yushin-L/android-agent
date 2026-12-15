@@ -62,6 +62,7 @@ async function request(url,options){
  try{response=await fetch(url,options);}catch{throw Error(connectionMessage);}
  if(response.ok)return response;
  if(response.status===401)showLogin();
+ if(response.status===507)throw Error('서버 저장 공간이 부족합니다.');
  if(response.status>=500)throw Error(connectionMessage);
  const data=await response.json().catch(()=>null);
  throw Error(data?.error||(response.status===413?'파일 크기 제한을 초과했습니다.':'요청을 처리할 수 없어요. 다시 시도해 주세요.'));
@@ -700,7 +701,6 @@ on('spaceForm','submit',async()=>{
  el('createSpace').close();navigation(false);
 });
 on('addChat','click',async()=>{await newChat();navigation(false);if(chat)el('prompt').focus();});
-const fileLimit=50*1024*1024;
 async function uploadName(file){
  const extensions={'image/jpeg':'jpg','image/png':'png','image/webp':'webp','image/gif':'gif','image/avif':'avif','image/heic':'heic','image/heif':'heif'};
  const ext=extensions[file.type];
@@ -721,7 +721,6 @@ async function uploadName(file){
  return stem+'-'+tag+suffix;
 }
 async function uploadVersion(space,directory,file,originalName){
- if(file.size>fileLimit)throw Error('파일당 최대 50 MiB까지 첨부할 수 있습니다.');
  const name=originalName??await uploadName(file),path=directory?directory+'/'+name:name;
  if(directory==='첨부'){
   const parent={space,path:directory},row=await api('file_info',parent);

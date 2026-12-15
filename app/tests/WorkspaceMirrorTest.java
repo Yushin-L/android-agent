@@ -85,6 +85,21 @@ public class WorkspaceMirrorTest {
             if(api("file_versions",new JSONObject().put("path","재시도.txt")).getJSONArray("versions").length()!=1)
                 throw new AssertionError("duplicate after replay");
             put(root.resolve(".private/secret"),"private");sync();if(Files.exists(ubuntu.resolve(".private")))throw new AssertionError("hidden leaked");
+            Path largePhone=root.resolve("large.bin"),largeWeb=ubuntu.resolve("large.bin");
+            long length=50L*1024*1024+1;
+            Path source=tmp.resolve("source.bin");
+            try(RandomAccessFile data=new RandomAccessFile(source.toFile(),"rw")){
+                data.seek(length-1);data.write(17);
+            }
+            try(InputStream in=Files.newInputStream(source)){files.copyAttachment(space,"large.bin",in,()->false);}
+            sync();
+            if(Files.size(largeWeb)!=length||!WorkspaceMirror.hash(source).equals(WorkspaceMirror.hash(largeWeb)))
+                throw new AssertionError("large phone upload");
+            Files.write(largeWeb,new byte[]{23},StandardOpenOption.APPEND);
+            sync();
+            if(Files.size(largePhone)!=length+1||!WorkspaceMirror.hash(largeWeb).equals(WorkspaceMirror.hash(largePhone)))
+                throw new AssertionError("large web download");
+            System.out.println("PASS >50 MiB attachment, upload and return synchronization");
             System.out.println("PASS Android mirror and Ubuntu live tree over HTTP: relative paths, versions, two-sided edits and deletion, conflicts, empty folders and hidden paths");
         }finally{fixture.destroyForcibly();fixture.waitFor();}
     }

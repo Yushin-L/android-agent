@@ -6,7 +6,7 @@ module.exports=async function phoneUI(browser,base,keys){
  try{
   await context.addCookies([{url:base,name:'shared',value:keys.phone}]);
   const phone=await context.newPage();
-  await phone.goto(base+'?client=android84&chat='+keys.other);
+  await phone.goto(base+'?client=android84&sharedKeys=1&chat='+keys.other);
   await phone.waitForFunction(()=>document.querySelector('#app').hidden===false);
   // Same MessagePort protocol used by Android WebView. The device model catalog is a fixture.
   await phone.evaluate(()=>{
@@ -21,6 +21,7 @@ module.exports=async function phoneUI(browser,base,keys){
     else if(action==='pick_folder')result={path:'/shared/android-folder/test',name:'휴대폰.zip'};
     else if(action==='device_info')result={version:'0.41.0',sdk:35,runtime:'fixture',running:true,notifications:true,battery:false};
     else if(action==='credential_list')result={credentials:[]};
+    else if(action==='credential_legacy_status')result={count:0};
     else throw Error(action);
     port1.postMessage(JSON.stringify({id,result}));
    };
@@ -33,10 +34,10 @@ module.exports=async function phoneUI(browser,base,keys){
   await phone.locator('#phoneSetup > summary').click();
   assert.ok(await phone.locator('#unpairDevice').isVisible());assert.ok(await phone.locator('#issuePhone').isHidden());
   await phone.locator('#deviceAbout > summary').click();
-  await phone.getByText('Android Agent 0.41.0 · Android API 35 · Codex fixture').waitFor();
+  await phone.getByText('Android Agent 0.41.0 · Android API 35 · FreeHand fixture').waitFor();
   await phone.locator('#deviceAbout > summary').click();
   await phone.locator('#credentialSetup > summary').click();
-  await phone.getByText('등록된 공유 인증정보가 없습니다.').waitFor();
+  await phone.getByText('등록된 공유 API 키가 없습니다.').waitFor();
   await phone.click('#chooseModel');await phone.selectOption('#modelEffort','high');
   await phone.click('#saveModel');
   await phone.waitForFunction(()=>document.querySelector('#selectedModel').textContent.includes('high'));

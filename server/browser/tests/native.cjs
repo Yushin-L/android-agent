@@ -125,6 +125,18 @@ async function main(){
  const old=await rpc(human,'open',{width:480,height:650});
  assert.equal(old.tabs.length,2);assert.equal(old.tab,first.tab);
  console.log('PASS: desktop pixel coordinates, Korean native input, popup, same-tab agent read/write, human takeover and chat isolation');
+ const watch={...human,lease:old.lease,tab:old.tab};
+ await rpc(watch,'watch',{after:-1});
+ const session=await ctx.newCDPSession(page);
+ const crashed=page.waitForEvent('crash');
+ session.send('Page.crash').catch(()=>{});
+ await crashed;
+ const recovery=await rpc(watch,'watch',{after:-1});
+ assert.equal(recovery.tab,old.tab);
+ assert.notEqual(recovery.lease,old.lease);
+ assert.deepEqual(recovery.tabs.map(t=>t.id),old.tabs.map(t=>t.id));
+ assert.ok((await rpc({...watch,lease:recovery.lease},'frame')).image);
+ console.log('PASS: desktop Chrome renderer crash, panel reconnection and tab list');
  await browser.close();
 }
 main().catch(e=>{console.error(e);process.exit(1);});

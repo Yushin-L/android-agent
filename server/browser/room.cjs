@@ -5,6 +5,14 @@ const {ElementRefs,readPage} = require('./page-tools.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 
+const MINUTE = 60_000;
+function memoryPressure(dir='/sys/fs/cgroup') {
+  try {
+    const limit=Number(fs.readFileSync(path.join(dir,'memory.max'),'utf8'));
+    return limit>0 && Number(fs.readFileSync(path.join(dir,'memory.current'),'utf8'))>=limit*0.75;
+  } catch { return false; } // No cgroup v2 limit on some development hosts.
+}
+
 function check(ok, message, status = 409) {
   if (!ok) throw Object.assign(new Error(message), {status});
 }
@@ -101,6 +109,9 @@ class Room {
     this.file = path.join(dir, 'browser-tabs.json');
     this.chats = fs.existsSync(this.file) ? JSON.parse(fs.readFileSync(this.file)) : {};
     this.pages = new Map();
+    this.activity = new WeakMap();
+    this.lastVisible = new WeakMap();
+    this.crashes = new WeakMap();
     this.downloads = new Map();
     this.current = null;
     this.refs = new ElementRefs();
@@ -179,9 +190,56 @@ class Room {
     return cast;
   }
   enqueue(operation) {
-    const job = this.queue.then(operation);
+    const job = this.queue.then(async () => {
+      this.touch();
+      try { return await operation(); }
+      finally { this.touch(); }
+    });
     this.queue = job.catch(() => {});
     return job;
+  }
+  foreground(now) {
+    const c=this.current;
+    if (c && (c.turn || (c.viewer && !c.parked && c.until>=now))) return this.chats[c.chat];
+  }
+  touch() {
+    const now=Date.now(), group=this.foreground(now);
+    if (!group) return;
+    this.lastVisible.set(group,now);
+    const activity=this.activity.get(this.pages.get(group.selected));
+    if (activity) activity.used=now;
+  }
+  // Keep the logical tab, download and profile. Only the renderer is disposable.
+  unload(tab) {
+    const page=this.pages.get(tab.id);
+    if (!page) return;
+    this.pages.delete(tab.id);
+    if (this.cast?.page===page) this.stopCast();
+    page.close().catch(()=>{});
+  }
+  sweep(pressure=memoryPressure()) {
+    return this.enqueue(async () => {
+      const now=Date.now(), active=this.foreground(now);
+      if (!active && this.pressed) await this.endPointer();
+      const candidates=[];
+      for (const group of Object.values(this.chats)) {
+        if (group===active && this.current.turn) continue;
+        const away=group!==active && now-this.lastVisible.get(group)>=5*MINUTE;
+        for (const tab of group.tabs) {
+          if (group===active && tab.id===group.selected) continue;
+          const page=this.pages.get(tab.id), state=this.activity.get(page);
+          if (!state || state.transfers.size || this.pressed?.page===page) continue;
+          // A sign-in popup can still need its opener for postMessage.
+          if (group===active && group.tabs.some(t=>t.opener===tab.id && this.pages.has(t.id))) continue;
+          candidates.push({tab,used:state.used,idle:away || now-state.used>=15*MINUTE});
+        }
+      }
+      candidates.sort((a,b)=>a.used-b.used);
+      // Let Chrome release memory before selecting another tab under pressure.
+      for (const [i,item] of candidates.entries()) {
+        if (item.idle || (pressure && i===0)) this.unload(item.tab);
+      }
+    });
   }
   persist() {
     fs.writeFileSync(this.file + '.tmp', JSON.stringify(this.chats,(key,value)=>key==='url'?displayURL(value):value), {mode: 0o600});
@@ -196,21 +254,45 @@ class Room {
     this.persist();
     return tab;
   }
-  async page(tab) {
+  async page(tab,op) {
     let page = this.pages.get(tab.id);
     if (page && !page.isClosed()) return page;
+    const crash=this.crashes.get(tab);
+    if (crash?.repeated && Date.now()-crash.at<MINUTE) {
+      check(['open','resume','select','reload','navigate'].includes(op),'탭이 반복해서 종료되었습니다. 이 창에서 다시 열어 주세요.');
+    }
     page = await this.context.newPage();
     if (tab.document) await installDocument(page, tab, this.readDocument);
     this.track(tab,page);
-    if (tab.url !== 'about:blank') await page.goto(tab.url, {waitUntil:'commit', timeout:5000}).catch(()=>{});
+    if (tab.url !== 'about:blank') await page.goto(displayURL(tab.url), {waitUntil:'commit', timeout:5000}).catch(()=>{});
     return page;
   }
   track(tab,page) {
     this.pages.set(tab.id,page);
+    const transfers=new Set();
+    this.activity.set(page,{used:Date.now(),transfers});
+    page.on('request',request=>{
+      if (!['GET','HEAD','OPTIONS'].includes(request.method())) transfers.add(request);
+    });
+    for (const event of ['requestfinished','requestfailed']) page.on(event,request=>transfers.delete(request));
+    page.on('crash',()=>{
+      if (this.pages.get(tab.id)!==page) return;
+      const at=Date.now(), previous=this.crashes.get(tab);
+      this.crashes.set(tab,{at,repeated:!!previous && at-previous.at<MINUTE});
+      // Close immediately to unblock pending CDP calls. The next watch or
+      // selection restores this same tab without replaying the last input.
+      this.unload(tab);
+      if (this.current && this.chats[this.current.chat]?.selected===tab.id) {
+        this.refs.clear();
+        Object.assign(this.current,{lease:randomUUID(),region:null,pointer:null,hoverLease:null});
+      }
+      if (this.pressed?.page===page) this.enqueue(()=>this.endPointer());
+      this.changed();
+    });
     // Keep window.opener and postMessage intact for site sign-in dialogs.
     page.on('popup', popup => this.enqueue(() => {
       const group = Object.values(this.chats).find(g => g.tabs.includes(tab));
-      if (!group || group.tabs.length>=20) return popup.close();
+      if (this.pages.get(tab.id)!==page || !group || group.tabs.length>=20) return popup.close();
       if (popup.isClosed()) return;
       const selected=group.selected;
       const child = this.add(group);
@@ -231,9 +313,11 @@ class Room {
       this.persist();this.changed();
     }).catch(()=>{}));
     page.on('download', async download => {
+      transfers.add(download);
       try {
-        if (await download.failure() || !this.pages.has(tab.id)) return;
+        if (await download.failure() || this.pages.get(tab.id)!==page) return;
       } catch { return; }
+      finally { transfers.delete(download); }
       const previous = this.downloads.get(tab.id);
       if (previous) previous.delete().catch(()=>{});
       this.downloads.set(tab.id, download);
@@ -251,8 +335,7 @@ class Room {
   async drop(tab) {
     const download = this.downloads.get(tab.id);
     this.downloads.delete(tab.id);
-    this.pages.get(tab.id)?.close().catch(()=>{});
-    this.pages.delete(tab.id);
+    this.unload(tab);
     if (download) await download.delete().catch(()=>{});
   }
   async endPointer(group) {
@@ -422,7 +505,7 @@ class Room {
         fileId:doc?.id,filePath:doc?.path,legacyFile:doc&&!doc.path?doc.id:undefined};
     };
     if(r.op==='tabs')return {lease:current.lease,tab:tab.id,tabs:group.tabs.map(describe)};
-    const page = await this.page(tab);
+    const page = await this.page(tab,r.op);
     if(r.turn && !['select','new','closeTab'].includes(r.op) && page.url().startsWith('https://accounts.google.com/')) check(false,'Google 계정 로그인은 우측 패널에서 직접 완료해 주세요.',403);
     const {width,height}=current.size || {width:1280,height:720};
     const viewport=page.viewportSize();
@@ -543,4 +626,4 @@ class Room {
       tabs:group.tabs.map(describe),download:this.downloads.get(tab.id)?.suggestedFilename()};
   }
 }
-module.exports = {Room, check};
+module.exports = {Room, check, memoryPressure};

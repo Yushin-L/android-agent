@@ -26,6 +26,12 @@ async function main() {
   await probe.close();
   const room = new Room(context,'/room-state',new NativeInput(context),
     documentReader(token,'http://shared-codex.android-agent-download.svc.cluster.local:8783/document'));
+  async function maintainTabs() {
+    try { await room.sweep(); }
+    catch { console.error('Browser tab maintenance failed'); }
+    finally { setTimeout(maintainTabs,5000).unref(); }
+  }
+  setTimeout(maintainTabs,5000).unref();
   function monitorCursor(){
     const child=require('node:child_process').spawn('python3',[require('node:path').join(__dirname,'cursor.py')],{stdio:['ignore','pipe','inherit']});
     require('node:readline').createInterface({input:child.stdout}).on('line',line=>room.setCursor(JSON.parse(line)));

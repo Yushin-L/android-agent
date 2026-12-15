@@ -27,7 +27,16 @@ const {randomUUID}=require('node:crypto');
   await page.fill('#prompt','보존할 초안');
   const click=name=>page.getByRole('button',{name,exact:true}).click();
   const body=page.locator('#scheduleBody');
-  await page.click('#openSchedules');await click('새 예약');
+  let offline=true;
+  await page.route('**/shared/api',async route=>{
+   if(!offline||route.request().postDataJSON()?.action!=='schedule_list')return route.continue();
+   offline=false;
+   await route.fulfill({status:503,contentType:'text/plain',body:'offline'});
+  });
+  await page.click('#openSchedules');await click('다시 시도');await click('새 예약');
+  await click('IT 뉴스 예시 채우기');
+  assert.match(await page.getByLabel('작업 지시').inputValue(),/원문 링크/);
+  assert.equal((await api('schedule_list')).schedules.length,0);
   await page.getByLabel('예약 이름').fill('아침 뉴스');
   await page.getByLabel('작업 지시').fill('어제의 IT 소식을 HTML로 정리해 줘. '+ '긴 지시 '.repeat(80));
   await page.locator('.scheduleInfo').filter({hasText:'다음 실행 20'}).waitFor();
@@ -52,7 +61,36 @@ with transaction(db) as conn:
  assert not archive_outputs(root,conn,space,turn,[])
  conn.execute("UPDATE turns SET state='completed',answer='뉴스 3건' WHERE id=?",(turn,))
 `,keys.db,space,run.turn]);
-  await click('새로고침');await click('보고서 열기');
+  const phone=await browser.newPage({viewport:{width:360,height:720}});
+  phone.on('pageerror',e=>errors.push(e.message));
+  phone.setDefaultTimeout(7500);
+  await phone.context().addCookies([{url,name:'shared',value:keys.phone,httpOnly:true}]);
+  await phone.exposeFunction('nativeCall',async data=>{
+   const r=await phone.request.post(url+'api',{headers:{Authorization:'Bearer '+keys.phone},data});
+   assert.equal(r.status(),200);return r.json();
+  });
+  await phone.goto(url+'?client=android84&schedules=1&scheduleId='+s.id+'&scheduleRun='+run.turn);
+  await phone.locator('#scheduleBody').getByText('뉴스 3건').waitFor();
+  await phone.evaluate(()=>{
+   const channel=new MessageChannel();
+   channel.port1.onmessage=async({data})=>{
+    const {id,action,fields}=JSON.parse(data);
+    const result=await window.nativeCall({action,...fields});
+    channel.port1.postMessage(JSON.stringify({id,result}));
+   };
+   window.postMessage('android-agent-settings',location.origin,[channel.port2]);
+  });
+  const tap=name=>phone.getByRole('button',{name,exact:true}).click();
+  await tap('보고서 열기');await phone.getByText('오늘의 보고서').waitFor();
+  assert.equal((await api('list')).scheduleUnread,0);
+  await tap('이전 화면');await tap('이전 화면');await tap('일시 정지');
+  await phone.getByRole('button',{name:'재개',exact:true}).waitFor();
+  assert.equal((await api('schedule_list')).schedules[0].enabled,0);
+  await tap('재개');await phone.getByRole('button',{name:'일시 정지',exact:true}).waitFor();
+  await phone.close();
+  console.log('PASS paired phone deep link, report, synchronized read and native pause/resume bridge');
+  if(await body.getByText('새로고침').isVisible())await click('새로고침');
+  await click('보고서 열기');
   await page.getByText('오늘의 보고서').waitFor();
   assert.equal(await body.locator('script,img,a[href]').count(),0);
   await page.keyboard.press('Escape');await click('이어서 대화하기');

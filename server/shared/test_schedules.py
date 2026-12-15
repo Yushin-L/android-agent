@@ -233,6 +233,36 @@ class Schedules(unittest.TestCase):
         self.assertEqual(schedules.next_time(row, first - 1), first)
         self.assertEqual(schedules.next_time(row, first), stamp("2026-11-02T01:30:00-05:00"))
 
+    def test_queue_limits_schedules_without_blocking_chat(self):
+        from server import run_web_queue
+
+        for _ in range(3):
+            s = self.create(id=uid())
+            self.call("schedule_run", id=s["id"], rev=s["rev"], request=uid())
+        chat = uid()
+        self.call("chat", id=chat, space=self.space, title="interactive")
+        self.call("send", id=uid(), chat=chat, prompt="hello")
+        live, release, stop = [], threading.Event(), threading.Event()
+        ready = threading.Event()
+
+        def hold(path, workspaces, turn):
+            live.append(turn["chat"])
+            if len(live) >= 3:
+                ready.set()
+            release.wait(5)
+
+        with patch("server.execute", side_effect=hold), patch("server.reconcile"), patch("schedules.tick"):
+            worker = threading.Thread(target=run_web_queue, args=(self.db, self.db.parent / "workspaces", stop))
+            worker.start()
+            try:
+                self.assertTrue(ready.wait(3))
+                self.assertIn(chat, live)
+                self.assertEqual(len(live), 3)
+            finally:
+                stop.set()
+                release.set()
+                worker.join(5)
+
     def test_invalid_saved_reference_does_not_leave_empty_chat_or_stop_others(self):
         self.create()
         self.create(id=uid())

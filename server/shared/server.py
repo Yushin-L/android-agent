@@ -350,6 +350,7 @@ def run_web_queue(path, workspaces, stop):
     reconcile(path,workspaces)
     last_check=None
     workers={}
+    scheduled=set()
     def run(turn):
         try:
             execute(path,workspaces,turn)
@@ -364,9 +365,14 @@ def run_web_queue(path, workspaces, stop):
             if last_check!=now:
                 schedules.tick(db,now)
                 last_check=now
-            queued=db.execute("SELECT * FROM turns WHERE state='queued' AND host='web' ORDER BY seq").fetchall()
+            queued=db.execute("""SELECT t.*,r.turn IS NOT NULL AS scheduled FROM turns t
+                LEFT JOIN schedule_runs r ON r.turn=t.id
+                WHERE t.state='queued' AND t.host='web' ORDER BY t.seq""").fetchall()
+        scheduled.intersection_update(workers)
         for turn in queued:
             if turn["id"] in workers:
+                continue
+            if turn["scheduled"] and len(scheduled)>=2:
                 continue
             worker=threading.Thread(target=run,args=(turn,),daemon=True)
             try:
@@ -375,6 +381,8 @@ def run_web_queue(path, workspaces, stop):
                 # OS thread resources are temporarily exhausted. Unclaimed jobs stay queued.
                 break
             workers[turn["id"]]=worker
+            if turn["scheduled"]:
+                scheduled.add(turn["id"])
     for worker in workers.values():
         worker.join()
 

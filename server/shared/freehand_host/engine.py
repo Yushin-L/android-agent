@@ -139,6 +139,8 @@ def checked_input(items, cwd):
 
 
 class HostAgent(Agent):
+    schedule_call_limit = 16
+
     def __init__(self, session, turn, request):
         super().__init__(session.directory)
         self.session, self.turn, self.request = session, turn, request
@@ -148,7 +150,9 @@ class HostAgent(Agent):
         self.stream_listener = self.stream_event
         self.parts = {}
         self.output_items = set()
-        self.hosted = set()
+        self.scheduled = bool(session.options.get("scheduled"))
+        self.hosted = {"web_search"} if self.scheduled else set()
+        self.remaining_calls = self.schedule_call_limit
         self.generated = set()
 
     @property
@@ -160,6 +164,13 @@ class HostAgent(Agent):
         self.provider = HostResponses()
         return resumed
 
+    def call_model(self):
+        if self.scheduled:
+            if self.remaining_calls <= 0:
+                raise RuntimeError("Scheduled call limit reached")
+            self.remaining_calls -= 1
+        return super().call_model()
+
     def credentials(self, force_refresh=False):
         token, kind = credentials(self.session.host, force_refresh)
         self.plan = kind == "chatgpt"
@@ -168,6 +179,8 @@ class HostAgent(Agent):
         return token, kind
 
     def open_tools(self):
+        if self.scheduled:
+            return
         for key, spec in self.session.options.get("config", {}).items():
             if key not in ("mcp_servers.paired_phone", "mcp_servers.shared_browser"):
                 continue
@@ -207,7 +220,7 @@ class HostAgent(Agent):
                     self.turn,
                     dict(type="webSearch", id=unique(), action=action, query=action.get("query", "")),
                 )
-            if remote.get("type") == "image_generation_call" and remote.get("result"):
+            if not self.scheduled and remote.get("type") == "image_generation_call" and remote.get("result"):
                 self.save_image(remote)
             if remote.get("type") == "message" and remote.get("role") == "assistant":
                 key = remote.get("id") or "message"
@@ -320,6 +333,8 @@ class HostAgent(Agent):
     def tool_bash(self, args, k):
         cmd = args["command"].strip()
         name = cmd.split(maxsplit=1)[0] if cmd else ""
+        if self.scheduled and name.startswith("fh-"):
+            return "Scheduled tasks support only offline bash and hosted web_search."
         if name in ("fh-context", "fh-tools", "fh-call", "fh-enable", "fh-delegate"):
             parts = shlex.split(cmd)
             if len(parts) == 2 and parts[0] == "fh-delegate":
@@ -393,7 +408,7 @@ class HostAgent(Agent):
             except (OSError, ValueError) as exc:
                 code, output = 1, f"Cannot open image: {exc}"
         else:
-            shared = session.options.get("permissions") == "shared"
+            shared = not self.scheduled and session.options.get("permissions") == "shared"
             binding = None
             if name == "fh-env":
                 parts = cmd.split(maxsplit=2)
@@ -412,6 +427,7 @@ class HostAgent(Agent):
                     network=shared,
                     cancel=self._cancel,
                     binding=binding,
+                    output=session.options.get("freehandOutputDirectory", []) if self.scheduled else None,
                 )
         self._check_cancel()
         session.item(

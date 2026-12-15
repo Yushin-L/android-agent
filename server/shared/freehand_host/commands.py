@@ -1,7 +1,7 @@
 """Workspace processes with bounded output. Never retry a failed sandbox launch outside it."""
 
 import base64
-from contextlib import closing
+from contextlib import closing, ExitStack
 from http.client import HTTPConnection, HTTPException
 import json
 import os
@@ -53,7 +53,35 @@ def bash_environment(scope, cwd, name):
     return None
 
 
-def ubuntu(cwd, argv, network, *, binding=None, **pipes):
+def scheduled_mounts(root, output, stack):
+    """Pin the files before launch. Never follow workspace symlinks as mount sources."""
+    if (not isinstance(output, list) or len(output) != 2 or output[0] != "shared-results"
+            or not re.fullmatch(r"[0-9a-f-]{36}", output[1])):
+        raise ValueError("Missing scheduled output path")
+
+    def pin(name, parent=None, flags=os.O_PATH):
+        fd = os.open(name, flags | os.O_NOFOLLOW, dir_fd=parent)
+        stack.callback(os.close, fd)
+        return fd
+
+    directory = os.O_DIRECTORY | os.O_RDONLY
+    home = pin(root, flags=directory)
+    mounts, fds = ["--tmpfs", root], []
+    for entry in os.listdir(home):
+        if entry.startswith(".") and entry != ".shared-inputs":
+            continue
+        fd = pin(entry, home)
+        mode = os.fstat(fd).st_mode
+        if stat.S_ISREG(mode) or stat.S_ISDIR(mode):
+            fds.append(fd)
+            mounts.extend(["--ro-bind-fd", str(fd), root + "/" + entry])
+    reports = pin(output[0], home, directory)
+    dest = pin(output[1], reports, directory)
+    mounts.extend(["--bind-fd", str(dest), root + "/" + "/".join(output), "--remount-ro", root])
+    return mounts, (*fds, dest)
+
+
+def ubuntu(cwd, argv, network, *, binding=None, output=None, **pipes):
     if __package__:
         from .egress import Proxy
     else:
@@ -103,14 +131,18 @@ def ubuntu(cwd, argv, network, *, binding=None, **pipes):
         "--ro-bind",
         "/etc/group",
         "/etc/group",
-        "--bind",
-        root,
-        root,
-        "--chdir",
-        root,
     ]
     proxy = Proxy() if network else None
     try:
+        if output is not None:
+            if network or binding:
+                raise ValueError("Scheduled shell cannot use network or credentials")
+            with ExitStack() as stack:
+                mounts, fds = scheduled_mounts(root, output, stack)
+                args.extend([*mounts, "--chdir", root, "--"])
+                return subprocess.Popen(args + argv, cwd="/", env=env, pass_fds=fds,
+                                        start_new_session=True, **pipes), None
+        args.extend(["--bind", root, root, "--chdir", root])
         if proxy:
             args.extend(
                 [
@@ -145,7 +177,7 @@ def stop(process):
     process.wait()
 
 
-def run_command(cwd, command, timeout, *, android=False, network=False, cancel=None, binding=None):
+def run_command(cwd, command, timeout, *, android=False, network=False, cancel=None, binding=None, output=None):
     cwd = Path(cwd)
     pipes = dict(stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     proxy = None
@@ -167,7 +199,7 @@ def run_command(cwd, command, timeout, *, android=False, network=False, cancel=N
             **pipes
         )
     else:
-        process, proxy = ubuntu(cwd, ["/bin/bash", "--noprofile", "--norc", "-c", command], network, binding=binding, **pipes)
+        process, proxy = ubuntu(cwd, ["/bin/bash", "--noprofile", "--norc", "-c", command], network, binding=binding, output=output, **pipes)
     deadline = time.monotonic() + timeout
     output = bytearray()
     truncated = False

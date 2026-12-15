@@ -25,7 +25,6 @@ final class SharedFiles {
     }
     private static JSONObject send(JSONObject cfg,String space,String path,Path source,JSONObject turn,String base)throws Exception{
         long size=Files.size(source);
-        if(size>WorkspaceFiles.MAX_BYTES)throw new IOException("파일당 최대 50 MB입니다");
         Uri.Builder uri=Uri.parse(cfg.getString("origin")+"/shared/upload").buildUpon().appendQueryParameter("space",space).appendQueryParameter("path",path);
         if(base!=null)uri.appendQueryParameter("base",base);
         if(turn!=null)uri.appendQueryParameter("linkOnly","1").appendQueryParameter("turn",turn.getString("id")).appendQueryParameter("runner",turn.getString("runner"));
@@ -67,7 +66,7 @@ final class SharedFiles {
                 Uri uri=Uri.parse(cfg.getString("origin")+"/shared/file").buildUpon().appendQueryParameter("space",space).appendQueryParameter("id",id).build();
                 HttpsURLConnection connection=connection(cfg,uri);
                 try{
-                    if(connection.getResponseCode()!=200||connection.getContentLengthLong()>WorkspaceFiles.MAX_BYTES)throw new IOException("공유 파일 다운로드 실패");
+                    if(connection.getResponseCode()!=200)throw new IOException("공유 파일 다운로드 실패");
                     try(InputStream in=connection.getInputStream()){Files.copy(in,tmp,StandardCopyOption.REPLACE_EXISTING);}
                 }finally{connection.disconnect();}
             }
@@ -89,7 +88,7 @@ final class SharedFiles {
             try{
                 if(c.getResponseCode()!=200)throw new IOException("파일 버전을 가져오지 못했습니다");
                 long expected=ref.getLong("size");
-                if(expected>WorkspaceFiles.MAX_BYTES||c.getContentLengthLong()!=expected)throw new IOException("파일 크기 오류");
+                if(expected<0||c.getContentLengthLong()!=expected)throw new IOException("파일 크기 오류");
                 try(InputStream in=c.getInputStream()){if(Files.copy(in,tmp,StandardCopyOption.REPLACE_EXISTING)!=expected)throw new IOException("불완전한 파일");}
                 if(ref.has("hash")&&!ref.getString("hash").equals(WorkspaceMirror.hash(tmp)))throw new IOException("파일 버전 확인 실패");
                 Files.move(tmp,target,StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);
@@ -153,7 +152,6 @@ final class SharedFiles {
             try{
                 Path src=files.resolve(workspace,name);
                 if(!Files.isRegularFile(src,LinkOption.NOFOLLOW_LINKS))continue;
-                if(Files.size(src)>WorkspaceFiles.MAX_BYTES)throw new IOException("size");
                 String key=UUID.nameUUIDFromBytes((id+"/"+name).getBytes(java.nio.charset.StandardCharsets.UTF_8)).toString();
                 Path copy=outbox.resolve(key);
                 if(!Files.exists(copy)){

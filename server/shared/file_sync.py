@@ -25,7 +25,7 @@ def node(root,db,space,path,fd,name):
     elif stat.S_ISDIR(info.st_mode):
         kind,signature,digest="dir",str((info.st_dev,info.st_ino)),""
         token=cached["token"] if cached and cached["signature"]==signature else str(uuid.uuid4())
-    elif stat.S_ISREG(info.st_mode) and info.st_nlink==1 and info.st_size<=library.LIMIT:
+    elif stat.S_ISREG(info.st_mode) and info.st_nlink==1:
         kind="file"
         signature=str((info.st_dev,info.st_ino,info.st_mtime_ns,info.st_ctime_ns,info.st_size))
         if cached and cached["signature"]==signature:

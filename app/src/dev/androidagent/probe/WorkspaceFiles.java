@@ -37,9 +37,16 @@ public final class WorkspaceFiles {
         Files.createDirectories(p.getParent());Path tmp=Files.createTempFile(temporary,"write-",".part");try{Files.write(tmp,bytes);Files.move(tmp,p,StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);return info(id,p);}finally{Files.deleteIfExists(tmp);}
     }
     public JSONObject mkdir(String id,String path)throws Exception{Path p=resolve(id,path);Files.createDirectories(p);return info(id,p);}
+    // Local user selections stream to disk. Keep independent limits on agent-initiated URI/URL reads.
+    JSONObject copyAttachment(String id,String name,InputStream in,BooleanSupplier cancelled)throws Exception{
+        return copyIn(id,name,in,cancelled,true);
+    }
     public JSONObject copyIn(String id,String name,InputStream in,BooleanSupplier cancelled)throws Exception{
+        return copyIn(id,name,in,cancelled,false);
+    }
+    private JSONObject copyIn(String id,String name,InputStream in,BooleanSupplier cancelled,boolean selected)throws Exception{
         Path temp=Files.createTempFile(temporary,"import-",".part");long count=0,deadline=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(90);
-        try{try(OutputStream out=Files.newOutputStream(temp)){byte[] b=new byte[32768];int n;while((n=in.read(b))!=-1){if(cancelled.getAsBoolean())throw new IOException("CANCELLED");if(System.nanoTime()>deadline)throw new IOException("TIME_LIMIT");count+=n;if(count>MAX_BYTES)throw new IOException("FILE_TOO_LARGE");out.write(b,0,n);}}
+        try{try(OutputStream out=Files.newOutputStream(temp)){byte[] b=new byte[32768];int n;while((n=in.read(b))!=-1){if(cancelled.getAsBoolean())throw new IOException("CANCELLED");if(!selected&&System.nanoTime()>deadline)throw new IOException("TIME_LIMIT");count+=n;if(!selected&&count>MAX_BYTES)throw new IOException("FILE_TOO_LARGE");out.write(b,0,n);}}
             synchronized(this){if(cancelled.getAsBoolean())throw new IOException("CANCELLED");String safe=safeName(name);Path target=resolve(id,safe);int n=1;int dot=safe.lastIndexOf('.');String stem=dot>0?safe.substring(0,dot):safe,ext=dot>0?safe.substring(dot):"";while(Files.exists(target))target=resolve(id,stem+" ("+(n++)+")"+ext);Files.move(temp,target,StandardCopyOption.ATOMIC_MOVE);return info(id,target);}
         }finally{Files.deleteIfExists(temp);}
     }

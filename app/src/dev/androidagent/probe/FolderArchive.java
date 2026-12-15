@@ -17,7 +17,6 @@ final class FolderArchive {
     private final ZipOutputStream zip;
     private final BooleanSupplier cancelled;
     private final byte[] buffer=new byte[32768];
-    private long bytes;
     private int count;
     FolderArchive(ZipOutputStream zip,BooleanSupplier cancelled){this.zip=zip;this.cancelled=cancelled;}
     private void check()throws IOException{if(cancelled.getAsBoolean())throw new IOException("폴더 첨부를 취소했습니다.");}
@@ -33,8 +32,7 @@ final class FolderArchive {
         if(input!=null){
             int n;
             while((n=input.read(buffer))!=-1){
-                check();bytes+=n;
-                if(bytes>WorkspaceFiles.MAX_BYTES)throw new IOException("폴더 첨부는 최대 50 MiB입니다.");
+                check();
                 zip.write(buffer,0,n);
             }
         }

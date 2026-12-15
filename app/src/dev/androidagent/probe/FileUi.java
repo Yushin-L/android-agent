@@ -46,7 +46,7 @@ final class FileUi {
         if(data.getClipData()!=null){for(int i=0;i<data.getClipData().getItemCount();i++)uris.add(data.getClipData().getItemAt(i).getUri());}else if(data.getData()!=null)uris.add(data.getData());
         if(uris.size()>10){toast("한 번에 최대 10개를 첨부할 수 있습니다");return;}
         AtomicBoolean cancelled=new AtomicBoolean();AlertDialog progress=progress("파일을 가져오는 중…",cancelled);
-        service.submit(()->{service.importFiles(workspace,target,uris,cancelled::get);service.sharedPhone.syncAfterEdit(workspace);},e->{if(!activity.isDestroyed())progress.dismiss();if(activity.isDestroyed())return;if(e!=null)toast("가져오기를 완료하지 못했습니다. 파일당 50MB·최대 10개이며, 이미 가져온 파일은 유지됩니다.");changed.run();});
+        service.submit(()->{service.importFiles(workspace,target,uris,cancelled::get);service.sharedPhone.syncAfterEdit(workspace);},e->{if(!activity.isDestroyed())progress.dismiss();if(activity.isDestroyed())return;if(e!=null)toast("가져오기를 완료하지 못했습니다. 한 번에 최대 10개이며, 이미 가져온 파일은 유지됩니다.");changed.run();});
     }
     private void attachFolder(String workspace,String target,Uri tree,String path){
         AtomicBoolean cancelled=new AtomicBoolean();AlertDialog dialog=progress("폴더를 첨부하는 중…",cancelled);

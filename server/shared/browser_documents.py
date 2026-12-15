@@ -13,6 +13,7 @@ import library
 from preview import preview
 from store import Error, ident, require
 
+MEMORY_RESOURCE_LIMIT = 50 * 1024 * 1024
 IMAGES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".jfif": "image/jpeg",
           ".gif": "image/gif", ".webp": "image/webp", ".avif": "image/avif", ".bmp": "image/bmp"}
 HTML = {".htm", ".html"}
@@ -102,16 +103,17 @@ def read_document(path, query, space, version):
             raw = os.open(leaf, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
             with os.fdopen(raw, "rb") as stream:
                 meta = os.fstat(raw)
-                require(stat.S_ISREG(meta.st_mode) and meta.st_nlink == 1 and meta.st_size <= library.LIMIT,
+                require(stat.S_ISREG(meta.st_mode) and meta.st_nlink == 1 and meta.st_size <= MEMORY_RESOURCE_LIMIT,
                         "리소스를 열 수 없습니다.", 400)
-                data = stream.read(library.LIMIT + 1)
-                require(len(data) <= library.LIMIT, "리소스가 너무 큽니다.", 413)
+                data = stream.read(MEMORY_RESOURCE_LIMIT + 1)
+                require(len(data) <= MEMORY_RESOURCE_LIMIT, "리소스가 너무 큽니다.", 413)
                 return mime, data
     if not version['size'] and ext in HTML:
         return "text/html; charset=utf-8", "<p>내용이 없는 파일입니다.</p>".encode()
     if not version['size']:
         return "application/json", b'{"kind":"empty"}'
     if ext in HTML or ext in IMAGES:
+        require(blob.stat().st_size <= MEMORY_RESOURCE_LIMIT, "미리보기 크기를 초과했습니다. 다운로드해서 열어 주세요.", 413)
         return IMAGES.get(ext, "text/html; charset=utf-8"), blob.read_bytes()
     result = preview(blob, version["path"], int(query.get("page", 1)))
     return "application/json", json.dumps(result, ensure_ascii=False).encode()

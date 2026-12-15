@@ -396,8 +396,8 @@
    }
    const match=selected.path.match(/\.(png|jpe?g|jfif|webp|gif|avif|bmp)$/i);
    if(match){
-    const bytes=await (await fetchFile('file')).arrayBuffer();if(ticket!==serial)return;
-    const type=match[1].toLowerCase().replace(/^(jpg|jfif)$/,'jpeg');objectUrl=URL.createObjectURL(new Blob([bytes],{type:'image/'+type}));result={kind:'image'};
+    const blob=await (await fetchFile('file')).blob();if(ticket!==serial)return;
+    const type=match[1].toLowerCase().replace(/^(jpg|jfif)$/,'jpeg');objectUrl=URL.createObjectURL(blob.slice(0,blob.size,'image/'+type));result={kind:'image'};
    }else result=await readJson(await fetchFile('preview'));
    if(ticket!==serial)return;preview=result;pages=result.pages||result.sheets?.length||1;
    $('previewNav').hidden=pages<2&&!['image','page'].includes(preview.kind);
@@ -463,10 +463,7 @@
   if(folder&&phoneApp){
    pickPhoneFolder().then(async archive=>{
     if(!archive)return;
-    const files=fflate.unzipSync(new Uint8Array(await archive.arrayBuffer()));
-    const entries=Object.entries(files).map(([path,bytes])=>path.endsWith('/')?{path:path.slice(0,-1),folder:true}:
-     fileEntry(new File([bytes],path.split('/').pop()),path));
-    await uploadTree(owner,path,[entries]);
+    await uploadTree(owner,path,[phoneFolderEntries(archive)]);
    }).catch(error=>{$('fileStatus').textContent=error.message;});
    return;
   }

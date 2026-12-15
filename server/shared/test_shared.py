@@ -31,6 +31,22 @@ class SharedTest(unittest.TestCase):
                 fields["native"]=fields.pop("native_turn")
             return dispatch(db,role,dict({"action":action,"chat":self.chat,"id":self.turn},**fields),native)
 
+    def test_upload_requires_length_and_storage_and_cleans_up_partial_bytes(self):
+        import io, library
+        root=self.path.parent
+        with self.assertRaises(Error) as missing:
+            library.ingest(root,io.BytesIO(),-1)
+        self.assertEqual(missing.exception.status,411)
+        with patch("library.shutil.disk_usage") as usage:
+            usage.return_value.free=1
+            with self.assertRaises(Error) as full:
+                library.ingest(root,io.BytesIO(b"ab"),2)
+            self.assertEqual(full.exception.status,507)
+        with self.assertRaises(Error) as short:
+            library.ingest(root,io.BytesIO(b"a"),2)
+        self.assertEqual(short.exception.status,400)
+        self.assertEqual(list(library.objects(root).iterdir()),[])
+
     def test_live_compaction_survives_quiet_output(self):
         self.api("send",prompt="작업")
         self.api("claim",native=True,runner=self.runner)

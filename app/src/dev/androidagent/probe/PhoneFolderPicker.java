@@ -47,7 +47,7 @@ final class PhoneFolderPicker {
                 });
             }catch(Exception error){
                 if(temp!=null)temp.delete();
-                activity.runOnUiThread(()->{if(current==generation)reply(port,id,null,"선택한 폴더를 읽을 수 없습니다. 폴더 첨부는 최대 50 MiB입니다.");});
+                activity.runOnUiThread(()->{if(current==generation)reply(port,id,null,"선택한 폴더를 읽을 수 없습니다. 접근 권한과 저장 공간을 확인하세요.");});
             }
         },"shared-folder").start();
     }

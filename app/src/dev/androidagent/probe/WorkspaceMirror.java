@@ -64,7 +64,7 @@ final class WorkspaceMirror {
         try{info=Files.readAttributes(file,BasicFileAttributes.class,LinkOption.NOFOLLOW_LINKS);}
         catch(NoSuchFileException missing){return GONE;}
         if(info.isDirectory())return DIR;
-        if(!info.isRegularFile()||info.size()>WorkspaceFiles.MAX_BYTES)return SKIP;
+        if(!info.isRegularFile())return SKIP;
         try{
             Map<String,Object> attrs=Files.readAttributes(file,"unix:dev,ino,ctime,size,nlink",LinkOption.NOFOLLOW_LINKS);
             if(!(attrs.get("nlink") instanceof Number)||attrs.get("ctime")==null)return hash(file);

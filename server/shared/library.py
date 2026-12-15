@@ -11,7 +11,6 @@ from pathlib import Path
 
 from store import Error, ident, one, require, transaction
 
-LIMIT = 50 * 1024 * 1024
 REF = re.compile(r"shared-file:([0-9a-f-]{36})")
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS sync_nodes(space TEXT NOT NULL,path TEXT NOT NULL,kind TEXT NOT NULL,token TEXT NOT NULL,signature TEXT NOT NULL,hash TEXT NOT NULL,PRIMARY KEY(space,path));
@@ -126,7 +125,8 @@ def objects(root):
 
 
 def ingest(root,stream,size):
-    require(0<=size<=LIMIT,"파일당 최대 50 MB입니다",413)
+    require(size>=0,"파일 크기가 필요합니다.",411)
+    require(size<=shutil.disk_usage(root).free,"저장 공간이 부족합니다.",507)
     h=hashlib.sha256()
     dest=objects(root)
     with tempfile.NamedTemporaryFile(dir=dest) as out:

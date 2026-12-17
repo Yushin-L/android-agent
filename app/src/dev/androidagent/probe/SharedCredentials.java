@@ -20,7 +20,7 @@ final class SharedCredentials implements DeviceCapabilities.Backend, NetworkCapa
     public JSONObject describe(DeviceCapabilities.Call call)throws Exception{
         JSONObject empty=new JSONObject().put("type","object").put("properties",new JSONObject()).put("additionalProperties",false);
         return new JSONObject().put("status","ready").put("version",2)
-            .put("description","List shared API metadata and workspace Calendar connection status. Use network.http/request with the listed name. For registration direct the user to /credential. Never ask for raw tokens.")
+            .put("description","List shared API metadata and the Calendar connection shared across all workspaces. Use network.http/request with the listed name. For registration direct the user to /credential. Never ask for raw tokens.")
             .put("operations",new JSONArray().put(new JSONObject().put("name","list").put("inputSchema",empty)));
     }
     public JSONObject execute(DeviceCapabilities.Call call,String op,JSONObject args)throws Exception{

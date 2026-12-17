@@ -15,7 +15,8 @@ try:
     origin = f"http://127.0.0.1:{fx.endpoint.server_port}"
     fx.app.origin = test.cal.origin = origin
     test.cal.desktop = True
-    print(json.dumps(dict(origin=origin, link=test.call()["connectUrl"], space=fx.space,
+    other, _ = test.other_run()
+    print(json.dumps(dict(origin=origin, link=test.call()["connectUrl"], space=fx.space, other=other,
                           cookie=fx.web["Cookie"].split("=", 1)[1])), flush=True)
     sys.stdin.read()
 finally:
@@ -27,7 +28,7 @@ finally:
     let browser;
     try {
         const [line] = await once(createInterface({input: child.stdout}), 'line');
-        const {origin, link, space, cookie} = JSON.parse(line);
+        const {origin, link, space, other, cookie} = JSON.parse(line);
         browser = await chromium.launch({args: ['--no-sandbox']});
         const context = await browser.newContext();
         await context.addCookies([{url: origin, name: 'web_session', value: cookie, httpOnly: true}]);
@@ -52,11 +53,13 @@ finally:
         result.searchParams.set('code', 'fixture-code');
         await page.getByLabel('승인 후 돌아온 주소').fill(result.href);
         await submit('인증정보 등록', 303);
-        await page.goto(origin + '/shared/calendar/manage?space=' + space);
+        await page.goto(origin + '/shared/calendar/manage?space=' + other);
         await page.getByText(/연결됨/).waitFor();
-        await submit('연결 해제', 303);
+        await submit('모든 작업 공간에서 연결 해제', 303);
         await page.getByText(/연결 전/).waitFor();
-        console.log('PASS native browser forms: start, register, disconnect');
+        await page.goto(origin + '/shared/calendar/manage?space=' + space);
+        await page.getByText(/연결 전/).waitFor();
+        console.log('PASS native browser forms: start, register, cross-workspace status and disconnect');
     } finally {
         child.stdin.end();
         if (browser) await browser.close();

@@ -149,13 +149,26 @@ def stream_frames(handler, data):
     except (BrokenPipeError, ConnectionResetError, TimeoutError):
         return
 
+def reconcile_browser(path):
+    with read_access(path) as db:
+        ids=[r[0] for r in db.execute("""SELECT id FROM deleted_chats WHERE id NOT IN (SELECT chat FROM chat_undo)
+            UNION SELECT id FROM chats WHERE space IN (SELECT id FROM removed_spaces)""")]
+    for start in range(0,max(1,len(ids)),100):
+        report=remote({'op':'prune','removed':ids[start:start+100]})
+    # Check *after* listing browser owners. A turn starting during this check
+    # cannot be mistaken for an orphan. Keep manual takeover blocks until finish.
+    tracked=set(report.get('trackedTurns',[]))
+    if tracked:
+        with read_access(path) as db:
+            tracked.difference_update(r[0] for r in db.execute(
+                "SELECT id FROM turns WHERE host='web' AND state IN ('running','approval')"))
+        for turn in tracked:
+            remote({'op':'finish','turn':turn})
+
+
 def clean_removed(path,stop):
     while not stop.wait(30):
         try:
-            with transaction(path) as db:
-                ids=[r[0] for r in db.execute("""SELECT id FROM deleted_chats WHERE id NOT IN (SELECT chat FROM chat_undo)
-                    UNION SELECT id FROM chats WHERE space IN (SELECT id FROM removed_spaces)""")]
-            for start in range(0,len(ids),100):
-                remote({'op':'prune','removed':ids[start:start+100]})
+            reconcile_browser(path)
         except (OSError,Error):
             continue

@@ -191,7 +191,9 @@ async function main(){
   assert.equal(await heading.evaluate(h=>getComputedStyle(h).color),'rgb(11, 22, 33)');
   const turnScope={turn:k.turn,runner:k.runner};
   const claim=await owner.request.post(origin+'/internal/browser',{data:{...turnScope,op:'claim'}});
+  assert.equal(claim.status(),200,await claim.text());
   const observed=await owner.request.post(origin+'/internal/browser',{data:{...turnScope,...await claim.json(),op:'frame'}});
+  assert.equal(observed.status(),200,observed.ok()?'':await observed.text());
   const documentFrame=await observed.json();
   assert.equal(documentFrame.tab,fileId);assert.ok(documentFrame.image.length>100);
   await room.run({op:'finish',turn:k.turn});
@@ -277,6 +279,40 @@ async function main(){
   await page.waitForFunction(id=>document.querySelector('#browserTabs [aria-selected=true]').dataset.id===id,last);
   assert.ok(await page.locator('#browserBlank').isVisible());
   await page.setViewportSize({width:1280,height:800});
+  // A running web turn must keep its own tab even as the UI opens another workspace.
+  const spaceB=require('node:crypto').randomUUID(),chatB=require('node:crypto').randomUUID();
+  const created=await owner.request.post(base+'api',{headers:{Origin:origin},
+    data:{action:'create_workspace',id:spaceB,chat:chatB,title:'작업 공간 B'}});
+  assert.equal(created.status(),200);
+  const agentBrowser=async op=>{
+   const response=await owner.request.post(origin+'/internal/browser',{data:{...turnScope,...op}});
+   assert.equal(response.status(),200,response.ok()?'':await response.text());
+   return response.json();
+  };
+  const inA=await agentBrowser({op:'claim'});
+  assert.equal(inA.tab,last);
+  const folderB=page.locator('#spaceList [data-space="'+spaceB+'"]');
+  await folderB.waitFor();
+  if(await folderB.getAttribute('aria-expanded')==='false')await folderB.click();
+  await page.locator('#spaceList [data-id="'+chatB+'"]').click();
+  await page.waitForFunction(id=>{
+   const selected=document.querySelector('#browserTabs [aria-selected=true]')?.dataset.id;
+   return selected && selected!==id;
+  },last);
+  const visibleB=room.current;
+  assert.equal(visibleB.chat,chatB);
+  const background=await agentBrowser({...inA,op:'frame'});
+  assert.equal(background.tab,last);assert.ok(background.image);
+  assert.equal(room.current,visibleB);
+  const released=page.waitForResponse(r=>r.url()===base+'browser' &&
+    r.request().postDataJSON()?.op==='release' && r.request().postDataJSON().chat===chatB);
+  await page.click('#toggleBrowser');
+  assert.equal((await released).status(),200);
+  assert.equal((await agentBrowser({op:'claim'})).tab,last);
+  await page.click('#toggleBrowser');
+  await page.waitForSelector('#browserFrame:not([hidden])');
+  await room.run({op:'finish',turn:k.turn});
+  console.log('PASS active web turn keeps its browser across workspace switch and panel close');
   await page.locator('#spaceList [data-id="'+k.other+'"]').click();
   await page.waitForFunction(id=>new URL(location.href).searchParams.get('chat')===id,k.other);
   await page.reload();

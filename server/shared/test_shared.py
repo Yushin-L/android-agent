@@ -225,6 +225,22 @@ class SharedTest(unittest.TestCase):
         self.assertEqual([w["id"] for w in result["spaces"]],[self.space])
         self.api("chat",space=self.space,id=uid(),title="새 대화")
 
+    def test_browser_reconcile_only_finishes_orphans(self):
+        import browser_access
+        orphan=uid()
+        self.api("send",prompt="test")
+        self.api("claim",native=True,runner=self.runner)
+        self.api("update",native=True,runner=self.runner,state="running",answer="")
+        report={"trackedTurns":[orphan,self.turn]}
+        with patch.object(browser_access,"remote",return_value=report) as remote:
+            browser_access.reconcile_browser(self.path)
+            self.assertEqual([c.args[0] for c in remote.call_args_list],
+                             [{"op":"prune","removed":[]},{"op":"finish","turn":orphan}])
+        self.api("update",native=True,runner=self.runner,state="completed",answer="done",native_turn="t1")
+        with patch.object(browser_access,"remote",return_value={"trackedTurns":[self.turn]}) as remote:
+            browser_access.reconcile_browser(self.path)
+            self.assertEqual(remote.call_args.args[0],{"op":"finish","turn":self.turn})
+
     def test_browser_activity_in_collapsed_conversation(self):
         import json
         from activity import from_items, blocks

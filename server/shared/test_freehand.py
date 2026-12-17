@@ -383,6 +383,35 @@ with http.server.HTTPServer(("127.0.0.1",0),Receiver) as server:
             self.assertEqual((workspace / "seen").read_text(), marker)
             (workspace / "seen").unlink()
 
+    def test_shell_outputs_are_direct_and_only_delivered_versions_are_attached(self):
+        import library
+        old = self.upload("prior.txt", b"old")
+        receipt = self.turn(
+            "make a repository and two reports",
+            ("set -e; mkdir -p '보고서'; git init -q /tmp/source; echo source > /tmp/source/code.py; "
+             "git -C /tmp/source add code.py; git -C /tmp/source -c user.name=test "
+             "-c user.email=test@example.org commit -qm fixture; git clone -q /tmp/source project; "
+             "echo one > memo.txt; echo report > '보고서/a b(1).html'; echo private > .private; "
+             "ln -s memo.txt alias; ln -s 보고서 linked",),
+            "`memo.txt` [보고서](보고서/a%20b(1).html) [폴더](project) [이전](prior.txt) "
+            "[링크](alias) [별칭](linked/a%20b(1).html) [외부](../outside) [숨김](.private)",
+        )
+        self.assertNotIn("shared-results", str(self.server.requests[0][2]))
+        self.assertFalse((self.workspace / "shared-results").exists())
+        self.assertTrue((self.workspace / "project/.git/HEAD").is_file())
+        self.assertFalse((self.workspace / "project").is_symlink())
+        tree = library.expanded_tree(self.root, self.space, ["", "project"])["directories"]
+        self.assertIn("project", {f["name"] for f in tree[""] if f["folder"]})
+        self.assertEqual([f["name"] for f in tree["project"]], ["code.py"])
+        self.assertEqual({f["path"] for f in receipt["files"]}, {"memo.txt", "보고서/a b(1).html"})
+        self.assertNotIn(old, {f["id"] for f in receipt["files"]})
+        revision = self.turn("edit", ("echo two > memo.txt",), "[memo](memo.txt)")
+        self.assertEqual([(f["path"], f["version"]) for f in revision["files"]], [("memo.txt", 2)])
+        with transaction(self.db) as db:
+            first = db.execute("SELECT hash FROM file_versions WHERE space=? AND path='memo.txt' AND version=1",
+                               (self.space,)).fetchone()
+            self.assertEqual((self.root / "file-objects" / first["hash"]).read_text(), "one\n")
+
     def test_shell_context_handoff_recovery_and_rollback(self):
         (self.workspace / "AGENTS.md").write_text("Style marker ELM459")
         r = self.turn(
@@ -623,21 +652,45 @@ with http.server.HTTPServer(("127.0.0.1",0),Receiver) as server:
 
     def test_scheduled_auth_expiry_and_call_limit(self):
         turn = self.scheduled_turn()
-        self.server.steps.append(401)
+        self.server.steps.extend([("echo partial > /output/unfinished.html",), 401])
         execute(self.db, self.workspace.parent, turn)
         receipt, = self.call("read", chat=turn["chat"])["turns"]
         self.assertEqual(receipt["state"], "failed", receipt)
         self.assertIn("401", receipt["answer"])
         log = self.call("execution_log", chat=turn["chat"], id=turn["id"])
-        self.assertEqual(log["entries"][0]["state"], "failed")
-        self.assertEqual(len(self.server.requests), 1)
+        self.assertEqual(log["entries"][-1]["state"], "failed")
+        self.assertFalse((self.workspace / "unfinished.html").exists())
+        self.assertFalse(list(self.root.glob(".schedule-*")))
+        self.assertEqual(len(self.server.requests), 2)
         turn = self.scheduled_turn()
         self.server.steps.extend([("fh-delegate 'no'",)] * 16)
         execute(self.db, self.workspace.parent, turn)
         receipt, = self.call("read", chat=turn["chat"])["turns"]
         self.assertEqual(receipt["state"], "failed", receipt)
         self.assertIn("16회", receipt["answer"])
-        self.assertEqual(len(self.server.requests), 17)
+        self.assertEqual(len(self.server.requests), 18)
+
+    def test_recover_finished_schedule_without_rerunning_or_overwriting(self):
+        from ubuntu import schedule_stage
+        turn = self.scheduled_turn()
+        self.server.steps.append("완료")
+        execute(self.db, self.workspace.parent, turn)
+        stage = schedule_stage(self.workspace.parent, turn["id"])
+        stage.mkdir()
+        (stage / "report.html").write_text("second")
+        (self.workspace / "report.html").write_text("first")
+        with transaction(self.db) as db:
+            db.execute("UPDATE turns SET state='running' WHERE id=?", (turn["id"],))
+        reconcile(self.db, self.workspace.parent)
+        reconcile(self.db, self.workspace.parent)
+        receipt, = self.call("read", chat=turn["chat"])["turns"]
+        self.assertEqual(receipt["state"], "completed", receipt)
+        self.assertEqual([f["path"] for f in receipt["files"]], ["report (2).html"])
+        self.assertIn("report (2).html", receipt["answer"])
+        self.assertEqual((self.workspace / "report.html").read_text(), "first")
+        self.assertEqual((self.workspace / "report (2).html").read_text(), "second")
+        self.assertFalse(stage.exists())
+        self.assertEqual(len(self.server.requests), 1)
 
     def test_scheduled_timeout_and_stop(self):
         for cancel in (False, True):
@@ -688,13 +741,12 @@ with http.server.HTTPServer(("127.0.0.1",0),Receiver) as server:
                       repeat="daily", zone="Asia/Seoul", clock="10:00")
 
         def write_report():
-            run, = self.call("schedule_history", id=key)["runs"]
-            dest = "shared-results/" + run["turn"]
+            dest = "/output/뉴스"
             return ("set -e; test ! -e .config/gh/hosts.yml; test ! -w source.txt; "
                     "test ! -w shared-results/prior/news.html; test ! -w .; "
                     "test -z \"$HTTPS_PROXY\"; grep -q 'cite sources' skills/news/SKILL.md; "
                     "grep -q older shared-results/prior/news.html; "
-                    f'printf "$(cat template.html)" "$(cat source.txt)" > {dest}/news.html',)
+                    f'mkdir -p {dest}; printf "$(cat template.html)" "$(cat source.txt)" > {dest}/news.html',)
 
         self.server.steps.extend([("fh-env SAMPLE env",), ("fh-delegate 'no'",),
                                   write_report, "보고서를 저장했습니다."])
@@ -716,12 +768,14 @@ with http.server.HTTPServer(("127.0.0.1",0),Receiver) as server:
             self.assertIn({"type": "web_search"}, self.server.requests[0][2]["tools"])
             self.assertIn("only offline bash", str(self.server.requests[2][2]["input"]))
             self.assertIn(yesterday, str(self.server.requests[0][2]["input"]))
-            self.assertEqual(run["summary"], "보고서를 저장했습니다.")
+            self.assertTrue(run["summary"].startswith("보고서를 저장했습니다."))
             self.assertEqual([c["id"] for c in self.call("list")["chats"]], [self.chat])
             with transaction(self.db) as db:
                 file, = db.execute("""SELECT f.* FROM file_versions f JOIN turn_files a ON f.id=a.file
                                       WHERE a.turn=?""", (run["turn"],))
-            self.assertTrue(file["path"].endswith("/news.html"))
+            self.assertEqual(file["path"], "뉴스/news.html")
+            self.assertTrue((self.workspace / file["path"]).is_file())
+            self.assertFalse((self.workspace / "shared-results" / run["turn"]).exists())
             log = self.call("execution_log", chat=run["chat"], id=run["turn"])
             self.assertIn(yesterday, log["prompt"])
             self.assertEqual(log["files"][0]["path"], file["path"])
@@ -733,6 +787,7 @@ with http.server.HTTPServer(("127.0.0.1",0),Receiver) as server:
             stop.set()
             worker.join(10)
             self.assertFalse(worker.is_alive())
+        self.assertFalse(list(self.root.glob(".schedule-*")))
 
     def test_cloud_tool_selection_and_saved_artifact(self):
         image = {
@@ -744,8 +799,11 @@ with http.server.HTTPServer(("127.0.0.1",0),Receiver) as server:
         # Hosted tools can finish without a text item. FreeHand then requests the final text.
         r = self.turn("make a fixture image", ("fh-enable image_generation",), image, "image ready")
         self.assertIn({"type": "image_generation"}, self.server.requests[1][2]["tools"])
-        images = list((self.workspace / "shared-results" / r["id"]).glob("*.png"))
+        images = list(self.workspace.glob("*.png"))
         self.assertEqual(len(images), 1)
+        self.assertFalse((self.workspace / "shared-results").exists())
+        with transaction(self.db) as db:
+            self.assertEqual(db.execute("SELECT path FROM file_versions JOIN turn_files ON file=id WHERE turn=?", (r["id"],)).fetchone()[0], images[0].name)
         self.assertIn(images[0].name, str(self.server.requests[-1][2]["input"]))
         self.assertNotIn(image["result"], str(self.server.requests[-1][2]["input"]))
 

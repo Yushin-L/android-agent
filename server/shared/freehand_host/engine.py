@@ -3,11 +3,14 @@
 import base64
 import json
 import os
+import re
 import shlex
 import stat
-from contextlib import ExitStack
+import time
 import uuid
+from contextlib import ExitStack
 from pathlib import Path
+from urllib.parse import unquote
 
 from upstream.compaction import SummaryRequest
 from upstream.providers import Responses
@@ -38,26 +41,51 @@ def unique():
     return str(uuid.uuid4())
 
 
-def workspace_file(cwd, relative, limit):
+def open_workspace_file(stack, cwd, relative):
     # Open each path component relative to its directory, including the last one. A concurrent
     # workspace writer must never turn an attachment or instruction read into a private host read.
     parts = Path(relative).parts
     if not parts or Path(relative).is_absolute() or ".." in parts:
         raise ValueError("Invalid workspace file")
-    with ExitStack() as stack:
-        directory = os.open(cwd, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    directory = os.open(cwd, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    stack.callback(os.close, directory)
+    for part in parts[:-1]:
+        directory = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
         stack.callback(os.close, directory)
-        for part in parts[:-1]:
-            directory = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
-            stack.callback(os.close, directory)
-        fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
-        with os.fdopen(fd, "rb") as stream:
-            if not stat.S_ISREG(os.fstat(fd).st_mode):
-                raise ValueError("Expected a regular workspace file")
+    fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+    stack.callback(os.close, fd)
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        raise ValueError("Expected a regular workspace file")
+    return fd
+
+
+def workspace_file(cwd, relative, limit):
+    with ExitStack() as stack:
+        fd = open_workspace_file(stack, cwd, relative)
+        with os.fdopen(fd, "rb", closefd=False) as stream:
             data = stream.read(limit + 1)
             if len(data) > limit:
                 raise ValueError("Workspace file too large")
             return data
+
+
+def delivered_files(cwd, text, started):
+    """Only inspect named deliverables. Other conversations may be writing in the same tree."""
+    paths = set()
+    for link, code in re.findall(r"\]\(((?:[^()\n]|\([^()\n]*\))+)\)|`([^`\n]+)`", text or ""):
+        try:
+            path = Path(unquote(link.split("#", 1)[0].strip("<>")) if link else code)
+            if path.is_absolute():
+                path = path.relative_to(cwd)
+            if not path.parts or any(p.startswith(".") for p in path.parts):
+                continue
+            with ExitStack() as stack:
+                info = os.fstat(open_workspace_file(stack, cwd, path))
+                if info.st_nlink == 1 and info.st_mtime_ns >= started:
+                    paths.add(str(path))
+        except (OSError, ValueError):
+            continue
+    return sorted(paths)
 
 
 class HostResponses(Responses):
@@ -157,6 +185,7 @@ class HostAgent(Agent):
         self.hosted = {"web_search"} if self.scheduled else set()
         self.remaining_calls = self.schedule_call_limit
         self.generated = set()
+        self.started = time.time_ns()
 
     @property
     def tools(self):
@@ -279,23 +308,13 @@ class HostAgent(Agent):
         if not image.startswith(b"\x89PNG\r\n\x1a\n"):
             raise ValueError("Expected a generated PNG")
         name = "generated-" + unique() + ".png"
-        folders = self.session.options.get("freehandOutputDirectory", [])
         with ExitStack() as stack:
             directory = os.open(self.session.cwd, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
             stack.callback(os.close, directory)
-            for component in folders:
-                if not component or component in (".", "..") or "/" in component:
-                    raise ValueError("Invalid output directory")
-                try:
-                    os.mkdir(component, 0o700, dir_fd=directory)
-                except FileExistsError:
-                    pass
-                directory = os.open(component, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
-                stack.callback(os.close, directory)
             fd = os.open(name, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600, dir_fd=directory)
             with os.fdopen(fd, "wb") as f:
                 f.write(image)
-        path = Path(*folders) / name
+        path = Path(name)
         self.generated.add(key)
         self.hosted.discard("image_generation")
         self.notes.append("Generated image saved in the workspace: " + str(path))
@@ -317,6 +336,11 @@ class HostAgent(Agent):
         if text and text not in self.output_items:
             self.session.item(self.turn, {"id": unique(), "type": "agentMessage", "text": text})
         self.output_items.clear()
+        if not self.scheduled and any(i["type"] == "commandExecution" and "exitCode" in i for i in self.turn["items"]):
+            paths = delivered_files(self.session.cwd, text, self.started)
+            if paths:
+                self.session.item(self.turn, dict(type="fileChange", id=unique(), status="completed",
+                                                  changes=[dict(path=p) for p in paths]))
 
     def cancel(self):
         super().cancel()
@@ -461,7 +485,7 @@ class HostAgent(Agent):
                     network=shared,
                     cancel=self._cancel,
                     binding=binding,
-                    output=session.options.get("freehandOutputDirectory", []) if self.scheduled else None,
+                    output=session.options.get("scheduleStage", "") if self.scheduled else None,
                 )
         self._check_cancel()
         session.item(

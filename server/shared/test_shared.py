@@ -31,6 +31,34 @@ class SharedTest(unittest.TestCase):
                 fields["native"]=fields.pop("native_turn")
             return dispatch(db,role,dict({"action":action,"chat":self.chat,"id":self.turn},**fields),native)
 
+    def test_schedule_publish_never_replaces_or_follows_workspace_links(self):
+        import library, os
+        root = self.path.parent
+        workspace = root/"workspaces"/self.space
+        stage = root/"stage"
+        stage.mkdir()
+        (workspace/"뉴스").mkdir(parents=True)
+        (workspace/"뉴스/소식.html").write_text("prior")
+        (workspace/"outside").symlink_to(root)
+        (workspace/"news.html").symlink_to(root/"missing")
+        for path in ("뉴스/소식.html", "news.html", "outside/leak", ".config/config", "skills/A/file",
+                     "AGENTS.md", "shared-results/bad", "hard"):
+            (stage/path).parent.mkdir(parents=True, exist_ok=True)
+            (stage/path).write_text("new")
+        os.link(stage/"hard", stage/"second")
+        (stage/"link").symlink_to(root)
+        (stage/"file").symlink_to(stage/"hard")
+        os.mkfifo(stage/"pipe")
+        saved, skipped = library.publish_scheduled(root, self.space, stage)
+        self.assertEqual(set(saved), {"뉴스/소식 (2).html", "news (2).html"})
+        self.assertTrue(skipped)
+        self.assertEqual((workspace/"뉴스/소식.html").read_text(), "prior")
+        self.assertEqual((workspace/"뉴스/소식 (2).html").read_text(), "new")
+        self.assertTrue((workspace/"news.html").is_symlink())
+        self.assertFalse((root/"leak").exists())
+        self.assertFalse((workspace/"shared-results").exists())
+        self.assertFalse((workspace/"skills").exists())
+
     def test_upload_requires_length_and_storage_and_cleans_up_partial_bytes(self):
         import io, library
         root=self.path.parent

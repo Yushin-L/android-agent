@@ -73,11 +73,11 @@ from store import transaction
 from library import archive_outputs
 db,space,turn=sys.argv[1:]
 root=Path(db).parent
-folder=root/"workspaces"/space/"shared-results"/turn
+folder=root/"workspaces"/space/"뉴스"
 folder.mkdir(parents=True)
 (folder/"news.html").write_text('<h1>오늘의 보고서</h1><script>window.unsafe=true</script><img src=x onerror="window.unsafe=true"><a href="javascript:alert(1)">악성 링크</a>')
 with transaction(db) as conn:
- assert not archive_outputs(root,conn,space,turn,[])
+ assert not archive_outputs(root,conn,space,turn,["뉴스/news.html"])
  conn.execute("UPDATE turns SET state='completed',answer='뉴스 3건',rev=rev+1 WHERE id=?",(turn,))
 `,keys.db,space,run.turn]);
   await body.locator('.runFiles').getByText(/news.html/).waitFor();

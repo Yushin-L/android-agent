@@ -311,18 +311,55 @@ def input_versions(root, space, files):
     return versions
 
 
+def publish_scheduled(root, space, stage):
+    """Promote regular files from a finished, private run without replacing user data."""
+    published, skipped = [], []
+    reserved = {"agents.md", "skill.md", "skills", "shared-results"}
+
+    def failed(error):
+        raise error
+
+    for parent, dirs, files, src in os.fwalk(stage, onerror=failed, follow_symlinks=False):
+        relative = Path(parent).relative_to(stage)
+        for directory in dirs[:]:
+            sub = relative / directory
+            if (directory.startswith(".") or directory.casefold() in reserved
+                    or not stat.S_ISDIR(os.stat(directory, dir_fd=src, follow_symlinks=False).st_mode)):
+                dirs.remove(directory)
+                skipped.append(str(sub))
+        for name in sorted(files):
+            path = str(relative / name)
+            try:
+                *parents, _ = parts(path)
+                require(name.casefold() not in reserved, "예약 작업에서 사용할 수 없는 이름입니다")
+                info = os.stat(name, dir_fd=src, follow_symlinks=False)
+                require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1, "일반 파일만 저장할 수 있습니다")
+                os.chmod(name, 0o600, dir_fd=src)
+                with folder_fd(root, space, parents, create=True) as dest:
+                    # link(2) refuses even a dangling symlink at the destination. Remove
+                    # the staging name before snapshot() checks for hard links.
+                    number = 1
+                    candidate = name
+                    while True:
+                        try:
+                            os.link(name, candidate, src_dir_fd=src, dst_dir_fd=dest, follow_symlinks=False)
+                            break
+                        except FileExistsError:
+                            number += 1
+                            candidate = f"{Path(name).stem} ({number}){Path(name).suffix}"
+                            parts(str(relative / candidate))
+                    os.unlink(name, dir_fd=src)
+                    published.append(str(relative / candidate))
+            except (OSError, Error, ValueError):
+                skipped.append(path)
+    return published, skipped
+
+
 def archive_outputs(root,db,space,turn,changed):
     """Archive delivered files and link exact versions before marking the turn complete."""
     base=root/"workspaces"/space
-    paths=set(changed)
-    try:
-        with folder_fd(root,space,["shared-results",turn]) as fd:
-            for parent,dirs,files,_ in os.fwalk(".",dir_fd=fd,follow_symlinks=False):
-                dirs[:]=[d for d in dirs if not d.startswith(".")]
-                paths.update(str(Path("shared-results")/turn/parent/name) for name in files if not name.startswith("."))
-    except OSError:pass
     skipped=[]
-    for path in sorted(paths):
+    for path in sorted(set(changed)):
         try:
             if Path(path).is_absolute():
                 path=str(Path(path).relative_to(base))

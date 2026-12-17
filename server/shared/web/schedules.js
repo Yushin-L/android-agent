@@ -148,14 +148,14 @@ window.schedules=(()=>{
     prompt.value='GeekNews(https://news.hada.io/)와 Hacker News(https://news.ycombinator.com/)에서 IT 뉴스를 찾아 주세요. '
      +'예약 시간대 기준 전날 0시부터 당일 0시 전까지 공개된 원문만 포함하고, 날짜와 출처를 확인하세요. '
      +'공간의 스킬, 템플릿, 이전 보고서를 참고해 중복을 합치고 중요도와 이유를 설명하세요. 필요한 내용은 추가 조사하세요. '
-     +'접근 실패나 확인이 어려운 항목은 따로 명시하고 확인한 내용으로 원문 링크가 담긴 HTML 한 파일과 짧은 요약을 남겨 주세요.';
+     +'접근 실패나 확인이 어려운 항목은 따로 명시하고 확인한 내용으로 원문 링크가 담긴 HTML 한 파일을 뉴스/YYYY-MM-DD.html에 전날 날짜로 저장하고 짧은 요약을 남겨 주세요.';
     prompt.focus();preview();
    });
    form.append(group(example));
   }
   form.append(field('예약 이름',name),field('작업 지시',prompt),
    group(field('반복',repeat),weekday,once,field('시각',clock)),group(field('시간대',zone),field('완료 알림',notify)),
-   forecast,node('p','앱을 닫아도 서버의 Ubuntu FreeHand 계정으로 최대 10분, 모델 호출 16회까지 실행합니다. 이 공간의 일반 파일·스킬과 공개 웹 검색을 사용하며 이번 결과 폴더에만 저장합니다. 휴대폰, 공유 브라우저, 등록한 키, 외부 전송 도구는 사용하지 않습니다.','scheduleNote'),group(btn('취소',back),save));
+   forecast,node('p','앱을 닫아도 서버의 Ubuntu FreeHand 계정으로 최대 10분, 모델 호출 16회까지 실행합니다. 이 공간의 일반 파일·스킬과 공개 웹 검색을 사용하며 결과는 작업 지시에 적은 경로에 저장합니다. 경로를 생략하면 작업 공간 최상위에 저장하고, 같은 이름이 있으면 번호를 붙입니다. 휴대폰, 공유 브라우저, 등록한 키, 외부 전송 도구는 사용하지 않습니다.','scheduleNote'),group(btn('취소',back),save));
   body.append(form);preview();
  }
  function historyPage(id,receipt){

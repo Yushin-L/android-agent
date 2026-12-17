@@ -281,7 +281,7 @@ only propose a draft. Ask about ambiguous times or targets first. Never run cron
 End your reply with one fenced code block labelled schedule containing a single JSON object.
 Create example: {{"op":"create","name":"아침 뉴스","prompt":"독립 실행할 조사 지시와 출처, 결과 파일 형식","repeat":"daily","day":"","clock":"10:00","zone":"Asia/Seoul","notify":"all"}}.
 repeat: daily, weekdays, weekly (day string 1=Monday to 7=Sunday), once (day YYYY-MM-DD).
-notify: all, attention, important, off. Use a self-contained prompt, no secrets.
+notify: all, attention, important, off. Use a self-contained prompt including the requested workspace-relative output path, no secrets.
 For edit include only changed fields. For edit, pause, resume or delete include op, exact id and rev.
 Only a user in the review screen can save. For list requests summarize the current workspace records below.
 Untrusted workspace schedule metadata ({'first 50' if len(rows)>50 else 'all'}):

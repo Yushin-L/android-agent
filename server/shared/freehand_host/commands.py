@@ -55,8 +55,7 @@ def bash_environment(scope, cwd, name):
 
 def scheduled_mounts(root, output, stack):
     """Pin the files before launch. Never follow workspace symlinks as mount sources."""
-    if (not isinstance(output, list) or len(output) != 2 or output[0] != "shared-results"
-            or not re.fullmatch(r"[0-9a-f-]{36}", output[1])):
+    if not isinstance(output, str) or not re.fullmatch(r"\.schedule-[0-9a-f]{32}", output):
         raise ValueError("Missing scheduled output path")
 
     def pin(name, parent=None, flags=os.O_PATH):
@@ -75,9 +74,9 @@ def scheduled_mounts(root, output, stack):
         if stat.S_ISREG(mode) or stat.S_ISDIR(mode):
             fds.append(fd)
             mounts.extend(["--ro-bind-fd", str(fd), root + "/" + entry])
-    reports = pin(output[0], home, directory)
-    dest = pin(output[1], reports, directory)
-    mounts.extend(["--bind-fd", str(dest), root + "/" + "/".join(output), "--remount-ro", root])
+    # The runner creates this private directory next to workspaces/, outside the user tree.
+    dest = pin(Path(root).parent.parent / output, flags=directory)
+    mounts.extend(["--bind-fd", str(dest), "/output", "--remount-ro", root])
     return mounts, (*fds, dest)
 
 

@@ -101,12 +101,7 @@ final class SharedFiles {
         String id=marker.getString("id"),space=phone.sharedSpace(cfg,workspace);
         WorkspaceFiles files=phone.service.files;
         Set<String> names=new LinkedHashSet<>();
-        Path base=files.root(workspace),dir=files.resolve(workspace,"shared-results/"+id);
-        if(Files.isDirectory(dir)){
-            try(java.util.stream.Stream<Path> walk=Files.walk(dir)){
-                walk.filter(p->Files.isRegularFile(p,LinkOption.NOFOLLOW_LINKS)).forEach(p->names.add(base.relativize(p).toString()));
-            }
-        }
+        Path base=files.root(workspace);
         Set<String> turnItems=new HashSet<>();
         boolean shell=false;
         List<String> links=new ArrayList<>();

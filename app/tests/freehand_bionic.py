@@ -27,7 +27,7 @@ os.environ.update(HOME="/tmp",LEGACY_SESSION_HOME="/tmp/account",FREEHAND_HOME="
                   FREEHAND_FIXTURE_BASE="http://127.0.0.1:8893/v1")
 Path("/tmp/account").mkdir(exist_ok=True)
 server = ThreadingHTTPServer(('127.0.0.1', 8893), Responses)
-server.steps = ['web before phone', ('printf no > denied.txt',), ('printf berry > berry.txt',), ('fh-image photo.png',), ('fh-call battery_status "{}"',), 'phone complete', ('printf auto > auto.txt',), ('cat ../account/private',), ('ls',), ('fh-image photo.png',), 'auto complete',
+server.steps = ['web before phone', ('printf no > denied.txt',), ('printf berry > berry.txt',), ('fh-image photo.png',), ('fh-call battery_status "{}"',), 'phone complete [result](berry.txt)', ('printf auto > auto.txt',), ('cat ../account/private',), ('ls',), ('fh-image photo.png',), 'auto complete',
                 ('printf wrong > wrong.txt',), ('fh-image photo.png',), 'wrong root rejected',
                 ('printf full > full.txt',), ('cat other/private',), 'full complete', 'resumed', 'web after phone']
 server.requests = []
@@ -341,6 +341,9 @@ def run(apk, base, catalog_path=None):
             assert resumed["cwd"] == "/sandbox/work"
             old = resumed["turns"]
             assert len(old) == 1 and old[0]["status"] == "completed"
+            assert [c["path"] for item in old[0]["items"] if item["type"] == "fileChange"
+                    for c in item["changes"]] == ["berry.txt"]
+            assert not (home / "work/shared-results").exists()
             client.turn(sid, "test auto", "auto")
             assert (home / "work/auto.txt").read_text() == "auto"
             items = client.call("thread/read", threadId=sid)["thread"]["turns"][-1]["items"]

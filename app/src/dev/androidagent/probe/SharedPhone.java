@@ -623,9 +623,7 @@ final class SharedPhone {
                 attached+="\nEarlier image paths (use fh-image only if relevant): "+paths;
             }catch(IOException unavailable){/* Old revisions must not block a new request. */}
         }
-        String destination="shared-results/"+t.getString("id");
-        service.files.mkdir(workspace,destination);
-        String instruction="\nUse credentials/list for shared credentials, including google-calendar-personal via network.http/request. Never request tokens in chat or use credentials/store. Direct registration to /credential. If Calendar requires authorization ask the user to connect in Settings and retry. When editing a shared file use its workspace-relative workingPath. .shared-inputs contains historical attachment copies. Keep AGENTS.md and skills/ in the workspace root. Save other new deliverables in "+destination+"/ so they appear in the shared file panel.";
+        String instruction="\nUse credentials/list for shared credentials, including google-calendar-personal via network.http/request. Never request tokens in chat or use credentials/store. Direct registration to /credential. If Calendar requires authorization ask the user to connect in Settings and retry. When editing a shared file use its workspace-relative workingPath. .shared-inputs contains historical attachment copies. Keep AGENTS.md and skills/ in the workspace root. Create files and directories directly at the requested workspace-relative path, defaulting to the workspace root. Never create per-turn folders or symlink aliases. Link each delivered file as [filename](relative/path).";
         synchronized(sharedFiles){service.sendSharedMessage(workspace,session,t.getString("prompt")+attached+instruction+claim.optString("scheduleGuide"),refs,history,t.getString("id"));}
         marker.put("native",service.sessions.turnId(session));
         persist(t.getString("id"),marker);

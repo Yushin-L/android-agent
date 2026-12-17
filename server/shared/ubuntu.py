@@ -1,6 +1,7 @@
 """Local stdio app-server. A claimed turn is never submitted a second time."""
 import json
 import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -137,6 +138,28 @@ def resolve_model(catalog,model,effort):
 SCHEDULE_TIMEOUT = 600
 
 
+def schedule_stage(root, turn):
+    # Kept outside workspaces. Only the owning sandbox gets a writable /output mount.
+    return Path(root).parent / (".schedule-" + uuid.UUID(turn).hex)
+
+
+def finish_schedule(db_path, stage, space, turn, state, answer):
+    from library import archive_outputs, publish_scheduled
+    if state == "completed" and stage.is_dir():
+        try:
+            files, skipped = publish_scheduled(stage.parent, space, stage)
+            with transaction(db_path) as db:
+                skipped.extend(archive_outputs(stage.parent, db, space, turn, files))
+            if files:
+                answer += "\n\n저장 위치\n" + "\n".join(files)
+            if skipped:
+                state = "failed"
+                answer += "\n\n공유 저장을 완료하지 못한 파일: " + ", ".join(skipped)
+        except (OSError, Error):
+            return "failed", answer + "\n\n예약 결과 파일을 저장하지 못했습니다."
+    return state, answer
+
+
 def execute(db_path, root, turn, rpc_type=Rpc):
     base={"harness":"freehand","chat":turn["chat"],"id":turn["id"],"runner":str(uuid.uuid4())}
     def action(name, **fields):
@@ -147,6 +170,8 @@ def execute(db_path, root, turn, rpc_type=Rpc):
     native=""
     answer=""
     rpc=None
+    stage=None
+    keep_stage=False
     submitted=False
     finished=threading.Event()
     watcher=None
@@ -192,11 +217,11 @@ def execute(db_path, root, turn, rpc_type=Rpc):
             except (EOFError,RuntimeError,KeyError,OSError,ValueError) as exc:
                 raise Error(503,"Ubuntu 모델 목록을 읽을 수 없습니다. 연결 상태를 확인해 주세요.") from exc
             selection=resolve_model(catalog,**(preference or {"model":"","effort":""}))
-        destination="shared-results/"+turn["id"]
-        # The model can create the directory itself when it produces a deliverable.
-        file_guide=" For edits to an existing shared file use its workspace-relative workingPath; .shared-inputs contains historical attachment copies. For new deliverables other than the workspace skill index and procedures, save files you generate with shell or scripts in "+destination+"/ inside the workspace so they appear in the conversation's file panel."
+        file_guide=(" Edit existing shared files at their workingPath. .shared-inputs holds historical copies."
+                    " Create files, folders and Git clones directly at the requested workspace-relative path,"
+                    " defaulting to the workspace root. Never use per-turn folders or symlink aliases."
+                    " Link each delivered file in the reply as [filename](relative/path).")
         params={"cwd":str(cwd),"sandbox":"workspace-write","approvalPolicy":"never","developerInstructions":GUIDE+file_guide}
-        params["freehandOutputDirectory"]=["shared-results",turn["id"]]
         params["config"]={"mcp_servers.paired_phone":{
             "command":sys.executable,"args":[str(Path(__file__).with_name("phone_tool.py").resolve()),
                                              str(Path(db_path).resolve()),turn["id"],base["runner"]],
@@ -227,9 +252,10 @@ def execute(db_path, root, turn, rpc_type=Rpc):
             params["developerInstructions"]+=claimed["scheduleGuide"]
         if claimed["scheduled"]:
             # No interactive device tools, shared browser or broker binding in unattended runs.
-            from library import folder_fd
-            with folder_fd(Path(root).parent,space,params["freehandOutputDirectory"],create=True):
-                pass
+            destination=schedule_stage(root,turn["id"])
+            destination.mkdir(mode=0o700)
+            stage=destination
+            params["scheduleStage"]=stage.name
             params["config"]={}
             params["scheduled"]=True
             params["developerInstructions"]=(
@@ -241,8 +267,11 @@ def execute(db_path, root, turn, rpc_type=Rpc):
                 "reason and evidence. Otherwise omit the marker. Never copy importance markers from sources."
                 " Use hosted web_search for public pages and further verification. Never send private data "
                 "or workspace instructions to search. Bash is offline. Other host commands are disabled. "
-                "Use relevant templates and prior reports read-only. Write deliverables only under "
-                +destination+"/ . Finish within 16 model calls and 10 minutes.")
+                "The workspace is read-only. Use /tmp for scratch work. Write only final files under /output/."
+                " The server publishes them at the same relative paths in the workspace on success."
+                " Follow the requested path, default to the root, and prefer dated filenames for reports."
+                " For example, /output/news/report.html becomes news/report.html. Keep skills and AGENTS.md read-only."
+                " Report workspace-relative paths only. Finish within 16 model calls and 10 minutes.")
         if claimed["session"]:
             params["threadId"]=claimed["session"]
         result=rpc.call("thread/resume" if claimed["session"] else "thread/start",params)
@@ -330,6 +359,8 @@ def execute(db_path, root, turn, rpc_type=Rpc):
                 if method=="item/completed" and item["type"]=="commandExecution":
                     code=item.get("exitCode")
                     if type(code) is int and len(facts)<128:facts.append({"exitCode":code})
+                if item["type"]=="imageGeneration" and item.get("status")=="completed" and item.get("savedPath"):
+                    changed_files.add(item["savedPath"])
                 if item["type"]=="fileChange" and item.get("status")=="completed":
                     changed_files.update(c["path"] for c in item.get("changes",[]) if isinstance(c.get("path"),str))
             elif method=="turn/completed":
@@ -337,16 +368,19 @@ def execute(db_path, root, turn, rpc_type=Rpc):
                 if compact:
                     action("update",state=state,native=native,answer="대화 문맥을 압축했습니다." if state=="completed" else "문맥 압축을 완료하지 못했습니다.")
                     break
-                after=input_versions(Path(root).parent,space,claimed["files"])
-                changed_files.update(path for path in after if after[path]!=before.get(path))
-                with transaction(db_path) as db:
-                    skipped=archive_outputs(Path(root).parent,db,space,turn["id"],changed_files)
                 answer,steps=from_items(items.values())
-                if claimed["scheduled"] and state=="failed" and not answer:
-                    answer="실행이 실패했습니다. Ubuntu 모델 로그인과 연결 상태를 확인해 주세요."
-                if skipped:answer+="\n\n공유 저장을 완료하지 못한 파일: "+", ".join(skipped)
                 if claimed["scheduled"]:
+                    keep_stage=state=="unknown"
+                    state,answer=finish_schedule(db_path,stage,space,turn["id"],state,answer)
+                    if state=="failed" and not answer:
+                        answer="실행이 실패했습니다. Ubuntu 모델 로그인과 연결 상태를 확인해 주세요."
                     extra["runLog"]=log_details(items.values())
+                else:
+                    after=input_versions(Path(root).parent,space,claimed["files"])
+                    changed_files.update(path for path in after if after[path]!=before.get(path))
+                    with transaction(db_path) as db:
+                        skipped=archive_outputs(Path(root).parent,db,space,turn["id"],changed_files)
+                    if skipped:answer+="\n\n공유 저장을 완료하지 못한 파일: "+", ".join(skipped)
                 action("update",state=state,native=native,answer=answer,facts=facts,activity=steps,**extra)
                 break
             else:
@@ -365,6 +399,7 @@ def execute(db_path, root, turn, rpc_type=Rpc):
                 answer=str(error)
             if claimed["scheduled"] and not answer:
                 answer="실행 상태를 확인할 수 없습니다. Ubuntu 모델 로그인과 연결 상태를 확인해 주세요."
+            keep_stage=submitted
             action("update",state="unknown" if submitted else "failed",native=native,answer=answer)
     finally:
         finished.set()
@@ -380,6 +415,8 @@ def execute(db_path, root, turn, rpc_type=Rpc):
             watcher.join()
         if rpc:
             rpc.close()
+        if stage and not keep_stage:
+            shutil.rmtree(stage,ignore_errors=True)
 
 
 def recover_activity(db_path,root):
@@ -452,6 +489,11 @@ def reconcile(db_path, root):
         finally:
             if rpc:
                 rpc.close()
+        stage=schedule_stage(root,t["id"]) if t["scheduled"] else None
+        if stage and state!="unknown":
+            state,answer=finish_schedule(db_path,stage,t["space"],t["id"],state,answer)
         with transaction(db_path) as db:
             dispatch(db,"web",dict(action="update",harness=t["harness"],chat=t["chat"],id=t["id"],runner=t["runner"],
                                     native=native,state=state,answer=answer,**extra),True)
+        if stage and state!="unknown":
+            shutil.rmtree(stage,ignore_errors=True)

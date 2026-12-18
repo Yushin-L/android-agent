@@ -53,6 +53,13 @@
 #browserPanel .browserTab [role=tab]{flex:1;min-width:0}
 #browserPanel .tabClose{flex:none}
 #browserReturn{display:none}
+#reportBar{display:flex;align-items:center;gap:.6rem;min-height:40px;padding:0 .7rem;background:var(--side);border-bottom:1px solid var(--line);font-size:.88rem}
+#browserPanel #reportBar button,#reportBar a{flex:none;color:var(--accent);font-size:inherit}
+#reportTitle{flex:1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#browserPanel.localReport #reportBar{min-height:var(--panel-toolbar-height);padding-inline-end:var(--toggle-space)}
+#browserPanel.localReport #reportBar :is(button,a){display:flex;align-items:center;min-height:44px}
+#browserPanel.localReport>:not(#reportBar,#phoneReport){display:none}
+#phoneReport{flex:1;width:100%;min-height:0;border:0;background:white;color-scheme:light}
 #browserLoading{position:absolute;inset:0;display:grid;place-items:center;color:var(--muted);background:var(--paper);pointer-events:none}
 #browserPanel #browserClear{font-size:.8rem;white-space:nowrap;padding-inline:6px}
 #browserPointer{transition:left 160ms ease-out,top 160ms ease-out}

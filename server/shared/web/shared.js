@@ -966,7 +966,7 @@ window.backFromSharedUI=()=>{
   const menu=dialog.querySelector('.credentialMenu[open]');if(menu)menu.open=false;else dialog.close();
   return true;
  }
- if(window.backFromSharedFiles?.())return true;
+ if(window.backFromReport?.()||window.backFromSharedFiles?.())return true;
  if(el('app').classList.contains('navOpen')){el('navClose').click();return true;}
  return false;
 };

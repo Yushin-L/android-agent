@@ -48,6 +48,15 @@ if __name__=="__main__":
         if credentials:server.vault=Vault(Path(folder)/"fixture-credentials.sqlite",os.urandom(32))
         server.origin=f"http://127.0.0.1:{server.server_port}"
         server.db_path=Path(folder)/"test.db"
+        if os.getenv("TEST_REPORT_BROWSER"):
+            import threading
+            import browser_access
+            from browser_documents import document_server
+            browser_access.TOKEN=Path(folder)/"browser-token"
+            browser_access.TOKEN.write_text("report-test")
+            os.environ["BROWSER_CONTROLLER"]=os.environ["TEST_REPORT_BROWSER"]
+            documents=document_server(("127.0.0.1",0),server.db_path)
+            threading.Thread(target=documents.serve_forever,daemon=True).start()
         server.device_login=DeviceLogin(server.db_path)
         if os.getenv("TEST_PC_LOGIN"):
             import time
@@ -77,5 +86,7 @@ if __name__=="__main__":
         initialize(server.db_path)
         with transaction(server.db_path) as db:
             keys={"web":new_session(db),"phone":rotate(db,"phone")}
+        if os.getenv("TEST_REPORT_BROWSER"):
+            keys["documents"]=f"http://127.0.0.1:{documents.server_port}/document"
         print(json.dumps({"origin":server.origin,"db":str(server.db_path),**keys}),flush=True)
         server.serve_forever()

@@ -189,25 +189,6 @@ window.schedules=(()=>{
    records(runs);
   });
  }
- // Rebuild only passive content. Never insert the agent's document in this origin.
- function report(text){
-  const source=node('template');source.innerHTML=text;
-  const safe=node('article',null,'scheduleReport');
-  const allowed=new Set('p br hr h1 h2 h3 h4 h5 h6 div section article header main footer ul ol li pre code em strong b i small blockquote time a'.split(' '));
-  function copy(from,to,level){
-   if(level>60)return;
-   for(const c of from.childNodes){
-    if(c.nodeType===3){to.append(c.data);continue;}
-    const tag=c.localName;
-    if(!tag||['script','style','title','noscript','iframe','object','svg'].includes(tag))continue;
-    if(!allowed.has(tag)){copy(c,to,level+1);continue;}
-    const out=node(tag);
-    if(tag==='a'&&/^https?:\/\//i.test(c.getAttribute('href')||'')){out.href=c.getAttribute('href');out.rel='noopener noreferrer';out.target='_blank';}
-    copy(c,out,level+1);to.append(out);
-   }
-  }
-  copy(source.content,safe,0);return safe;
- }
  function elapsed(ms){
   if(ms<1000)return ms+'ms';
   const sec=Math.floor(ms/1000),min=Math.floor(sec/60);
@@ -348,10 +329,12 @@ window.schedules=(()=>{
     const link=node('a',file.path+' · v'+file.version+' 다운로드');
     link.href='file?'+new URLSearchParams({space:s.space,id:file.id});link.download=file.path.split('/').pop();
     const actions=group(link);
-    if(/\.html?$/i.test(file.path)&&file.size<=2*1024*1024){
-     actions.prepend(btn('보고서 열기',async()=>{
-      const text=await (await request(link.href)).text();if(page!==ticket)return;
-      begin('보고서',again);body.append(report(text));
+    if(/\.html?$/i.test(file.path)){
+     actions.prepend(btn('보고서 열기',()=>{
+      if(page!==ticket)return;
+      panel.close();
+      navigation(false);
+      window.openScheduledReport({file,turn,space:s.space,chat:r.chat,workspace:spaces()[s.space],back:again});
      }));
     }
     body.append(actions);

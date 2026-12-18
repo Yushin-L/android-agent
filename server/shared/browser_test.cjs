@@ -94,6 +94,7 @@ const {randomUUID}=require('node:crypto');
    await app.evaluate(()=>document.getElementById('settings').click());
    await app.locator('#credentialSetup summary').click();
    await app.locator('#calendarState').filter({hasText:'연결됨 · fixture@example.test'}).waitFor();
+   await app.locator('#calendarSettings').getByText('모든 작업 공간에서 공유').waitFor();
    await app.locator('#legacyKeys').waitFor();
    assert.equal(await app.locator('#nativeTools [data-native-page=credentials]').count(),0);
    await app.getByRole('button',{name:'설정 닫기'}).click();
@@ -124,6 +125,7 @@ const {randomUUID}=require('node:crypto');
     state=value;
     await web.click('#settings');await web.locator('#credentialSetup summary').click();
     await web.locator('#calendarState').filter({hasText:label}).waitFor();
+    await web.locator('#calendarSettings').getByText('모든 작업 공간에서 공유').waitFor();
     assert.equal(new URL(await web.locator('#calendarSettings a').evaluate(a=>a.href)).searchParams.get('space'),selected);
     await web.getByRole('button',{name:'설정 닫기'}).click();
    }

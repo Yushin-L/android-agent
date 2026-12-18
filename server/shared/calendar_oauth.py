@@ -1,4 +1,4 @@
-"""Personal Calendar OAuth and durable, workspace-scoped deferred requests in the vault."""
+"""Owner-wide Calendar OAuth and workspace-scoped deferred requests in the vault."""
 import base64
 import hashlib
 import json
@@ -30,6 +30,10 @@ def canonical(value):
     return json.dumps(value,sort_keys=True,separators=(",",":"),ensure_ascii=False)
 
 
+def connection_key(owner,account):
+    return canonical(["calendar-owner-v1",owner,account])
+
+
 def summary(result):
     status=result.get("status")
     if status=="failed":return "Google 캘린더 · "+result["message"]
@@ -57,8 +61,6 @@ class Calendar:
         self.lock=threading.RLock()
         with closing(vault.connect()) as db:
             db.executescript("""
-                CREATE TABLE IF NOT EXISTS cal_connections(owner TEXT,space TEXT,account TEXT,calendar TEXT,
-                  timezone TEXT,scopes TEXT,expiry INTEGER,sealed BLOB,status TEXT,PRIMARY KEY(owner,space));
                 CREATE TABLE IF NOT EXISTS cal_jobs(id TEXT PRIMARY KEY,ticket TEXT UNIQUE,owner TEXT,space TEXT,
                   chat TEXT,turn TEXT,grant_key TEXT,expected TEXT,expires INTEGER,status TEXT,task BLOB,result BLOB);
                 CREATE TABLE IF NOT EXISTS cal_flows(state TEXT PRIMARY KEY,owner TEXT,space TEXT,session TEXT,
@@ -67,6 +69,34 @@ class Calendar:
 
             if "app" not in {row[1] for row in db.execute("PRAGMA table_info(cal_flows)")}:
                 db.execute("ALTER TABLE cal_flows ADD COLUMN app BLOB")
+            self.initialize_connections(db)
+
+    def initialize_connections(self,db):
+        # DDL and re-encryption must roll back together, including on a bad vault key.
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            legacy=any(row["name"]=="space" for row in db.execute("PRAGMA table_info(cal_connections)"))
+            if legacy:
+                db.execute("ALTER TABLE cal_connections RENAME TO cal_workspace_connections")
+            db.execute("""CREATE TABLE IF NOT EXISTS cal_connections(
+                owner TEXT PRIMARY KEY NOT NULL,account TEXT NOT NULL,calendar TEXT,timezone TEXT,
+                scopes TEXT,expiry INTEGER,sealed BLOB NOT NULL,status TEXT NOT NULL)""")
+            if not legacy:return
+            # Older versions required one Google account across all of an owner's spaces.
+            # Prefer a connected grant, then the most recent access-token expiry.
+            selected={}
+            for row in db.execute("""SELECT * FROM cal_workspace_connections
+                    ORDER BY owner, (status='connected') DESC, expiry DESC, rowid DESC"""):
+                owner,account=row["owner"],row["account"]
+                if owner in selected:
+                    ensure(selected[owner]==account,"소유자에게 서로 다른 Google 계정이 연결되어 있습니다.")
+                    continue
+                selected[owner]=account
+                values=self.unseal(row["sealed"],canonical([owner,row["space"],account]))
+                db.execute("INSERT INTO cal_connections VALUES(?,?,?,?,?,?,?,?)",
+                           (owner,account,row["calendar"],row["timezone"],row["scopes"],row["expiry"],
+                            self.seal(values,connection_key(owner,account)),row["status"]))
+            db.execute("DROP TABLE cal_workspace_connections")
 
     @classmethod
     def configured(cls,vault,authority,directory=Path("/run/google-calendar")):
@@ -121,28 +151,27 @@ class Calendar:
         return self.remote("POST",TOKEN,dict(fields,client_id=client,client_secret=secret),form=True)
 
     def connection(self,db,ctx):
-        return db.execute("SELECT * FROM cal_connections WHERE owner=? AND space=?",(ctx["owner"],ctx["space"])).fetchone()
+        return db.execute("SELECT * FROM cal_connections WHERE owner=?",(ctx["owner"],)).fetchone()
 
     def metadata(self,ctx):
         with closing(self.vault.connect()) as db:
-            c=db.execute("SELECT status,calendar,timezone FROM cal_connections WHERE owner=? AND space=?",
-                         (ctx["owner"],ctx["space"])).fetchone()
+            c=db.execute("SELECT status,calendar,timezone FROM cal_connections WHERE owner=?",(ctx["owner"],)).fetchone()
             return dict(name=NAME,origin="https://www.googleapis.com",type="oauth",status=c["status"] if c else "disconnected",
                         account=c["calendar"] if c else None,timeZone=c["timezone"] if c else None)
 
     def access(self,db,c):
-        aad=canonical([c["owner"],c["space"],c["account"]])
+        aad=connection_key(c["owner"],c["account"])
         creds=self.unseal(c["sealed"],aad)
         if c["expiry"]>time.time()+90:return creds["access_token"]
         status,new=self.exchange(creds.get("app"),grant_type="refresh_token",refresh_token=creds["refresh_token"])
         if new.get("error")=="invalid_grant":
-            with db:db.execute("UPDATE cal_connections SET status='reconnect' WHERE owner=? AND space=?",(c["owner"],c["space"]))
+            with db:db.execute("UPDATE cal_connections SET status='reconnect' WHERE owner=?",(c["owner"],))
             raise CalendarError("Google 캘린더 재연결이 필요합니다.",401)
         ensure(status==200 and new.get("access_token"),"Google 토큰 갱신을 완료하지 못했습니다.",503)
         creds["access_token"]=new["access_token"]
         if new.get("refresh_token"):creds["refresh_token"]=new["refresh_token"]
-        with db:db.execute("UPDATE cal_connections SET sealed=?,expiry=? WHERE owner=? AND space=?",
-                           (self.seal(creds,aad),int(time.time())+int(new["expires_in"]),c["owner"],c["space"]))
+        with db:db.execute("UPDATE cal_connections SET sealed=?,expiry=? WHERE owner=?",
+                           (self.seal(creds,aad),int(time.time())+int(new["expires_in"]),c["owner"]))
         return creds["access_token"]
 
     def perform(self,db,c,task,key):
@@ -157,7 +186,7 @@ class Calendar:
             if exc.status!=401 or self.connection(db,c)["status"]!="connected":
                 raise
         # Google can invalidate an access token before its advertised expiry.
-        with db:db.execute("UPDATE cal_connections SET expiry=0 WHERE owner=? AND space=?",(c["owner"],c["space"]))
+        with db:db.execute("UPDATE cal_connections SET expiry=0 WHERE owner=?",(c["owner"],))
         return run(self.connection(db,c))
 
     def request(self,ctx,data):
@@ -172,7 +201,7 @@ class Calendar:
                 try:return self.perform(db,c,task,key)
                 except CalendarError as exc:
                     if exc.status!=401:raise
-                    with db:db.execute("UPDATE cal_connections SET status='reconnect' WHERE owner=? AND space=?",(ctx["owner"],ctx["space"]))
+                    with db:db.execute("UPDATE cal_connections SET status='reconnect' WHERE owner=?",(ctx["owner"],))
             if ctx.get("phone"):
                 return {"status":"authorization_required","operation":task["op"],"retryAfterConnection":True,
                         "connectUrl":self.origin+PREFIX+"manage?"+urlencode({"space":ctx["space"]})}
@@ -197,7 +226,7 @@ class Calendar:
         with closing(self.vault.connect()) as db:
             c=self.connection(db,ctx)
             if c:
-                return self.unseal(c["sealed"],canonical([ctx["owner"],ctx["space"],c["account"]])).get("app")
+                return self.unseal(c["sealed"],connection_key(c["owner"],c["account"])).get("app")
 
     def begin(self,ctx,ticket="",app=None):
         ensure(bool(app)==self.desktop,"OAuth 클라이언트 유형을 확인하세요.")
@@ -225,7 +254,8 @@ class Calendar:
                    (manual_ticket is None or manual_ticket==f["ticket"]),"승인을 시작한 연결 화면을 사용하세요.",403)
             app=self.unseal(f["app"],"app:"+digest(state)) if f["app"] else None
             ctx=session_auth(f["space"])
-            ensure(ctx["owner"]==f["owner"] and ctx["session"]==f["session"],"승인을 시작한 브라우저에서 다시 연결하세요.",403)
+            ensure(ctx["owner"]==f["owner"] and ctx["space"]==f["space"] and ctx["session"]==f["session"],
+                   "승인을 시작한 브라우저에서 다시 연결하세요.",403)
             with db:db.execute("DELETE FROM cal_flows WHERE state=?",(digest(state),))
             j=self.job(db,f["ticket"]) if f["ticket"] else None
             if not code:
@@ -240,9 +270,9 @@ class Calendar:
             cal=api("GET",BASE+"?fields=id,timeZone")
             ensure(account and cal.get("id") and cal.get("timeZone"),"기본 캘린더를 확인할 수 없습니다.",502)
             old=self.connection(db,ctx)
-            ensure(not db.execute("SELECT 1 FROM cal_connections WHERE owner=? AND account!=?",(ctx["owner"],account)).fetchone()
+            ensure((not old or old["account"]==account)
                    and (not j or not j["expected"] or j["expected"]==account),"기존에 연결한 Google 계정을 선택하세요.",409)
-            aad=canonical([ctx["owner"],ctx["space"],account])
+            aad=connection_key(ctx["owner"],account)
             previous=self.unseal(old["sealed"],aad) if old and old["account"]==account else {}
             refresh=tokens.get("refresh_token") or (previous.get("refresh_token") if previous.get("app")==app else None)
             ensure(refresh,"오프라인 접근 권한을 다시 승인하세요.",403)
@@ -250,8 +280,8 @@ class Calendar:
             if app:values["app"]=app
             sealed=self.seal(values,aad)
             with db:
-                db.execute("INSERT OR REPLACE INTO cal_connections VALUES(?,?,?,?,?,?,?,?,'connected')",
-                           (ctx["owner"],ctx["space"],account,cal["id"],cal["timeZone"]," ".join(sorted(granted)),
+                db.execute("INSERT OR REPLACE INTO cal_connections VALUES(?,?,?,?,?,?,?,'connected')",
+                           (ctx["owner"],account,cal["id"],cal["timeZone"]," ".join(sorted(granted)),
                             int(time.time())+int(tokens["expires_in"]),sealed))
                 if j:db.execute("UPDATE cal_jobs SET status='ready',expected=? WHERE id=?",(account,j["id"]))
             return "/shared/?"+urlencode({"chat":j["chat"],"space":ctx["space"]}) if j else PREFIX+"manage?"+urlencode({"space":ctx["space"]})
@@ -261,10 +291,10 @@ class Calendar:
 
     def disconnect(self,ctx):
         with self.lock,closing(self.vault.connect()) as db,db:
-            scope=(ctx["owner"],ctx["space"])
-            db.execute("DELETE FROM cal_connections WHERE owner=? AND space=?",scope)
-            db.execute("DELETE FROM cal_flows WHERE owner=? AND space=?",scope)
-            for j in db.execute("SELECT * FROM cal_jobs WHERE owner=? AND space=? AND status IN ('waiting','ready')",scope).fetchall():
+            scope=(ctx["owner"],)
+            db.execute("DELETE FROM cal_connections WHERE owner=?",scope)
+            db.execute("DELETE FROM cal_flows WHERE owner=?",scope)
+            for j in db.execute("SELECT * FROM cal_jobs WHERE owner=? AND status IN ('waiting','ready')",scope).fetchall():
                 result=self.seal({"status":"failed","message":"연결 해제로 요청이 취소됐습니다."},j["id"])
                 db.execute("UPDATE cal_jobs SET status='notify',result=? WHERE id=?",(result,j["id"]))
 

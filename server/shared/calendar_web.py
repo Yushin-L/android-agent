@@ -20,7 +20,7 @@ def redirect(h,target):
 def page(h,status,body):
     html=('<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
           '<title>Google 캘린더 연결</title><link rel="stylesheet" href="/shared/shared.css"><main class="calendarConnection">'
-          '<h1>Google 캘린더 연결</h1>'+body+'<p><a href="/shared/">대화로 돌아가기</a></p></main></html>').encode()
+          '<h1>Google 캘린더 연결</h1><p>웹과 Android의 모든 작업 공간에서 같은 캘린더를 사용합니다.</p>'+body+'<p><a href="/shared/">대화로 돌아가기</a></p></main></html>').encode()
     h.send_response(status)
     h.send_header("Content-Type","text/html; charset=utf-8")
     h.send_header("Content-Security-Policy","default-src 'none'; style-src 'self'; form-action 'self' https://accounts.google.com; frame-ancestors 'none'; base-uri 'none'")
@@ -139,7 +139,7 @@ def handle(h,authorize):
         status={"connected":"연결됨","reconnect":"재연결 필요","disconnected":"연결 전"}[info["status"]]
         form='<form method="post">'
         if info["status"]!="connected":form+='<button name="action" value="connect">Google 계정 연결</button>'
-        if info["account"]:form+='<button name="action" value="disconnect">연결 해제</button>'
+        if info["account"]:form+='<p>연결을 해제하면 모든 작업 공간에서 대기 중인 캘린더 요청도 취소됩니다.</p><button name="action" value="disconnect">모든 작업 공간에서 연결 해제</button>'
         return page(h,200,'<p>'+escape(info["account"] or "개인 기본 캘린더")+' · '+status+'</p>'+form+'</form>')
     except (CalendarError,ValueError,OSError) as exc:
         return page(h,getattr(exc,"status",502),"<p>"+escape(str(exc) if isinstance(exc,CalendarError) else "연결을 확인할 수 없습니다.")+"</p>")

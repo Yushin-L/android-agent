@@ -117,6 +117,8 @@ class Room {
     // running turn, including when there is no viewer attached to that chat.
     this.current = null;
     this.agents = new Map();
+    // Page lifetime follows the web turn, independently of who controls input.
+    this.running = new Map(); // turn -> chat
     this.deniedTurns = new Set();
     this.queues = new Map();
     this.barrier = Promise.resolve();
@@ -132,6 +134,11 @@ class Room {
     }
   }
   async run(request) {
+    if (request.op==='protect') {
+      check(request.turn && !request.viewer && request.chat,'웹 턴 권한 필요',403);
+      this.running.set(request.turn,request.chat);
+      return {};
+    }
     if (request.op==='inputs') {
       check(request.viewer && !request.turn,'뷰어 권한 필요',403);
       const events=request.events;
@@ -146,8 +153,9 @@ class Room {
       }
       return last;
     }
-    if (request.op==='prune' && !request.removed.some(chat=>this.chats[chat])) return this.trackedTurns();
-    const chat=request.op==='finish' ? this.agentForTurn(request.turn)?.chat : request.chat;
+    if (request.op==='prune' && !request.removed.some(chat=>this.chats[chat])
+        && !Array.from(this.running.values()).some(chat=>request.removed.includes(chat))) return this.trackedTurns();
+    const chat=request.op==='finish' ? this.running.get(request.turn) : request.chat;
     const dispatch=()=>request.viewer ? this.onDesktop(()=>this.handle(request)) : this.handle(request);
     if (request.op !== 'watch') {
       return this.enqueue(async () => {
@@ -250,9 +258,10 @@ class Room {
     return this.enqueue(()=>this.onDesktop(async () => {
       const now=Date.now(), active=this.foreground(now);
       if (!active && this.pressed) await this.endPointer();
+      const protectedChats=new Set(this.running.values());
       const candidates=[];
       for (const [chat,group] of Object.entries(this.chats)) {
-        if (this.agents.has(chat)) continue;
+        if (protectedChats.has(chat)) continue;
         const away=group!==active && now-this.lastVisible.get(group)>=5*MINUTE;
         for (const tab of group.tabs) {
           if (group===active && tab.id===group.selected) continue;
@@ -407,10 +416,7 @@ class Room {
   }
   trackedTurns() {
     // The authenticated broker can reconcile a lost finish after a restart.
-    return {trackedTurns:[...this.deniedTurns,...Array.from(this.agents.values(),c=>c.turn)]};
-  }
-  agentForTurn(turn) {
-    for (const c of this.agents.values()) if (c.turn===turn) return c;
+    return {trackedTurns:[...this.running.keys()]};
   }
   detachViewer() {
     if (this.current) {
@@ -433,12 +439,25 @@ class Room {
     if (r.ref!==undefined) check(r.op==='click' && typeof r.ref==='string' && r.x===undefined && r.y===undefined,'요소 참조 입력 오류',400);
     if (r.op === 'copySelection') check(r.viewer && !r.turn,'웹 소유자 권한 필요',403);
     if (r.op === 'finish') {
-      const control=this.agentForTurn(r.turn);
-      if (control) this.endControl(control);
+      const chat=this.running.get(r.turn),control=this.agents.get(chat);
+      if (control && control.turn===r.turn) this.endControl(control);
+      this.running.delete(r.turn);
       this.deniedTurns.delete(r.turn);
+      // Time spent waiting for a model or another tool is not page idle time.
+      const group=this.chats[chat],now=Date.now();
+      if(group){
+        this.lastVisible.set(group,now);
+        for(const tab of group.tabs){
+          const state=this.activity.get(this.pages.get(tab.id));
+          if(state)state.used=now;
+        }
+      }
       return {};
     }
     if (r.op === 'prune') {
+      for(const [turn,chat] of this.running){
+        if(r.removed.includes(chat)){this.running.delete(turn);this.deniedTurns.delete(turn);}
+      }
       for (const id of Object.keys(this.chats)) {
         if (!r.removed.includes(id)) continue;
         if (this.current?.chat===id) { await this.endPointer();this.detachViewer(); }
@@ -484,6 +503,7 @@ class Room {
         if (!group) { group = this.chats[r.chat] = {tabs:[]}; this.add(group); }
         current ||= this.control(r.chat);
         current.hoverLease=null;current.mode='agent';current.turn=r.turn;
+        this.running.set(r.turn,r.chat);
         this.agents.set(r.chat,current);
         return {lease:current.lease,tab:group.selected};
       }

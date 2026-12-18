@@ -105,6 +105,7 @@ async function test(browser){
   assert.ok(room.pages.has(nextB.tab));
   await room.run({op:'prune',removed:[b.chat]});
   assert.equal(room.agents.size,0);
+  assert.equal(room.running.size,0);
   assert.equal(room.pages.size,0);
   console.log('PASS switch without release, reconnect, stale viewer, park, finish and prune');
   await context.close();

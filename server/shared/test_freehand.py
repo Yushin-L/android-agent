@@ -846,6 +846,26 @@ with http.server.HTTPServer(("127.0.0.1",0),Receiver) as server:
         self.assertIn("specialist wording suggestion", str(self.server.requests[2][2]["input"]))
         self.assertEqual(receipt["answer"], "accepted wording")
 
+    def test_browser_lifetime_covers_model_wait_without_claim(self):
+        import browser_access
+        token=self.root/"browser-present"
+        token.touch()
+        with patch.object(browser_access,"TOKEN",token), patch.object(browser_access,"remote") as remote:
+            def waiting():
+                self.assertEqual(remote.call_count,1)
+                self.assertEqual(remote.call_args.args[0]["op"],"protect")
+                return "done"
+            receipt=self.turn("no browser tool required",waiting)
+            self.assertEqual([call.args[0] for call in remote.call_args_list],[
+                {"op":"protect","chat":self.chat,"turn":receipt["id"]},
+                {"op":"finish","turn":receipt["id"]}])
+            remote.reset_mock()
+            self.run_with_log("scheduled")
+            remote.assert_not_called()
+            remote.side_effect=Error(503,"offline")
+            self.turn("unavailable browser must not block the model","done")
+            self.assertEqual(remote.call_count,2)
+
     def test_chat_key_browser_origin_and_receipts(self):
         import browser_access
         key = "abc-" + uuid.uuid4().hex + "-xyz"
@@ -872,7 +892,7 @@ with http.server.HTTPServer(("127.0.0.1",0),Receiver) as server:
         self.addCleanup(server.shutdown)
         token = self.root/"browser-present"
         token.touch()
-        with patch.object(browser_access, "TOKEN", token):
+        with patch.object(browser_access, "TOKEN", token), patch.object(browser_access,"remote"):
             self.turn("Use this key in my example.org API field: " + key,
                       ("fh-chat-input @chat:abc...xyz https://example.org.invalid",),
                       ("fh-chat-input @chat:abc...xyz https://example.org",), "done")
@@ -912,7 +932,7 @@ with http.server.HTTPServer(("127.0.0.1",0),Receiver) as server:
             self.addCleanup(server.shutdown)
         token = self.root / "browser-config-present"
         token.touch()
-        with patch.object(browser_access, "TOKEN", token):
+        with patch.object(browser_access, "TOKEN", token), patch.object(browser_access,"remote"):
             self.turn(
                 "inspect my browser and list credential names",
                 ("fh-call browser " + shlex.quote(json.dumps(dict(op="frame"))),),

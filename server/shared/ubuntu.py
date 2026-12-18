@@ -162,6 +162,7 @@ def finish_schedule(db_path, stage, space, turn, state, answer):
 
 
 def execute(db_path, root, turn, rpc_type=Rpc):
+    import browser_access
     base={"harness":"freehand","chat":turn["chat"],"id":turn["id"],"runner":str(uuid.uuid4())}
     def action(name, **fields):
         with transaction(db_path) as db:
@@ -183,6 +184,8 @@ def execute(db_path, root, turn, rpc_type=Rpc):
             expired.set()
             rpc.process.kill()
     try:
+        if not claimed["scheduled"]:
+            browser_access.notify_browser(turn,starting=True)
         if compact and not claimed["session"]:
             action("update",state="completed",answer="이 기기에서 압축할 대화 문맥이 없습니다.")
             return
@@ -227,7 +230,6 @@ def execute(db_path, root, turn, rpc_type=Rpc):
             "command":sys.executable,"args":[str(Path(__file__).with_name("phone_tool.py").resolve()),
                                              str(Path(db_path).resolve()),turn["id"],base["runner"]],
             "tool_timeout_sec":200,"default_tools_approval_mode":"approve"}}
-        import browser_access
         if browser_access.TOKEN.exists() and not claimed["scheduled"]:
             params["config"]["mcp_servers.shared_browser"]={
                 "command":sys.executable,"args":[str(Path(__file__).with_name("browser_tool.py").resolve()),turn["id"],base["runner"]],
@@ -420,12 +422,8 @@ def execute(db_path, root, turn, rpc_type=Rpc):
         finished.set()
         if watchdog:
             watchdog.cancel()
-        if not claimed["scheduled"] and Path("/run/browser-control/token").exists():
-            try:
-                import browser_access
-                browser_access.remote({"op":"finish","turn":turn["id"]})
-            except Error:
-                pass
+        if not claimed["scheduled"]:
+            browser_access.notify_browser(turn,starting=False)
         if watcher:
             watcher.join()
         if rpc:

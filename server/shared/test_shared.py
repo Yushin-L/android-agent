@@ -236,6 +236,10 @@ class SharedTest(unittest.TestCase):
             browser_access.reconcile_browser(self.path)
             self.assertEqual([c.args[0] for c in remote.call_args_list],
                              [{"op":"prune","removed":[]},{"op":"finish","turn":orphan}])
+        self.api("update",native=True,runner=self.runner,state="approval",answer="")
+        with patch.object(browser_access,"remote",return_value={"trackedTurns":[]}) as remote:
+            browser_access.reconcile_browser(self.path)
+            self.assertEqual(remote.call_args.args[0],{"op":"protect","turn":self.turn,"chat":self.chat})
         self.api("update",native=True,runner=self.runner,state="completed",answer="done",native_turn="t1")
         with patch.object(browser_access,"remote",return_value={"trackedTurns":[self.turn]}) as remote:
             browser_access.reconcile_browser(self.path)

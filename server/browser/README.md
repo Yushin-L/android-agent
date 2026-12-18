@@ -32,20 +32,23 @@ server/browser/smoke.sh
 
 ## 웹 대화에서 사용
 
-[공유 웹](https://168.107.63.17/shared/)에서 대화를 선택하고 파일 옆 지구본을 누른다. 주소창에 주소나 검색어를 입력하고 페이지 안에서 클릭·한글 입력·드래그한다. 같은 대화의 새 웹 턴이 브라우저 도구를 호출하면 Codex가 조작한다. 사용자가 화면을 클릭하면 해당 턴은 입력을 멈춘다. 다른 브라우저 탭으로 이동하는 동안 화면 전송은 쉬고 돌아오면 이전 탭을 복원한다. 다른 창이 이미 사용 중이면 ‘이 창에서 계속’으로 돌아올 수 있다.
+[공유 웹](https://168.107.63.17/shared/)에서 대화를 선택하고 파일 옆 지구본을 누른다. 주소창에 주소나 검색어를 입력하고 페이지 안에서 클릭·한글 입력·드래그한다. FreeHand가 브라우저 도구를 호출하면 해당 대화의 탭을 조작한다. 사용자가 페이지를 클릭하거나 입력하면 그 대화에서 실행 중인 에이전트의 브라우저 조작만 중단한다. 다른 브라우저 탭으로 이동하는 동안 화면 전송은 쉬고 돌아오면 이전 탭을 복원한다. 다른 창이 이미 사용 중이면 ‘이 창에서 계속’으로 돌아올 수 있다.
 
 운영 경로는 위의 n.eko 방 시험과 별도로 `live.yaml`이 관리한다. n.eko 정식 Google Chrome 기반 이미지에서 샌드박스를 켜고 단일 영속 프로필과 대화별 탭을 사용한다. 웹 패널은 활성 탭의 Chromium screencast에서 새로 그린 프레임을 받는다. 변화가 없으면 다음 프레임을 기다리는 동안 입력을 별도로 처리한다. 조작권과 예전 탭에서 지연된 요청을 검사한 뒤 그 탭에만 입력을 전달한다. 전용 릴레이가 공개 HTTPS 목적지로 연결한다. 외부에서 접근하는 주소는 기존 GitHub 소유자 로그인이 적용되는 공유 웹이다.
 
-패널을 닫거나 다른 대화로 이동한 뒤 5분이 지나면 이전 대화의 탭을 메모리에서 해제한다. 현재 대화의 배경 탭은 마지막 사용 후 15분이 기준이다. Chrome 컨테이너 메모리 사용량이 한도의 75% 이상이면 5초마다 오래된 탭부터 하나씩 추가로 해제한다. 현재 화면, 에이전트가 조작 중인 대화, HTTP 업로드나 Chrome 다운로드가 진행 중인 탭은 보호한다.
+패널을 닫거나 다른 대화·작업 공간으로 이동해도 진행 중인 브라우저 작업은 계속된다. 여러 대화의 에이전트가 각자 페이지를 읽고 입력할 수 있다. 로그인 쿠키와 프로필은 공유하므로 한 대화에서 로그아웃하면 다른 대화에도 영향을 줄 수 있다. 사용자에게 표시하는 화면과 실제 마우스 입력은 한 번에 한 연결만 사용한다.
+
+작업이 끝나면 해당 대화의 조작권을 해제한다. 서버 재시작 등으로 종료 통지가 누락되면 공유 서버가 30초마다 브라우저와 실행 상태를 대조해 정리한다. 패널을 떠나고 에이전트 작업도 끝난 뒤 5분이 지나면 이전 대화의 탭을 메모리에서 해제한다. 현재 대화의 배경 탭은 마지막 사용 후 15분이 기준이다. Chrome 컨테이너 메모리 사용량이 한도의 75% 이상이면 5초마다 오래된 탭부터 하나씩 추가로 해제한다. 현재 화면, 에이전트가 조작 중인 대화, HTTP 업로드나 Chrome 다운로드가 진행 중인 탭은 보호한다.
 
 탭을 다시 선택하면 같은 프로필에서 마지막 주소를 연다. 탭 목록과 선택 상태는 유지되지만 작성 중이던 내용과 페이지 내 상태는 사라질 수 있다. 화면을 보고 있는 중 탭이 충돌하면 다음 화면 요청에서 복구한다. 1분 안에 다시 충돌하면 자동 재시도를 멈춘다. [탭 복원 및 검증 #71](https://github.com/Yushin-L/android-agent/issues/71)
 
-배포에는 #80의 전용 네임스페이스·기본 차단 정책, 노드의 userns seccomp 프로필, 두 네임스페이스에 같은 값으로 생성한 `browser-control` Secret의 `token` 키가 필요하다. 노드의 기존 ARM64 Playwright 시험 이미지로 `server/browser/Dockerfile`을 빌드한다. 웹은 기존 배포 이미지 위에 `server/browser/Dockerfile.shared`를 프로젝트 루트 컨텍스트로 빌드한다. 두 이미지를 k3s에 가져온 후 `live.yaml`과 공유 웹 Deployment의 브라우저 Secret 마운트를 적용한다.
+배포에는 #80의 전용 네임스페이스·기본 차단 정책, 노드의 userns seccomp 프로필, 두 네임스페이스에 같은 값으로 생성한 `browser-control` Secret의 `token` 키가 필요하다. 노드의 기존 ARM64 Playwright 시험 이미지로 `server/browser/Dockerfile`을 빌드한다. 웹 서버는 `server/shared`에서 `Dockerfile`을 빌드해 브라우저 조작권 정리 코드도 포함한다. 두 이미지를 k3s에 가져온 후 `live.yaml`과 공유 웹 Deployment의 브라우저 Secret 마운트를 적용한다.
 
 통합 시험은 기존 공유 서버 소스가 있는 체크아웃에서 다음 명령으로 실행한다. 시험이 임시 DB와 프로필을 생성하고, 두 브라우저 클라이언트와 실제 stdio MCP를 거쳐 화면·탭 복원·권한 회수·한글 입력·드래그·다운로드를 확인한다.
 
 ```sh
 docker run --rm --network none -e NODE_PATH=/opt/driver/node_modules -v "$PWD/server:/suite:ro" --entrypoint node android-agent-browser-test:1.56.1 /suite/browser/tests/lifecycle.cjs
+docker run --rm --network none -e NODE_PATH=/opt/driver/node_modules -v "$PWD/server:/suite:ro" --entrypoint node android-agent-browser-test:1.56.1 /suite/browser/tests/concurrent.cjs
 docker run --rm --network none -e NODE_PATH=/opt/driver/node_modules -v "$PWD/server:/suite:ro" --entrypoint node android-agent-browser-test:1.56.1 /suite/browser/tests/live.cjs
 ```
 

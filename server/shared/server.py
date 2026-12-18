@@ -327,10 +327,12 @@ class Handler(BaseHTTPRequestHandler):
                     self.server.device_login.cancel_session(digest(session))
                     response={}
                     cookie=session_cookie("",0)
-                elif action in ("file_manifest","sync_mkdir","sync_remove","file_rename","file_move","file_info","folder_info","remove_folder"):
+                elif action in ("file_manifest","sync_mkdir","sync_remove","file_rename","file_move","file_info","folder_info","remove_folder","removal_info","remove_entries"):
                     import file_sync
                     if action in ("folder_info","remove_folder"):
                         response=file_sync.folder_info(self.server.db_path.parent,db,data,action=="remove_folder")
+                    elif action in ("removal_info","remove_entries"):
+                        response=file_sync.removal_info(self.server.db_path.parent,db,data,action=="remove_entries")
                     elif action=="file_info":
                         response=file_sync.current(self.server.db_path.parent,db,library.check_space(db,data),data.get("path"))
                     else:

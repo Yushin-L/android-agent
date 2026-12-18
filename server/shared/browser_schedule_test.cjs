@@ -5,13 +5,26 @@ const {createInterface}=require('node:readline');
 const {once}=require('node:events');
 const assert=require('node:assert/strict');
 const {randomUUID}=require('node:crypto');
+const {Room}=require('../browser/room.cjs');
+const {documentReader}=require('../browser/document-tab.cjs');
 (async()=>{
- const fixture=spawn('python3',['browser_fixture.py'],{stdio:['ignore','pipe','inherit']});
- let browser;
+ let browser,room;
+ const controller=require('node:http').createServer(async(req,res)=>{
+  assert.equal(req.headers.authorization,'Bearer report-test');
+  let raw='';for await(const chunk of req)raw+=chunk;
+  try{res.end(JSON.stringify(await room.run(JSON.parse(raw))));}
+  catch(e){res.writeHead(e.status||500);res.end(JSON.stringify({error:e.message}));}
+ });
+ controller.listen(0,'127.0.0.1');await once(controller,'listening');
+ const env={...process.env,TEST_REPORT_BROWSER:'http://127.0.0.1:'+controller.address().port};
+ const fixture=spawn('python3',['browser_fixture.py'],{env,stdio:['ignore','pipe','inherit']});
  try{
   const [line]=await once(createInterface({input:fixture.stdout}),'line');
   const keys=JSON.parse(line),url=keys.origin+'/shared/';
   browser=await chromium.launch({args:['--no-sandbox']});
+  const engine=await browser.newContext();
+  await engine.route('https://existing.test/',route=>route.fulfill({contentType:'text/html',body:'<meta charset="utf-8"><title>기존 탭</title>'}));
+  room=new Room(engine,require('node:path').dirname(keys.db),null,documentReader('report-test',keys.documents));
   const page=await browser.newPage({viewport:{width:1280,height:800}});
   const errors=[];
   page.on('pageerror',e=>errors.push(e.message));
@@ -25,6 +38,12 @@ const {randomUUID}=require('node:crypto');
   await api('create_workspace',{id:space,chat,title:'IT 리서치'});
   await page.goto(url+'?chat='+chat);
   await page.fill('#prompt','보존할 초안');
+  await page.click('#toggleBrowser');
+  await page.locator('#browserTabs [role=tab]').waitFor();
+  await page.fill('#browserURL','https://existing.test/');
+  await page.press('#browserURL','Enter');
+  const existing=page.locator('#browserTabs [title="기존 탭"]');
+  await existing.waitFor();
   const click=name=>page.getByRole('button',{name,exact:true}).click();
   const body=page.locator('#scheduleBody');
   let offline=true;
@@ -75,10 +94,11 @@ db,space,turn=sys.argv[1:]
 root=Path(db).parent
 folder=root/"workspaces"/space/"뉴스"
 folder.mkdir(parents=True)
-(folder/"news.html").write_text('<h1>오늘의 보고서</h1><script>window.unsafe=true</script><img src=x onerror="window.unsafe=true"><a href="javascript:alert(1)">악성 링크</a>')
+(folder/"news.html").write_text('<!doctype html><style>.item{color:rgb(12, 34, 56)}</style><table><tr><td class="item">오늘의 보고서</td></tr></table><script>window.unsafe=true</script><!--'+'x'*(2*1024*1024)+'-->')
 with transaction(db) as conn:
  assert not archive_outputs(root,conn,space,turn,["뉴스/news.html"])
  conn.execute("UPDATE turns SET state='completed',answer='뉴스 3건',rev=rev+1 WHERE id=?",(turn,))
+(folder/"news.html").write_text('<p>이후 변경된 파일</p>')
 `,keys.db,space,run.turn]);
   await body.locator('.runFiles').getByText(/news.html/).waitFor();
   assert(await body.getByText(/echo <script>/).isVisible());
@@ -109,9 +129,29 @@ with transaction(db) as conn:
   assert(await phone.locator('#schedulePanel').evaluate(d=>d.scrollWidth<=d.clientWidth));
   if(require('node:fs').existsSync('/result'))await phone.screenshot({path:'/result/log.png'});
   await tap('결과');
-  await tap('보고서 열기');await phone.getByText('오늘의 보고서').waitFor();
+  await tap('보고서 열기');
+  const cell='table td.item';
+  const mobileCell=phone.frameLocator('#phoneReport').locator(cell);
+  await mobileCell.waitFor();
+  assert.equal(await mobileCell.innerText(),'오늘의 보고서');
+  assert.equal(await mobileCell.evaluate(e=>getComputedStyle(e).color),'rgb(12, 34, 56)');
+  assert.equal(await mobileCell.evaluate(()=>window.unsafe),undefined);
+  assert(!await phone.locator('#schedulePanel').isVisible());
+  const download=phone.locator('#reportDownload');
+  await download.click({trial:true});
+  assert(await phone.locator('#reportBar').evaluate(el=>el.scrollWidth<=el.clientWidth));
+  if(require('node:fs').existsSync('/result'))await phone.screenshot({path:'/result/phone-report.png'});
+  const reportURL=new URL(await phone.locator('#phoneReport').getAttribute('src'),url);
+  const wrong=new URL(reportURL);wrong.searchParams.set('turn',randomUUID());
+  assert.equal((await phone.request.get(wrong.href)).status(),404);
+  assert.equal((await page.request.get(reportURL.href)).status(),403);
+  const originalDownload=await phone.request.get(new URL(await download.getAttribute('href'),url).href);
+  assert.match(originalDownload.headers()['content-disposition'],/attachment/);
+  assert.deepEqual(await originalDownload.body(),await (await phone.request.get(reportURL.href)).body());
+  assert(await phone.evaluate(()=>window.backFromSharedUI()));
+  await phone.locator('#scheduleBody').getByText('뉴스 3건').waitFor();
   assert.equal((await api('list')).scheduleUnread,0);
-  await tap('이전 화면');await tap('이전 화면');await tap('일시 정지');
+  await tap('이전 화면');await tap('일시 정지');
   await phone.getByRole('button',{name:'재개',exact:true}).waitFor();
   assert.equal((await api('schedule_list')).schedules[0].enabled,0);
   await tap('재개');await phone.getByRole('button',{name:'일시 정지',exact:true}).waitFor();
@@ -119,12 +159,41 @@ with transaction(db) as conn:
   console.log('PASS paired phone deep link, report, synchronized read and native pause/resume bridge');
   if(await body.getByText('새로고침').isVisible())await click('새로고침');
   await click('보고서 열기');
-  await page.getByText('오늘의 보고서').waitFor();
-  assert.equal(await body.locator('script,img,a[href]').count(),0);
-  await page.keyboard.press('Escape');await click('이어서 대화하기');
+  const verifyReport=async(view,owner)=>{
+   const tab=view.locator('#browserTabs [aria-selected=true][title="news.html"]');
+   await tab.waitFor();
+   const key=await tab.getAttribute('data-id');
+   const original=room.pages.get(key).frameLocator('iframe').locator(cell);
+   await original.waitFor({timeout:8000});
+   assert.equal(await original.innerText(),'오늘의 보고서');
+   assert.equal(await original.evaluate(e=>getComputedStyle(e).color),'rgb(12, 34, 56)');
+   assert(!await view.locator('#schedulePanel').isVisible());
+   assert.equal(await view.evaluate(()=>window.unsafe),undefined);
+   const href=new URL(await view.locator('#browserOriginal').getAttribute('href'),url);
+   assert.equal(href.searchParams.get('space'),space);
+   assert.equal(href.searchParams.get('id'),reportURL.searchParams.get('id'));
+   assert.equal(room.chats[owner].selected,key);
+   await view.locator('#reportBack').click({trial:true});
+   if(require('node:fs').existsSync('/result'))await view.screenshot({path:'/result/web-report.png'});
+  };
+  await verifyReport(page,chat);
+  assert.equal(await page.locator('#browserTabs [role=tab]').count(),2);
+  assert.equal(await existing.getAttribute('aria-selected'),'false');
+  assert.equal(await page.inputValue('#prompt'),'보존할 초안');
+  await page.click('#reportBack');await click('이어서 대화하기');
   await page.waitForFunction(old=>new URL(location.href).searchParams.get('chat')!==old,chat);
   assert.equal((await api('list')).chats.length,2);
   await page.locator('#messages').getByText('뉴스 3건').waitFor();
+  const other=randomUUID(),otherChat=randomUUID();
+  await api('create_workspace',{id:other,chat:otherChat,title:'다른 공간'});
+  await page.goto(url+'?chat='+otherChat+'&scheduleId='+s.id+'&scheduleRun='+run.turn);
+  await click('보고서 열기');
+  await verifyReport(page,run.chat);
+  assert.equal(new URL(page.url()).searchParams.get('chat'),otherChat);
+  assert.equal((await api('list')).chats.length,3);
+  await page.click('#reportBack');
+  await body.getByText('뉴스 3건').waitFor();
+  console.log('PASS large original HTML, table and CSS, isolated phone, same and cross-workspace browser, return to run');
   await page.reload();await page.goto(url+'?chat='+chat);
   await page.waitForFunction(()=>document.querySelector('#prompt').value==='보존할 초안');
   await page.setViewportSize({width:360,height:720});await page.emulateMedia({colorScheme:'dark'});
@@ -159,5 +228,5 @@ with transaction(sys.argv[1]) as db:
   console.log('PASS chat proposal, cancel without saving and explicit registration');
   assert.deepEqual(errors,[]);
   console.log('PASS CRUD, manual run, report safety, history handoff, draft, keyboard, 360px dark mobile form');
- }finally{await browser?.close();fixture.kill();}
+ }finally{controller.close();await browser?.close();fixture.kill();}
 })().catch(e=>{console.error(e);process.exitCode=1;});

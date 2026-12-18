@@ -50,7 +50,12 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control","no-store")
         self.send_header("Referrer-Policy","no-referrer")
         self.send_header("X-Content-Type-Options","nosniff")
-        if route == "/shared/terminal-frame.html":
+        if route == "/shared/report":
+            # A paired phone renders the original document in an opaque WebView
+            # frame. It must never run with the app's cookies or scripting rights.
+            self.send_header("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; frame-ancestors 'self'; base-uri 'none'; form-action 'none'")
+            self.send_header("Cross-Origin-Resource-Policy","same-origin")
+        elif route == "/shared/terminal-frame.html":
             # xterm generates font metrics and cell styles inside this same-origin frame.
             self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'self'; base-uri 'none'; form-action 'none'")
         else:
@@ -118,6 +123,13 @@ class Handler(BaseHTTPRequestHandler):
                     library.parts(data.get("path"))
                 else:
                     row=dict(library.revision(db,data))
+                    if mode=="report":
+                        require(role=="phone","연결된 휴대폰이 필요합니다.",403)
+                        require(Path(row["path"]).suffix.lower() in (".htm",".html"),"HTML 보고서가 아닙니다.",415)
+                        require(db.execute("""SELECT 1 FROM schedule_runs r JOIN schedules s ON s.id=r.schedule
+                            JOIN turn_files f ON f.turn=r.turn WHERE r.turn=? AND s.space=? AND s.deleted=0
+                            AND f.file=?""",(data.get("turn"),row["space"],row["id"])).fetchone(),
+                            "해당 실행의 보고서가 없습니다.",404)
             if mode=="upload":
                 size=int(self.headers.get("Content-Length",-1))
                 # A regular upload needs both an immutable version and a working copy.
@@ -136,7 +148,10 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(200,json.dumps(result,ensure_ascii=False).encode())
             else:
                 with (library.objects(root)/row["hash"]).open("rb") as src:
-                    self.reply(200,src,"application/octet-stream",filename=Path(row["path"]).name,stream_size=row["size"])
+                    if mode=="report":
+                        self.reply(200,src,"text/html; charset=utf-8",stream_size=row["size"])
+                    else:
+                        self.reply(200,src,"application/octet-stream",filename=Path(row["path"]).name,stream_size=row["size"])
         except Error as error:
             self.reply(error.status,json.dumps({"error":str(error)}).encode())
         except (OSError,ValueError):
@@ -146,7 +161,7 @@ class Handler(BaseHTTPRequestHandler):
         path=urlsplit(self.path).path
         if path.rstrip("/") in ("/shared/manual-chrome","/shared/manual-chrome/vnc.html"):
             return self.redirect("/shared/?browser=1")
-        if path in ("/shared/file","/shared/preview","/shared/media"):
+        if path in ("/shared/file","/shared/preview","/shared/media","/shared/report"):
             return self.file_request(path.rsplit("/",1)[1])
         if path in ("/shared/auth/github/start",CALLBACK):
             return self.github(path)

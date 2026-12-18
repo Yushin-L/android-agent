@@ -27,6 +27,7 @@
 - 무인 실행은 서버의 Ubuntu FreeHand 모델 계정과 해당 공간의 모델 설정을 사용한다. 최대 2개를 동시에 실행한다. 회차당 실행 시간은 10분, 모델 호출은 16회로 제한한다. 금액 기준의 과금 상한은 아니다.
 - 공개 페이지는 호스팅된 웹 검색으로 조사한다. 셸 네트워크, 등록한 인증정보 주입, 폰·브라우저 제어, 위임과 외부 게시 도구는 제공하지 않는다. 셸은 작업 공간을 읽기 전용으로 열고 회차별 임시 경로 `/output/`에 결과물을 만든다. 실행이 완료되면 서버가 결과물을 작업 공간에 저장한다. 최상위 숨김 경로는 `.shared-inputs` 외에 노출하지 않는다. 모델에 전달하면 안 되는 자료는 같은 작업 공간에 두지 않는다.
 - 작업 지시에서 결과 경로를 지정할 수 있다. 예를 들어 “전날 날짜로 뉴스/YYYY-MM-DD.html에 저장”이라고 쓰면 `뉴스/` 아래에 보고서를 만든다. 기본 위치는 작업 공간 최상위다. 같은 이름이 있으면 `보고서 (2).html`처럼 번호를 붙인다. 결과 화면에 실제 저장 경로와 해당 버전이 남는다. 숨김 경로, 링크, 스킬과 지침 파일은 예약 결과로 저장하지 않는다.
+- **보고서 열기**는 해당 회차의 HTML 버전을 사용한다. 웹에서는 현재 작업 공간이 같으면 선택한 대화의 브라우저에 탭을 열고, 다른 공간이면 실행 회차의 브라우저를 사용한다. 공유 브라우저의 문서 메모리 한도(50 MiB)는 유지된다. Android는 연결된 폰의 내장 브라우저에서 원본을 격리해 표시하며 보고서의 스크립트와 외부 리소스는 차단한다. 앱에서도 서식을 유지하려면 CSS와 이미지를 HTML 안에 포함한다. **← 실행 결과**에서 원본을 다운로드할 수 있다.
 - `notify`는 모든 결과(`all`, 기본값), 실패·결과 미상(`attention`), 여기에 모델이 근거와 함께 `[중요]`로 표시한 결과를 포함하는 `important`, 끄기(`off`) 중 선택한다. 정책과 관계없이 이력은 남는다. 웹과 앱의 읽음 상태를 공유한다. Android 시스템 알림은 연결 서비스가 서버 수신함을 조회할 때 게시한다. 서비스가 멈추면 재연결까지 지연되며 FCM은 사용하지 않는다.
 - 로컬 검증은 임시 DB, Responses 대역과 실제 FreeHand·bubblewrap을 사용한다. `test_schedules.py`, `test_freehand.py`, `browser_schedule_test.cjs`에서 일정, 오류 처리, 보고서 보관과 화면을 확인한다. 실시간 뉴스의 품질과 절전 중 알림 도착은 별도로 확인해야 한다.
 
@@ -147,6 +148,7 @@ Bash 명령과 하위 프로그램은 키 원문을 읽고 다른 서버로 보�
 ```sh
 python3 -m unittest discover -s server/shared -v
 docker run --rm --network none -v "$PWD/server/shared:/suite:ro" --entrypoint node android-agent-browser-test:1.56.1 /suite/browser_test.cjs
+docker run --rm --network none --shm-size 384m -w /suite/shared -v "$PWD/server:/suite:ro" --entrypoint node android-agent-browser-credential-test:1 browser_schedule_test.cjs
 docker run --rm --network none -v "$PWD/server/shared:/suite:ro" --entrypoint node android-agent-browser-test:1.56.1 /suite/browser_scroll_test.cjs
 ```
 

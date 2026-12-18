@@ -189,10 +189,14 @@ async function main(){
   const heading=documentPage.frameLocator('iframe').locator('h1[data-loaded=yes]');
   await heading.waitFor();
   assert.equal(await heading.evaluate(h=>getComputedStyle(h).color),'rgb(11, 22, 33)');
+  // The panel's delayed resize rotates the lease. Claim only after it reaches Chrome.
+  const screenSize=await page.locator('#browserScreen').evaluate(el=>[el.clientWidth,el.clientHeight]);
+  await documentPage.waitForFunction(([w,h])=>innerWidth===w&&innerHeight===h,screenSize,{timeout:5000});
   const turnScope={turn:k.turn,runner:k.runner};
   const claim=await owner.request.post(origin+'/internal/browser',{data:{...turnScope,op:'claim'}});
   const observed=await owner.request.post(origin+'/internal/browser',{data:{...turnScope,...await claim.json(),op:'frame'}});
   const documentFrame=await observed.json();
+  assert.equal(observed.status(),200,documentFrame.error);
   assert.equal(documentFrame.tab,fileId);assert.ok(documentFrame.image.length>100);
   await room.run({op:'finish',turn:k.turn});
   assert.equal((await fetch('http://127.0.0.1:8783/document')).status,403);

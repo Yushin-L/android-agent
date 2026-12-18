@@ -85,24 +85,46 @@ with transaction(sys.argv[1]) as conn:
   await body.locator('summary').filter({hasText:'명령 실행'}).click();
   await body.getByText(/echo <script>/).waitFor();
   assert.equal(await body.locator('script').count(),0);
+  const answer=[
+   '## 뉴스 3건','','- **주요 기사** [출처](https://example.com/news)',
+   '- [보관된 보고서](./뉴스/news.html) · [누락](missing.html)','',
+   '| 분야 | 매체 | 날짜 | 순위 | 요약 |','|---|---|---|---:|---|','| AI | 예시 | 오늘 | 1 | 기사 |','',
+   '~~~js','const value = "'+'x'.repeat(120)+'";','~~~','',
+   '<script>window.unsafe=true</script> [위험](javascript:alert) [차단](../private)'
+  ].join('\n');
+  async function checkAnswer(view){
+   const result=view.locator('#scheduleBody .message.agent');
+   await result.locator('h2').waitFor();
+   assert.equal(await result.locator('h2').innerText(),'뉴스 3건');
+   assert.equal(await result.locator('li strong').innerText(),'주요 기사');
+   assert.equal(await result.locator('td.align-right').innerText(),'1');
+   assert.equal(await result.locator('pre code.language-js').count(),1);
+   assert.equal(await result.getByRole('button',{name:'코드 복사'}).count(),1);
+   assert.equal(await result.locator('a').count(),2);
+   const source=result.getByRole('link',{name:'출처'});
+   assert.equal(await source.getAttribute('href'),'https://example.com/news');
+   assert.equal(await source.getAttribute('rel'),'noopener noreferrer');
+   assert.equal(await result.locator('script,img,[style]').count(),0);
+   assert(await view.locator('#schedulePanel').evaluate(el=>el.scrollWidth<=el.clientWidth));
+  }
   execFileSync('python3',['-c',`
 import sys
 from pathlib import Path
 from store import transaction
 from library import archive_outputs
-db,space,turn=sys.argv[1:]
+db,space,turn,answer=sys.argv[1:]
 root=Path(db).parent
 folder=root/"workspaces"/space/"뉴스"
 folder.mkdir(parents=True)
 (folder/"news.html").write_text('<!doctype html><style>.item{color:rgb(12, 34, 56)}</style><table><tr><td class="item">오늘의 보고서</td></tr></table><script>window.unsafe=true</script><!--'+'x'*(2*1024*1024)+'-->')
 with transaction(db) as conn:
  assert not archive_outputs(root,conn,space,turn,["뉴스/news.html"])
- conn.execute("UPDATE turns SET state='completed',answer='뉴스 3건',rev=rev+1 WHERE id=?",(turn,))
+ conn.execute("UPDATE turns SET state='completed',answer=?,rev=rev+1 WHERE id=?",(answer,turn))
 (folder/"news.html").write_text('<p>이후 변경된 파일</p>')
-`,keys.db,space,run.turn]);
+`,keys.db,space,run.turn,answer]);
   await body.locator('.runFiles').getByText(/news.html/).waitFor();
   assert(await body.getByText(/echo <script>/).isVisible());
-  await click('결과');await body.getByText('뉴스 3건').waitFor();
+  await click('결과');await checkAnswer(page);
   const phone=await browser.newPage({viewport:{width:360,height:720}});
   phone.on('pageerror',e=>errors.push(e.message));
   phone.setDefaultTimeout(12000);
@@ -129,7 +151,9 @@ with transaction(db) as conn:
   assert(await phone.locator('#schedulePanel').evaluate(d=>d.scrollWidth<=d.clientWidth));
   if(require('node:fs').existsSync('/result'))await phone.screenshot({path:'/result/log.png'});
   await tap('결과');
-  await tap('보고서 열기');
+  await checkAnswer(phone);
+  if(require('node:fs').existsSync('/result'))await phone.screenshot({path:'/result/result-markdown.png'});
+  await phone.getByRole('link',{name:'보관된 보고서'}).click();
   const cell='table td.item';
   const mobileCell=phone.frameLocator('#phoneReport').locator(cell);
   await mobileCell.waitFor();
@@ -187,7 +211,8 @@ with transaction(db) as conn:
   const other=randomUUID(),otherChat=randomUUID();
   await api('create_workspace',{id:other,chat:otherChat,title:'다른 공간'});
   await page.goto(url+'?chat='+otherChat+'&scheduleId='+s.id+'&scheduleRun='+run.turn);
-  await click('보고서 열기');
+  await checkAnswer(page);
+  await body.getByRole('link',{name:'보관된 보고서'}).click();
   await verifyReport(page,run.chat);
   assert.equal(new URL(page.url()).searchParams.get('chat'),otherChat);
   assert.equal((await api('list')).chats.length,3);

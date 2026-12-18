@@ -294,7 +294,6 @@ function answerFilePath(url,owner){
   return parts.join('/');
  }catch{return null;}
 }
-markdown.validateLink=url=>/^(https?:\/\/|mailto:)/i.test(url)||answerFilePath(url,space)!==null;
 function copyButton(label,text){
  const button=document.createElement('button');
  button.type='button';button.className='copyButton';button.textContent=label;
@@ -305,13 +304,16 @@ function copyButton(label,text){
  };
  return button;
 }
-function renderAnswer(node,text){
- node.innerHTML=markdown.render(text);
- const owner=space;
+function renderAnswer(node,text,{owner=space,fileLink}={}){
+ // A scheduled result can belong to a workspace other than the selected chat.
+ const parser=Object.create(markdown);
+ parser.validateLink=url=>/^(https?:\/\/|mailto:)/i.test(url)||answerFilePath(url,owner)!==null;
+ node.innerHTML=parser.render(text);
  for(const link of node.querySelectorAll('a[href]')){
   const path=answerFilePath(link.getAttribute('href'),owner);
   if(path===null){link.target='_blank';link.rel='noopener noreferrer';continue;}
   link.className='answerFile';link.title=path;
+  if(fileLink){fileLink(link,path);continue;}
   const target=new URL(location.href);
   target.searchParams.set('space',owner);target.searchParams.set('chat',chat);target.searchParams.set('entry',path);
   link.href=target.href;

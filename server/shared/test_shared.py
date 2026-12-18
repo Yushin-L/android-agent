@@ -332,6 +332,49 @@ class SharedTest(unittest.TestCase):
             self.assertEqual(file_sync.manifest(root,db,args)["nodes"]["자료/사진.txt"]["kind"],"gone")
             self.assertEqual(library.revision(db,dict(space=self.space,id=original))["size"],5)
 
+    def test_batch_removal(self):
+        import file_sync,library
+        root=self.path.parent
+        tree=root/"workspaces"/self.space
+        (tree/"자료").mkdir(parents=True)
+        (tree/"자료/파일").write_text("old")
+        (tree/"파일").write_text("keep")
+        args=dict(space=self.space,paths=["자료/파일","자료","파일","파일"])
+        with transaction(self.path) as db:
+            def preview(paths):
+                return file_sync.removal_info(root,db,dict(args,paths=paths))
+            def remove(info):
+                return file_sync.removal_info(root,db,dict(args,base=info["token"]),True)
+            for invalid in ([],[""],["../파일"],[".git"],["파일","missing"]):
+                with self.assertRaises(Error):preview(invalid)
+            initial=preview(args["paths"])
+            self.assertEqual(initial["paths"],["자료","파일"])
+            self.assertEqual(initial["count"],1)
+            original=file_sync.current(root,db,self.space,"자료/파일")["token"]
+            (tree/"자료/파일").write_text("changed")
+            with self.assertRaises(Error):remove(initial)
+            self.assertEqual((tree/"파일").read_text(),"keep")
+            (tree/"자료"/"link").symlink_to(tree/"파일")
+            with self.assertRaises(Error):preview(args["paths"])
+            (tree/"자료"/"link").unlink()
+            (tree/"자료"/".hidden").touch()
+            with self.assertRaises(Error):preview(args["paths"])
+            (tree/"자료"/".hidden").unlink()
+            current=preview(args["paths"])
+            rename=file_sync.os.rename
+            def fail_second(src,dst,**kwargs):
+                if src=="파일":raise OSError("fixture")
+                return rename(src,dst,**kwargs)
+            with patch.object(file_sync.os,"rename",side_effect=fail_second):
+                with self.assertRaises(OSError):remove(current)
+            self.assertEqual((tree/"자료/파일").read_text(),"changed")
+            self.assertEqual((tree/"파일").read_text(),"keep")
+            remove(current)
+            self.assertEqual(list(tree.iterdir()),[])
+            nodes=file_sync.manifest(root,db,args)["nodes"]
+            for path in args["paths"]:self.assertEqual(nodes[path]["kind"],"gone")
+            self.assertEqual(library.revision(db,dict(space=self.space,id=original))["size"],3)
+
     def test_multi_move(self):
         import file_sync,library
         from unittest.mock import patch

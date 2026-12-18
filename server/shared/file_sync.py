@@ -122,21 +122,26 @@ def rename(root,db,data):
         return {"path":dest}
 
 
+def selected_roots(paths):
+    """Apply a selection to each subtree only once, regardless of selection order."""
+    require(isinstance(paths,list) and paths,"항목을 선택해 주세요")
+    for path in paths:library.parts(path)
+    selected=set(paths)
+    for path in dict.fromkeys(paths):
+        *parents,name=path.split("/")
+        if not any("/".join(parents[:i+1]) in selected for i in range(len(parents))):
+            yield parents,name,path
+
+
 def move(root,db,data):
     """Move selected roots into an existing directory without overwriting entries."""
     space=library.check_space(db,data)
     idle_ubuntu(db,space)
     target=data.get("target")
     directory=library.parts(target,folder=True)
-    paths=data.get("paths")
-    require(isinstance(paths,list) and paths,"이동할 항목을 선택해 주세요")
-    for path in paths:library.parts(path)
-    selected=set(paths)
     sources=[]
     names=set()
-    for path in dict.fromkeys(paths):
-        *parents,name=path.split("/")
-        if any("/".join(parents[:i+1]) in selected for i in range(len(parents))):continue
+    for parents,name,path in selected_roots(data.get("paths")):
         require(target!=path and not target.startswith(path+"/"),"폴더를 자기 자신이나 하위 폴더로 이동할 수 없습니다",409)
         require(name not in names,"선택한 항목의 이름이 겹칩니다 · "+name,409)
         names.add(name)
@@ -164,17 +169,23 @@ def move(root,db,data):
 
 
 def folder_info(root,db,data,remove=False):
-    """Guard recursive removal with the versions the user actually confirmed."""
+    return removal_info(root,db,dict(data,paths=[data.get("path")]),remove,folder_only=True)
+
+
+def removal_info(root,db,data,remove=False,folder_only=False):
+    """Confirm all roots and descendants against a single version fingerprint."""
     import hashlib
     import json
-    import shutil
     space=library.check_space(db,data)
     idle_ubuntu(db,space)
-    path=data.get("path")
-    *parents,name=library.parts(path)
+    roots=list(selected_roots(data.get("paths")))
     rows=[]
     def visit(fd,prefix):
-        for entry in sorted(os.listdir(fd)):
+        entries=sorted(os.listdir(fd))
+        if entries:
+            require(os.access(".",os.W_OK|os.X_OK,dir_fd=fd),"하위 항목을 삭제할 권한이 없습니다 · "+prefix,409)
+        for entry in entries:
+            require(not entry.startswith("."),"숨김 항목이 있는 폴더는 삭제할 수 없습니다 · "+prefix,409)
             child=prefix+"/"+entry
             library.parts(child)
             row=node(root,db,space,child,fd,entry)
@@ -186,16 +197,41 @@ def folder_info(root,db,data,remove=False):
         child=os.open(entry,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=fd)
         try:visit(child,prefix)
         finally:os.close(child)
-    with library.folder_fd(root,space,parents) as fd:
-        top=node(root,db,space,path,fd,name)
-        require(top["kind"]=="dir","폴더가 변경되었습니다",409)
-        rows.append((path,top["token"]))
-        descend(fd,name,path)
-        key=hashlib.sha256(json.dumps(rows).encode()).hexdigest()
-        if remove:
-            require(data.get("base")==key,"폴더 내용이 변경되었습니다. 다시 확인해 주세요",409)
-            hidden=".sync-deleted-"+uuid.uuid4().hex
-            os.rename(name,hidden,src_dir_fd=fd,dst_dir_fd=fd)
+    for parents,name,path in roots:
+        with library.folder_fd(root,space,parents) as fd:
+            top=node(root,db,space,path,fd,name)
+            if folder_only:require(top["kind"]=="dir","폴더가 변경되었습니다",409)
+            require(top["kind"] in ("dir","file"),"삭제할 항목이 변경되었습니다 · "+path,409)
+            rows.append((path,top["token"]))
+            if top["kind"]=="dir":descend(fd,name,path)
+    key=hashlib.sha256(json.dumps(rows).encode()).hexdigest()
+    if remove:
+        require(data.get("base")==key,"항목이 변경되었습니다. 다시 확인해 주세요",409)
+        stage_removal(root,db,space,roots,rows)
+    return {"token":key,"count":len(rows)-len(roots),"paths":[path for _,_,path in roots]}
+
+
+def stage_removal(root,db,space,roots,rows):
+    """Keep the originals recoverable until every rename and index update succeeds."""
+    import shutil
+    staged=[]
+    with library.folder_fd(root,space,[]) as dest:
+        hidden=".sync-deleted-"+uuid.uuid4().hex
+        os.mkdir(hidden,0o700,dir_fd=dest)
+        stage=os.open(hidden,os.O_DIRECTORY|os.O_RDONLY|os.O_NOFOLLOW,dir_fd=dest)
+        try:
+            for parents,name,_ in roots:
+                key=str(len(staged))
+                with library.folder_fd(root,space,parents) as src:
+                    os.rename(name,key,src_dir_fd=src,dst_dir_fd=stage)
+                staged.append((parents,name,key))
             for child,_ in rows:absent(db,space,child)
-            shutil.rmtree(root/"workspaces"/space/("/".join([*parents,hidden])))
-        return {"token":key,"count":len(rows)-1}
+        except Exception:
+            for parents,name,key in reversed(staged):
+                with library.folder_fd(root,space,parents) as src:
+                    os.rename(key,name,src_dir_fd=stage,dst_dir_fd=src)
+            os.rmdir(hidden,dir_fd=dest)
+            raise
+        finally:
+            os.close(stage)
+        shutil.rmtree(root/"workspaces"/space/hidden)

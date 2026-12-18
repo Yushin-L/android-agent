@@ -5,6 +5,8 @@
  let workspace='',conversation='',cursor='',selected=null,page=1,pages=1,source=false,preview=null,serial=0,objectUrl='';
  const small=matchMedia('(max-width:799px)');
  const expanded=new Set(['']),marked=new Set();
+ let picking=false,multiple=false;
+ const batch=$('fileBatch');
  let selectionAnchor='',moveDrag=null,hoverPath=null,hoverTimer;
  let directories=new Map(),treeRequest=0,refreshing=false,searchTimer;
  const divider=$('fileDivider');
@@ -53,6 +55,7 @@
   e.preventDefault();preferredWidth=sizePanel(widths[e.key]);sessionStorage.setItem('shared.fileWidth',preferredWidth);
  };
  function reset(){
+  batch.close();
   dismissMenu(false);
   clearTimeout(searchTimer);serial++;treeRequest++;refreshing=false;selected=null;preview=null;sizePanel();
   $('treeTools').hidden=false;$('detailTools').hidden=true;
@@ -60,6 +63,7 @@
   $('filePreview').replaceChildren();$('fileDetail').hidden=true;$('fileList').hidden=false;$('fileStatus').textContent='';
  }
  function close(){
+  clearSelection();
   reset();$('filePanel').hidden=true;controls();$('toggleFiles').focus();
  }
  function show(){window.hideSharedTerminal?.();$('filePanel').hidden=false;controls(); }
@@ -68,7 +72,7 @@
   $('attachFile').disabled=!chatId;
   conversation=chatId;
   if(workspace===id)return;
-  workspace=id;cursor='';marked.clear();selectionAnchor='';endMove();expanded.clear();expanded.add('');directories.clear();$('fileSearch').value='';reset();
+  workspace=id;cursor='';clearSelection();endMove();expanded.clear();expanded.add('');directories.clear();$('fileSearch').value='';reset();
   if(!id){close();return;}
   if(!$('filePanel').hidden)list();
  };
@@ -94,9 +98,18 @@
  }
  function visibleItems(){return Array.from(tree.querySelectorAll('[role=treeitem]'));}
  function markOnly(path){
+  picking=multiple=false;
   marked.clear();if(path)marked.add(path);selectionAnchor=cursor=path;
  }
+ function clearSelection(startPicking=false){
+  picking=startPicking;multiple=false;marked.clear();selectionAnchor='';paintSelection();
+ }
  function paintSelection(){
+  const active=picking||(multiple&&marked.size>0);
+  $('fileFilter').hidden=active;$('fileSelection').hidden=!active;
+  $('selectionCount').textContent=marked.size+'개 선택';
+  $('moveSelection').disabled=$('deleteSelection').disabled=!marked.size;
+  tree.classList.toggle('selecting',picking);
   for(const item of visibleItems()){
    const path=item.dataset.path;
    item.tabIndex=path===cursor?0:-1;
@@ -104,10 +117,15 @@
   }
  }
  function selectRow(path,event){
-  const toggle=event.ctrlKey||event.metaKey;
+  const toggle=event.ctrlKey||event.metaKey||(picking&&!event.shiftKey&&(event.type==='click'||event.key===' '));
   if(!path||(!toggle&&!event.shiftKey))return false;
-  const paths=visibleItems().map(item=>item.dataset.path).filter(Boolean);
+  // Expanding a folder should not implicitly include it when picking its children.
+  const withinFolder=!multiple&&!picking&&cursor&&path.startsWith(cursor+'/');
+  if(withinFolder)marked.clear();
+  multiple=true;
   if(event.shiftKey){
+   const paths=visibleItems().map(item=>item.dataset.path).filter(Boolean);
+   if(withinFolder)selectionAnchor=paths.find(p=>p.startsWith(cursor+'/'));
    let start=paths.indexOf(selectionAnchor),end=paths.indexOf(path);
    if(start<0){start=paths.indexOf(cursor);if(start<0)start=0;selectionAnchor=paths[start];}
    if(!toggle)marked.clear();
@@ -120,7 +138,7 @@
  }
  function activate(path,isFolder){
   markOnly(path);
-  if(!isFolder){open(path);return;}
+  if(!isFolder){paintSelection();open(path);return;}
   if($('fileSearch').value.trim()){window.showWorkspaceEntry(workspace,path);return;}
   if(expanded.has(path))expanded.delete(path);else expanded.add(path);
   drawList(true);refreshTree(false,true);
@@ -140,6 +158,13 @@
   link.download=path.split('/').pop();link.click();
  }
  function showMenu(item,path,isFolder,x,y){
+  if(marked.has(path)&&marked.size>1){
+   openMenu(item,'선택한 항목 작업',x,y,[
+    ['선택 항목 이동',()=>batchDialog(false)],
+    ['선택 항목 삭제',()=>batchDialog(true),'danger']
+   ]);
+   return;
+  }
   const owner=workspace,chat=conversation;
   const actions=[];
   const name=path.split('/').pop(), relative=path||'.';
@@ -229,8 +254,10 @@
   const nodes=Array.from(tree.querySelectorAll('[role=treeitem]')),index=nodes.indexOf(item);
   let next;
   if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='a'){
-   e.preventDefault();for(const node of nodes)if(node.dataset.path)marked.add(node.dataset.path);paintSelection();return;
+   e.preventDefault();multiple=true;for(const node of nodes)if(node.dataset.path)marked.add(node.dataset.path);paintSelection();return;
   }
+  if(e.key==='Delete'&&marked.size){e.preventDefault();if(!e.repeat)batchDialog(true);return;}
+  if(e.key===' '&&(picking||e.ctrlKey||e.metaKey)){e.preventDefault();selectRow(path,e);return;}
   if(e.key==='ContextMenu'||(e.key==='F10'&&e.shiftKey)){e.preventDefault();const box=item.firstElementChild.getBoundingClientRect();showMenu(item,path,opened!==null,box.left,box.bottom);return;}
   switch(e.key){
    case 'ArrowDown':next=nodes[index+1];break;
@@ -247,7 +274,11 @@
    default:return;
   }
   e.preventDefault();
-  if(next){if(!selectRow(next.dataset.path,e))markOnly(next.dataset.path);paintSelection();next.focus();}
+  if(next){
+   if(picking&&!e.shiftKey)cursor=next.dataset.path;
+   else if(!selectRow(next.dataset.path,e))markOnly(next.dataset.path);
+   paintSelection();next.focus();
+  }
  };
  async function refreshTree(background=false,alreadyDrawn=false){
   if(background&&(refreshing||moveDrag))return;
@@ -445,6 +476,7 @@
  $('toggleFiles').onclick=()=>{if($('filePanel').hidden){show();list();}else close();};
  $('backFiles').onclick=returnToTree;$('reloadFiles').onclick=()=>refreshTree();
  $('fileSearch').oninput=()=>{
+  clearSelection();
   clearTimeout(searchTimer);treeRequest++;refreshing=false;
   if(!$('fileSearch').value.trim()){drawList();refreshTree();return;}
   tree.replaceChildren();$('fileStatus').textContent='검색 중…';
@@ -542,7 +574,121 @@
   $('fileStatus').textContent=[result,...errors.slice(0,3),...(errors.length>3?['외 '+(errors.length-3)+'건 실패']:[])].join(' · ');
  }
  const panel=$('filePanel');
- panel.querySelector('.panelBody').addEventListener('contextmenu',e=>{
+ $('selectFiles').onclick=()=>{
+  clearSelection(true);tree.querySelector('[tabindex="0"]')?.focus({preventScroll:true});
+ };
+ $('clearSelection').onclick=()=>{clearSelection();$('selectFiles').focus({preventScroll:true});};
+ $('moveSelection').onclick=()=>batchDialog(false);
+ $('deleteSelection').onclick=()=>batchDialog(true);
+ $('batchCancel').onclick=()=>batch.close();
+ function batchDialog(removing){
+  if(!marked.size||batch.open)return;
+  const owner=workspace,paths=[...marked],apply=$('batchApply'),entries=$('batchEntries'),note=$('batchNote');
+  const fields={space:owner,paths},excluded=new Set(paths);
+  const title=$('batchTitle');
+  title.textContent=paths.length+'개 항목 '+(removing?'삭제':'이동');
+  apply.textContent=removing?'삭제':'여기로 이동';apply.className=removing?'danger':'primary';
+  $('batchCancel').disabled=false;entries.inert=false;
+  batch.showModal();
+  let request=0;
+  const active=()=>batch.open&&owner===workspace&&apply.onclick===submit;
+  let target='',preview;
+  async function load(dir){
+   const ticket=++request;
+   apply.disabled=true;entries.replaceChildren();note.textContent='확인하는 중…';
+   try{
+    if(removing){
+     preview=await api('removal_info',fields);
+     if(!active())return;
+     title.textContent=preview.paths.length+'개 항목 삭제';
+     note.textContent='웹과 폰에서 아래 항목을 삭제할까요?'+(preview.count?' 하위 항목 '+preview.count+'개도 삭제됩니다.':'');
+     for(const path of preview.paths)entries.append(textNode('p',path));
+    }else{
+     const result=await api('files',{space:owner,path:dir});
+     if(!active()||ticket!==request)return;
+     target=dir;note.textContent=dir||'최상위 폴더';
+     if(dir)entries.append(button('↑ 상위 폴더',()=>load(parent(dir))));
+     for(const row of result.entries){
+      if(!row.folder)continue;
+      const path=child(dir,row.name);
+      if(excluded.has(path))continue;
+      entries.append(button(row.name,()=>load(path)));
+     }
+    }
+    entries.scrollTop=0;apply.disabled=false;
+   }catch(error){if(active()&&ticket===request)note.textContent=error.message;}
+  }
+  async function submit(){
+   if(!active()||apply.disabled)return;
+   apply.disabled=true;$('batchCancel').disabled=true;entries.inert=true;
+   try{
+    if(!removing){
+     await moveEntries({owner,paths},target,note);
+     if(active())batch.close();
+     return;
+    }
+    note.textContent='삭제하는 중…';
+    await api('remove_entries',{...fields,base:preview.token});
+    if(owner!==workspace)return;
+    if(active()){batch.close();clearSelection();}
+    await refreshTree();
+    if(owner===workspace)$('fileStatus').textContent=preview.paths.length+'개 항목을 삭제했습니다.';
+   }catch(error){
+    if(!active())return;
+    note.textContent=error.message;$('batchCancel').disabled=false;entries.inert=false;
+   }
+  }
+  apply.onclick=submit;
+  load('');
+ }
+ // Keep native drag-and-drop on rows. Start a range in the gutter, with Ctrl,
+ // or on an unchecked row while the explicit selection mode is active.
+ const body=panel.querySelector('.panelBody');
+ body.addEventListener('mousedown',e=>{
+  if(e.button!==0||$('fileList').hidden||e.target.closest('button,input,.filebar'))return;
+  const row=e.target.closest('.fileEntry'),add=e.ctrlKey||e.metaKey;
+  if(row&&!add&&(!picking||marked.has(row.parentElement.dataset.path)))return;
+  const box=body.getBoundingClientRect();
+  if(e.clientX>=box.left+body.clientWidth)return;
+  e.preventDefault();
+  const ticket=serial,start=e.clientY+body.scrollTop,initial=add?[...marked]:[];
+  let dragged=false;
+  function move(event){
+   if(ticket!==serial||!event.buttons){finish();return;}
+   if(!dragged&&Math.abs(event.clientY-e.clientY)<5)return;
+   dragged=true;
+   const edge=$('fileEntries').getBoundingClientRect().top;
+   if(event.clientY>box.bottom-16)body.scrollTop+=16;
+   else if(event.clientY<box.top+50&&edge<box.top)body.scrollTop-=16;
+   const y=start-body.scrollTop,lo=Math.min(y,event.clientY),hi=Math.max(y,event.clientY);
+   marked.clear();for(const path of initial)marked.add(path);
+   const range=[];
+   for(const item of visibleItems()){
+    const rect=item.firstElementChild.getBoundingClientRect(),path=item.dataset.path;
+    if(path&&rect.bottom>lo&&rect.top<hi){marked.add(path);range.push(path);}
+   }
+   if(range.length){
+    selectionAnchor=event.clientY>=y?range[0]:range.at(-1);
+    cursor=event.clientY>=y?range.at(-1):range[0];
+   }
+   multiple=true;paintSelection();
+  }
+  function finish(){
+   window.removeEventListener('mousemove',move);
+   window.removeEventListener('mouseup',finish);
+   window.removeEventListener('blur',finish);
+   if(!dragged||ticket!==serial)return;
+   tree.querySelector('[tabindex="0"]')?.focus({preventScroll:true});
+   // Suppress the click generated on release over the starting row.
+   const swallow=click=>{click.preventDefault();click.stopPropagation();};
+   body.addEventListener('click',swallow,true);
+   setTimeout(()=>body.removeEventListener('click',swallow,true),0);
+  }
+  window.addEventListener('mousemove',move);
+  window.addEventListener('mouseup',finish);
+  window.addEventListener('blur',finish);
+ });
+ body.addEventListener('contextmenu',e=>{
   if(!workspace||$('fileList').hidden||e.target.closest('[role=treeitem],input,button,a'))return;
   e.preventDefault();showMenu(tree,'',true,e.clientX,e.clientY);
  });
@@ -584,18 +730,18 @@
    }catch{/* A stale hover target is refreshed after the drag. */}
   },650);
  }
- async function moveEntries({owner,paths},target){
-  try{
-   $('fileStatus').textContent='이동하는 중…';
-   const result=await api('file_move',{space:owner,paths,target});
-   if(owner!==workspace)return;
-   expanded.add(target);
-   if(result.paths.length){
-    markOnly(result.paths[0]);for(const path of result.paths)marked.add(path);
-   }
-   await refreshTree();
-   if(owner===workspace)$('fileStatus').textContent=result.paths.length?result.paths.length+'개 항목을 이동했습니다.':'이미 같은 폴더에 있습니다.';
-  }catch(error){if(owner===workspace)$('fileStatus').textContent=error.message;}
+ async function moveEntries({owner,paths},target,feedback=$('fileStatus')){
+  feedback.textContent='이동하는 중…';
+  const result=await api('file_move',{space:owner,paths,target});
+  if(owner!==workspace)return;
+  for(let dir=target;dir;dir=parent(dir))expanded.add(dir);
+  expanded.add('');
+  if(result.paths.length){
+   markOnly(result.paths[0]);for(const path of result.paths)marked.add(path);
+   multiple=marked.size>1;
+  }
+  await refreshTree();
+  if(owner===workspace)$('fileStatus').textContent=result.paths.length?result.paths.length+'개 항목을 이동했습니다.':'이미 같은 폴더에 있습니다.';
  }
  panel.addEventListener('dragover',event=>{
   if(!moveDrag&&!fileDrag(event))return;
@@ -612,7 +758,9 @@
  panel.addEventListener('drop',event=>{
   if(moveDrag){
    const drag=moveDrag,target=dropFolder(event.target);
-   event.preventDefault();endMove();moveEntries(drag,target);return;
+   event.preventDefault();endMove();
+   moveEntries(drag,target).catch(error=>{if(drag.owner===workspace)$('fileStatus').textContent=error.message;});
+   return;
   }
   if(!fileDrag(event))return;
   event.preventDefault();clearDrop();
@@ -628,8 +776,9 @@
  });
  window.backFromSharedFiles=()=>{
   if($('filePanel').hidden||$('app').hidden)return false;
+  if(!selected&&!$('fileSelection').hidden){clearSelection();return true;}
   if(selected)returnToTree();else close();
   return true;
  };
- document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!e.defaultPrevented&&!document.querySelector('dialog[open]')&&!$('filePanel').hidden){if(selected)returnToTree();else close();}});
+ document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!e.defaultPrevented&&!document.querySelector('dialog[open]'))window.backFromSharedFiles();});
 })();

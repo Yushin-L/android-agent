@@ -153,6 +153,20 @@ dialog details{border-top:1px solid var(--line);margin-top:.65rem}summary{paddin
 #fileDivider:is(:hover,:focus-visible,.dragging)::before{width:3px;background:var(--accent)}
 #app:has(#fileDivider.dragging){user-select:none;cursor:col-resize}
 #fileEntries{margin-top:.6rem}
+#fileFilter,#fileSelection{position:sticky;top:0;z-index:1;background:var(--paper);gap:.25rem}
+#fileFilter #fileSearch{min-width:0;flex:1}
+#fileSelection button{padding:.4rem;min-width:44px;background:transparent}
+#fileSelection button:hover{background:var(--side)}
+#selectionCount{margin-inline-end:auto;color:var(--accent);font-size:.92rem}
+#fileEntries.selecting .fileEntry>small{display:none}
+#fileEntries.selecting [role=treeitem]:not([data-path=""])>.fileEntry::before{content:"";box-sizing:border-box;width:1rem;height:1rem;flex:0 0 1rem;border:1px solid var(--muted);border-radius:.25rem;transform:none}
+#fileEntries.selecting [role=treeitem][aria-selected=true]>.fileEntry::before{content:"✓";display:grid;place-items:center;color:var(--on);background:var(--accent);line-height:1;font-weight:700}
+#fileBatch{overflow-wrap:anywhere}
+#batchNote{margin:.7rem 0;color:var(--muted)}
+#batchEntries{max-height:45dvh;overflow:auto;margin-bottom:1rem}
+#batchEntries button{display:block;width:100%;text-align:start;background:transparent}
+#batchEntries button:hover{background:var(--side)}
+#batchEntries p{padding:.35rem 0;border-bottom:1px solid var(--line)}
 #fileEntries [role=group]{margin-inline-start:.7rem;padding-inline-start:.35rem;border-inline-start:1px solid var(--line)}
 .fileEntry{display:flex;align-items:center;gap:.5rem;padding:.24rem .4rem;min-height:32px;cursor:pointer;border-radius:.4rem;overflow-wrap:anywhere}
 .fileEntry::before{content:"";flex:0 0 .45rem}

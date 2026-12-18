@@ -4,11 +4,13 @@ import sys
 import time
 from http.client import HTTPConnection, HTTPException
 from contextlib import closing
+from urllib.parse import urlsplit
 
 ACTIONS=['tabs','frame','navigate','new','select','closeTab','move','click','drag','scroll','text','key','download','read_page','find']
 STEP_FIELDS={
     'op':{'enum':ACTIONS},'url':{'type':'string'},'target':{'type':'string','description':'Tab ID for select or closeTab'},
     'text':{'type':'string'},'key':{'type':'string'},
+    'expectedOrigin':{'type':'string','description':'For text, check the active tab HTTPS origin before typing.'},
     **{k:{'type':'integer'} for k in ('x','y','toX','toY','dy')},
     'clip':{'type':'object','required':['x','y','width','height'],'additionalProperties':False,
             'properties':{k:{'type':'integer'} for k in ('x','y','width','height')}},
@@ -34,7 +36,11 @@ FIELDS_BY_OP={'navigate':{'url'},'select':{'target'},'closeTab':{'target'},'fram
 
 def validate(step):
     op=step.get('op') if isinstance(step,dict) else None
-    if op not in ACTIONS or set(step)-({'op'}|FIELDS_BY_OP.get(op,set())):
+    if op not in ACTIONS:
+        raise ValueError('브라우저 도구 인자 오류')
+    allowed={'op'}|FIELDS_BY_OP.get(op,set())
+    if op=='text':allowed.add('expectedOrigin')
+    if set(step)-allowed:
         raise ValueError('브라우저 도구 인자 오류')
     required=FIELDS_BY_OP.get(op,set()) if op in ('navigate','select','closeTab','move','drag','scroll','text','key') else set()
     if required-step.keys():
@@ -88,6 +94,14 @@ def run_tool(turn,runner,scope,args):
             if not scope or (not batch and op in ('frame','read_page','find')):
                 claim=invoke(turn,runner,{'op':'claim'})
                 scope.update({k:claim[k] for k in ('lease','tab')})
+            if 'expectedOrigin' in fields:
+                expected=fields['expectedOrigin']
+                state=invoke(turn,runner,dict(op='tabs',**scope))
+                url=next((t.get('url','') for t in state.get('tabs',[]) if t.get('id')==scope['tab']),'')
+                page=urlsplit(url)
+                if (state.get('tab')!=scope['tab'] or page.scheme!='https' or not page.hostname
+                        or page.netloc!=page.hostname or expected.lower()!='https://'+page.hostname):
+                    raise ValueError('현재 탭의 HTTPS 주소가 요청한 서버와 달라 입력하지 않았습니다.')
             wait=fields.pop('wait_ms',0)
             until=min(deadline,time.monotonic()+wait/1000)
             while True:

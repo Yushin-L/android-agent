@@ -70,6 +70,10 @@ def handle(handler,data,internal):
         if op == 'openFile':
             version = library.revision(db, {'space':space, 'id':data.get('id')})
             payload['document'] = {'id':version['id'], 'name':Path(version['path']).name, 'path':version['path'], 'size':version['size']}
+    if internal and op=='text' and 'expectedOrigin' in data:
+        # A controller without the guarded operation must reject it, never type blindly.
+        op='authText'
+        payload['expectedOrigin']=data['expectedOrigin']
     result=remote(dict(payload, op=op, chat=chat, **authority))
     # Recheck session, deletion and cancellation before returning pixels or saving a file.
     with (transaction(path) if op=="download" else read_access(path)) as db:

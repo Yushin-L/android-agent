@@ -581,6 +581,26 @@ class Room {
         else {await page.mouse.move(r.x,r.y);await page.mouse.wheel(0,r.dy);}
         break;
       case 'copySelection': extra.text=await selectedText(page);break;
+      case 'authText': {
+        // Check the live document and fill in one task. Keyboard input can otherwise
+        // follow focus into another origin or a frame after the tab was inspected.
+        check(r.turn && typeof r.expectedOrigin==='string' && /^https:\/\/[a-z0-9.-]+$/i.test(r.expectedOrigin)
+          && typeof r.text==='string' && r.text.length<=8000,'인증 입력 요청 오류',400);
+        const origin=r.expectedOrigin.toLowerCase();
+        check(new URL(page.url()).origin===origin,'인증 대상 주소가 변경되었습니다.',409);
+        const filled=await page.evaluate(({origin,text})=>{
+          const field=document.activeElement;
+          if(location.origin!==origin || !field?.matches('input[type=password],input[type=text],input:not([type]),textarea')
+             || field.disabled || field.readOnly || !field.getClientRects().length
+             || (field.form && new URL(field.form.action).origin!==origin))return false;
+          const proto=field instanceof HTMLInputElement?HTMLInputElement.prototype:HTMLTextAreaElement.prototype;
+          Object.getOwnPropertyDescriptor(proto,'value').set.call(field,text);
+          field.dispatchEvent(new Event('input',{bubbles:true}));
+          return true;
+        },{origin,text:r.text}).catch(()=>false);
+        check(filled,'현재 페이지에서 인증 입력란과 대상 주소를 확인하세요.',409);
+        return {lease:current.lease,tab:tab.id};
+      }
       case 'text':
         check(typeof r.text==='string' && r.text.length<=8000,'입력 길이 오류',400);
         if(native)await native.text(page,r.text);else await page.keyboard.insertText(r.text); break;

@@ -385,6 +385,22 @@ async function main(){
   });
   const readText=JSON.parse((await call('read_page'))[0].text).text;
   assert.doesNotMatch(readText,/mcp-private-fixture/);
+  const protectedInput=currentPage.locator('input[type=password]');
+  const expectedOrigin=new URL(fixtureURL).origin;
+  await protectedInput.focus();
+  await call('text',{text:'fixture-only',expectedOrigin:expectedOrigin+'.invalid'},true);
+  assert.equal(await protectedInput.inputValue(),'mcp-private-fixture');
+  const verified=await call('text',{text:'fixture-only',expectedOrigin});
+  assert.equal(await protectedInput.inputValue(),'fixture-only');
+  assert.doesNotMatch(JSON.stringify(verified),/fixture-only/);
+  await protectedInput.evaluate(input=>{
+   const form=document.createElement('form');form.action='https://other.test/';
+   document.body.append(form);form.append(input);input.focus();
+  });
+  await call('text',{text:'wrong-destination',expectedOrigin},true);
+  assert.equal(await protectedInput.inputValue(),'fixture-only');
+  await protectedInput.evaluate(input=>{const form=input.form;document.body.append(input);form.remove();});
+  console.log('PASS guarded browser input and rejection of a different tab origin or form destination');
   assert.equal(JSON.parse((await call('read_page',{max_chars:100}))[0].text).truncated,true);
   const run=await call('batch',{actions:[
    {op:'find',role:'textbox',query:'메모'},{op:'click',ref:'$match'},{op:'text',text:'묶음 시험'},

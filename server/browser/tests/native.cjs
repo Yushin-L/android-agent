@@ -124,13 +124,21 @@ async function main(){
  await rpc(secondAgent,'select',{target:first.tab},404);
  const old=await rpc(human,'open',{width:480,height:650});
  assert.equal(old.tabs.length,2);assert.equal(old.tab,first.tab);
+ const backgroundTab=await rpc(secondAgent,'new');
+ assert.equal(backgroundTab.tabs.length,2);
+ assert.equal(await page.evaluate(()=>document.visibilityState),'visible');
+ assert.equal((await rpc(secondAgent,'claim')).tab,backgroundTab.tab);
+ await rpc(agent,'claim',{},403);
  console.log('PASS: desktop pixel coordinates, Korean native input, popup, same-tab agent read/write, human takeover and chat isolation');
  const watch={...human,lease:old.lease,tab:old.tab};
  await rpc(watch,'watch',{after:-1});
  const session=await ctx.newCDPSession(page);
  const crashed=page.waitForEvent('crash');
+ // The test and the controller use separate CDP connections. Wait until
+ // the controller has also handled the crash and closed the broken page.
+ const closedByController=require('node:events').once(page,'close',{signal:AbortSignal.timeout(5000)});
  session.send('Page.crash').catch(()=>{});
- await crashed;
+ await Promise.all([crashed,closedByController]);
  const recovery=await rpc(watch,'watch',{after:-1});
  assert.equal(recovery.tab,old.tab);
  assert.notEqual(recovery.lease,old.lease);

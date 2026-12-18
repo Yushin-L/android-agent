@@ -25,7 +25,7 @@ def remote(payload):
         token = TOKEN.read_text().strip()
         url = os.environ.get('BROWSER_CONTROLLER','http://web-browser.android-agent-browser.svc.cluster.local:8791')
         request = Request(url, json.dumps(payload).encode(), {'Content-Type':'application/json','Authorization':'Bearer '+token})
-        with urlopen(request, timeout=12) as response:
+        with urlopen(request, timeout=1 if payload["op"]=="protect" else 12) as response:
             return json.load(response)
     except HTTPError as exc:
         raise Error(exc.code, json.load(exc).get('error','브라우저 요청 실패')) from exc
@@ -70,6 +70,10 @@ def handle(handler,data,internal):
         if op == 'openFile':
             version = library.revision(db, {'space':space, 'id':data.get('id')})
             payload['document'] = {'id':version['id'], 'name':Path(version['path']).name, 'path':version['path'], 'size':version['size']}
+    if internal and op=='text' and 'expectedOrigin' in data:
+        # A controller without the guarded operation must reject it, never type blindly.
+        op='authText'
+        payload['expectedOrigin']=data['expectedOrigin']
     result=remote(dict(payload, op=op, chat=chat, **authority))
     # Recheck session, deletion and cancellation before returning pixels or saving a file.
     with (transaction(path) if op=="download" else read_access(path)) as db:
@@ -149,13 +153,38 @@ def stream_frames(handler, data):
     except (BrokenPipeError, ConnectionResetError, TimeoutError):
         return
 
+def notify_browser(turn,starting):
+    # Ordinary turns must still run when the optional Chrome service is offline.
+    try:
+        if TOKEN.exists():
+            remote({"op":"protect","turn":turn["id"],"chat":turn["chat"]} if starting
+                   else {"op":"finish","turn":turn["id"]})
+    except (Error,OSError,ValueError):
+        pass  # Reconcile missed notifications with the authoritative turn state.
+
+
+def reconcile_browser(path):
+    with read_access(path) as db:
+        ids=[r[0] for r in db.execute("""SELECT id FROM deleted_chats WHERE id NOT IN (SELECT chat FROM chat_undo)
+            UNION SELECT id FROM chats WHERE space IN (SELECT id FROM removed_spaces)""")]
+    for start in range(0,max(1,len(ids)),100):
+        report=remote({'op':'prune','removed':ids[start:start+100]})
+    # Check *after* listing browser owners. A turn starting during this check
+    # cannot be mistaken for an orphan. Keep manual takeover blocks until finish.
+    tracked=set(report.get('trackedTurns',[]))
+    with read_access(path) as db:
+        active=dict(db.execute("""SELECT t.id,t.chat FROM turns t
+            WHERE t.host='web' AND t.state IN ('running','approval')
+            AND NOT EXISTS (SELECT 1 FROM schedule_runs r WHERE r.turn=t.id)"""))
+    for turn in tracked-active.keys():
+        remote({'op':'finish','turn':turn})
+    for turn in active.keys()-tracked:
+        remote({'op':'protect','turn':turn,'chat':active[turn]})
+
+
 def clean_removed(path,stop):
     while not stop.wait(30):
         try:
-            with transaction(path) as db:
-                ids=[r[0] for r in db.execute("""SELECT id FROM deleted_chats WHERE id NOT IN (SELECT chat FROM chat_undo)
-                    UNION SELECT id FROM chats WHERE space IN (SELECT id FROM removed_spaces)""")]
-            for start in range(0,len(ids),100):
-                remote({'op':'prune','removed':ids[start:start+100]})
+            reconcile_browser(path)
         except (OSError,Error):
             continue

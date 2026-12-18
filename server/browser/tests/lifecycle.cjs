@@ -64,6 +64,35 @@ async function test(browser) {
     assert.equal(room.pages.size,0); // The second viewer stopped sending heartbeats too.
     console.log('PASS 15/5 minute inactivity, panel close, viewer expiry, switching chats, cookie and storage restoration');
 
+    const pending=randomUUID();
+    await room.run({op:'protect',chat,turn:pending});
+    assert.equal(room.pages.size,0);
+    assert.equal(room.agents.size,0);
+    await run('open');
+    await run('navigate',{url:origin});
+    const unsaved=room.pages.get(scope.tab);
+    await unsaved.locator('input').fill('작성 중');
+    await run('new');
+    await run('release');
+    advance(1200);
+    await room.sweep(false);await room.sweep(true);
+    assert.equal(room.pages.size,2);
+    assert.equal(await unsaved.locator('input').inputValue(),'작성 중');
+    await run('open');
+    await room.run({op:'claim',chat,turn:pending});
+    await run('take');
+    await assert.rejects(room.run({op:'claim',chat,turn:pending}),e=>e.status===403);
+    await run('release');
+    advance(1200);
+    await room.sweep(true);
+    assert.equal(room.pages.size,2);
+    await room.run({op:'finish',turn:pending});
+    advance(299);await room.sweep(false);
+    assert.equal(room.pages.size,2);
+    advance(1);await room.sweep(false);
+    assert.equal(room.pages.size,0);
+    console.log('PASS long model wait before claim, manual takeover without unloading, idle timer starts at finish');
+
     await run('open');
     advance(1);
     const second=(await run('new')).tab;

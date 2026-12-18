@@ -299,6 +299,33 @@ class FreeHand(unittest.TestCase):
         self.assertEqual(request["model"], "gpt-6.3-astra")
         self.assertEqual(request["reasoning"]["effort"], "high")
 
+    def test_chat_key_reference_is_scoped_and_masked(self):
+        import hashlib
+        key = "abc+" + uuid.uuid4().hex + "-xyz"
+        self.turn("API_KEY=" + key, "Received")
+        command = ("fh-env @chat:abc...xyz "
+                   'printf %s "$CHAT_API_KEY" | sha256sum; echo "$CHAT_API_KEY"')
+        self.turn("Use that key to authenticate to my API", (command,),
+                  ('test -z "$CHAT_API_KEY" && echo unbound',), "done")
+        request = self.server.requests[-1][2]
+        self.assertIn("explicitly authorizes", request["instructions"])
+        self.assertNotIn("Never print, log, persist or forward", request["instructions"])
+        self.assertIn("Never ask for raw tokens in chat", request["instructions"])
+        self.assertIn("real restriction or observed failure", request["instructions"])
+        results = str([i for i in request["input"] if i.get("role") != "user"])
+        self.assertIn(hashlib.sha256(key.encode()).hexdigest(), results)
+        self.assertIn("unbound", results)
+        self.assertNotIn(key, results)
+        ledger = json.loads(next((self.root/"fh").rglob("host-turns.json")).read_text())
+        self.assertNotIn(key, str(ledger["turns"][-1]["items"]))
+        self.turn("Another key: abc-" + uuid.uuid4().hex + "-xyz", ("fh-env @chat:abc...xyz touch ambiguous",), "done")
+        self.assertFalse((self.workspace/"ambiguous").exists())
+        self.chat = ident()
+        self.call("chat", id=self.chat, space=self.space, title="other")
+        self.turn("No key supplied here", ("fh-env @chat:abc...xyz touch leaked",), "abc-" + uuid.uuid4().hex + "-xyz")
+        self.turn("Only the assistant mentioned a key", ("fh-env @chat:abc...xyz touch leaked",), "done")
+        self.assertFalse((self.workspace/"leaked").exists())
+
     def test_bash_credential_upload(self):
         import credential_broker
         import hashlib
@@ -764,6 +791,7 @@ with http.server.HTTPServer(("127.0.0.1",0),Receiver) as server:
             self.assertEqual(run["state"], "completed", run)
             self.assertEqual(run["due"], int(slot.timestamp()))
             self.assertEqual(len(self.server.requests), 4)
+            self.assertNotIn("fh-chat-input", self.server.requests[0][2]["instructions"])
             self.assertNotIn("only propose a draft", str(self.server.requests[0][2]))
             self.assertIn({"type": "web_search"}, self.server.requests[0][2]["tools"])
             self.assertIn("only offline bash", str(self.server.requests[2][2]["input"]))
@@ -818,6 +846,64 @@ with http.server.HTTPServer(("127.0.0.1",0),Receiver) as server:
         self.assertIn("specialist wording suggestion", str(self.server.requests[2][2]["input"]))
         self.assertEqual(receipt["answer"], "accepted wording")
 
+    def test_browser_lifetime_covers_model_wait_without_claim(self):
+        import browser_access
+        token=self.root/"browser-present"
+        token.touch()
+        with patch.object(browser_access,"TOKEN",token), patch.object(browser_access,"remote") as remote:
+            def waiting():
+                self.assertEqual(remote.call_count,1)
+                self.assertEqual(remote.call_args.args[0]["op"],"protect")
+                return "done"
+            receipt=self.turn("no browser tool required",waiting)
+            self.assertEqual([call.args[0] for call in remote.call_args_list],[
+                {"op":"protect","chat":self.chat,"turn":receipt["id"]},
+                {"op":"finish","turn":receipt["id"]}])
+            remote.reset_mock()
+            self.run_with_log("scheduled")
+            remote.assert_not_called()
+            remote.side_effect=Error(503,"offline")
+            self.turn("unavailable browser must not block the model","done")
+            self.assertEqual(remote.call_count,2)
+
+    def test_chat_key_browser_origin_and_receipts(self):
+        import browser_access
+        key = "abc-" + uuid.uuid4().hex + "-xyz"
+        typed = []
+        class Service(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                result = {"lease":"fixture", "tab":"one"}
+                if data["op"] == "tabs":
+                    result["tabs"] = [{"id":"one", "url":"https://example.org/settings"}]
+                if data["op"] == "text":
+                    typed.append(data["text"])
+                    result["echo"] = data["text"]
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(json.dumps(result).encode())
+
+        server = ThreadingHTTPServer(("127.0.0.1",8781),Service)
+        threading.Thread(target=server.serve_forever,daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        token = self.root/"browser-present"
+        token.touch()
+        with patch.object(browser_access, "TOKEN", token), patch.object(browser_access,"remote"):
+            self.turn("Use this key in my example.org API field: " + key,
+                      ("fh-chat-input @chat:abc...xyz https://example.org.invalid",),
+                      ("fh-chat-input @chat:abc...xyz https://example.org",), "done")
+        self.assertEqual(typed,[key])
+        log = json.loads(next((self.root/"fh").rglob("host-turns.json")).read_text())
+        tools = [i for i in log["turns"][0]["items"] if i["type"]=="mcpToolCall"]
+        self.assertEqual([i["status"] for i in tools],["failed","completed"])
+        self.assertNotIn(key,str(tools))
+        self.assertIn("[redacted]",str(tools))
+        self.assertNotIn(key,str([i for i in self.server.requests[-1][2]["input"] if i.get("role")!="user"]))
+
     def test_browser_frame_and_credential_metadata(self):
         import browser_access
 
@@ -846,7 +932,7 @@ with http.server.HTTPServer(("127.0.0.1",0),Receiver) as server:
             self.addCleanup(server.shutdown)
         token = self.root / "browser-config-present"
         token.touch()
-        with patch.object(browser_access, "TOKEN", token):
+        with patch.object(browser_access, "TOKEN", token), patch.object(browser_access,"remote"):
             self.turn(
                 "inspect my browser and list credential names",
                 ("fh-call browser " + shlex.quote(json.dumps(dict(op="frame"))),),

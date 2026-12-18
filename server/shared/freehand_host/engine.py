@@ -180,6 +180,7 @@ class HostAgent(Agent):
         self.parts = {}
         self.output_items = set()
         self.scheduled = bool(session.options.get("scheduled"))
+        self.browser_secrets = set()
         if self.scheduled:
             self.observer = self.observe_run
         self.hosted = {"web_search"} if self.scheduled else set()
@@ -388,11 +389,53 @@ class HostAgent(Agent):
             self._compacting = False
             self._summary_request = None
 
+    def chat_key(self, reference):
+        """Resolve a masked reference only within user messages in the current model context."""
+        scope = self.session.options.get("bashScope")
+        if (self.scheduled or self.session.host.android or self.session.options.get("permissions") != "shared"
+                or not scope or scope.get("space") != self.session.cwd.name):
+            return None
+        alphabet = r"[a-zA-Z0-9_~+/=.-]"
+        match = re.fullmatch(rf"@chat:({alphabet}{{3}})\.\.\.({alphabet}{{3}})", reference)
+        if not match:
+            return None
+        first, last = map(re.escape, match.groups())
+        pattern = re.compile(rf"(?<![a-zA-Z0-9_~+/.-]){first}{alphabet}{{10,7994}}{last}(?!{alphabet})")
+        # Cross-check editable model context against the original user messages.
+        # The final text part is the direct prompt, after any imported history.
+        visible = {key for message in self.items if message.get("role") == "user"
+                   for part in message.get("content", []) if isinstance(part, dict) and part.get("type") == "input_text"
+                   for key in pattern.findall(part["text"])}
+        if len(visible) != 1:
+            return None
+        candidate = visible.pop()
+        for turn in self.session.turns:
+            for item in turn["items"]:
+                if item.get("type") != "userMessage":
+                    continue
+                text = next((p["text"] for p in reversed(item["content"]) if p.get("type") == "text"), "")
+                text = text.partition("\nAttached file versions (workspace paths):")[0]
+                if candidate in pattern.findall(text):
+                    return candidate
+        return None
+
     def tool_bash(self, args, k):
         cmd = args["command"].strip()
         name = cmd.split(maxsplit=1)[0] if cmd else ""
         if self.scheduled and name.startswith("fh-"):
             return "Scheduled tasks support only offline bash and hosted web_search."
+        if name == "fh-chat-input":
+            if self.routes.get("browser") != "shared_browser":
+                return "Not run. No shared browser is available."
+            parts = cmd.split()
+            if len(parts) != 3 or not re.fullmatch(r"https://[a-zA-Z0-9.-]+", parts[2]):
+                return "Not run. Expected fh-chat-input @chat:abc...xyz https://service.example"
+            secret = self.chat_key(parts[1])
+            if not secret:
+                return "Not run. No unique matching chat key in this context."
+            self.browser_secrets.add(secret)
+            return self.host_tool("browser", {"op": "text", "text": "[redacted]", "expectedOrigin": parts[2]},
+                                  browser_text=secret)
         if name in ("fh-context", "fh-tools", "fh-call", "fh-enable", "fh-delegate"):
             parts = shlex.split(cmd)
             if len(parts) == 2 and parts[0] == "fh-delegate":
@@ -471,11 +514,18 @@ class HostAgent(Agent):
             if name == "fh-env":
                 parts = cmd.split(maxsplit=2)
                 if len(parts) == 3 and shared and not session.host.android:
-                    binding = bash_environment(session.options.get("bashScope"), session.cwd, parts[1])
+                    if parts[1].startswith("@chat:"):
+                        secret = self.chat_key(parts[1])
+                        if secret:
+                            binding = ("CHAT_API_KEY", secret)
+                    else:
+                        binding = bash_environment(session.options.get("bashScope"), session.cwd, parts[1])
                 if binding:
                     cmd = parts[2]
             if name == "fh-env" and not binding:
-                code, output = 126, "Not run. Check fh-env NAME SCRIPT, the key name in credential_list and the active web turn."
+                code, output = 126, ("Not run. No unique matching chat key in this context."
+                                     if len(parts) > 1 and parts[1].startswith("@chat:") else
+                                     "Not run. Check fh-env NAME SCRIPT, the key name in credential_list and the active web turn.")
             else:
                 code, output = run_command(
                     session.cwd,
@@ -501,7 +551,7 @@ class HostAgent(Agent):
             return [{"type": "input_text", "text": output}, image]
         return truncate_middle(output, 40000, None) + f"\n[exit {code}]"
 
-    def host_tool(self, name, arguments):
+    def host_tool(self, name, arguments, *, browser_text=None):
         server = self.routes.get(name)
         call = unique()
         session = self.session
@@ -516,9 +566,14 @@ class HostAgent(Agent):
             item["server"] = server
         session.event("item/started", self.turn, item=item)
         if server:
-            result = self.servers[server].call(
-                "tools/call", {"name": name, "arguments": arguments}, timeout=220
-            )
+            # Only the browser transport sees the actual text, never the recorded arguments.
+            payload = dict(arguments, text=browser_text) if browser_text else arguments
+            result = self.servers[server].call("tools/call", {"name": name, "arguments": payload}, timeout=220)
+            if server == "shared_browser" and self.browser_secrets:
+                for part in result.get("content", []):
+                    if part.get("type") == "text":
+                        for secret in self.browser_secrets:
+                            part["text"] = part["text"].replace(secret, "[redacted]")
             ok = not result.get("isError", False)
             content = result.get("content", [])
             item["result"] = dict(

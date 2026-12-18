@@ -125,7 +125,10 @@ actionMenu.onkeydown=e=>{
  const index={ArrowDown:(i+1)%buttons.length,ArrowUp:(i+buttons.length-1)%buttons.length,Home:0,End:buttons.length-1}[e.key];
  if(index!==undefined){e.preventDefault();buttons[index].focus();}
 };
-document.addEventListener('pointerdown',e=>{if(!actionMenu.hidden&&!actionMenu.contains(e.target))dismissMenu(false);});
+document.addEventListener('pointerdown',e=>{if(menuReturn&&!actionMenu.contains(e.target))dismissMenu(false);});
+document.addEventListener('keydown',e=>{
+ if(menuReturn&&actionMenu.hidden&&(e.key==='Escape'||e.key==='Tab'))dismissMenu(false);
+});
 window.addEventListener('resize',()=>dismissMenu(false));
 function navigationMenu(e){
  const button=e.target.closest('button[data-space],button[data-id]');
@@ -246,6 +249,7 @@ if(window.ResizeObserver)new ResizeObserver(()=>{
 }).observe(transcript);
 function choose(id){
  if(chat===id)return;
+ dismissMenu(false);
  if(chat)sessionStorage.setItem(keyFor(chat,'scroll'),String(el('messages').scrollTop));
  chat=id;
  if((role==='web'||phoneApp)&&id){
@@ -294,7 +298,6 @@ function answerFilePath(url,owner){
   return parts.join('/');
  }catch{return null;}
 }
-markdown.validateLink=url=>/^(https?:\/\/|mailto:)/i.test(url)||answerFilePath(url,space)!==null;
 function copyButton(label,text){
  const button=document.createElement('button');
  button.type='button';button.className='copyButton';button.textContent=label;
@@ -305,17 +308,57 @@ function copyButton(label,text){
  };
  return button;
 }
-function renderAnswer(node,text){
- node.innerHTML=markdown.render(text);
- const owner=space;
+function bindAnswerFile(link,owner,path){
+ link.setAttribute('aria-haspopup','menu');
+ let hold,x,y,held=false;
+ async function menu(left,top){
+  if(!link.isConnected)return;
+  dismissMenu(false);
+  // A click elsewhere can cancel the menu while the server checks the path.
+  menuReturn=link;
+  await window.showWorkspaceEntry(owner,path,{link,x:left,y:top});
+  if(menuReturn===link&&actionMenu.hidden)dismissMenu(false);
+ }
+ link.onkeydown=e=>{
+  if(e.key!=='ContextMenu'&&!(e.key==='F10'&&e.shiftKey))return;
+  e.preventDefault();
+  const box=link.getBoundingClientRect();menu(box.left,box.bottom);
+ };
+ link.oncontextmenu=e=>{
+  e.preventDefault();clearTimeout(hold);
+  if(held)return;
+  held=true;
+  menu(e.clientX,e.clientY);
+ };
+ // Some WebViews don't dispatch contextmenu for a long press.
+ link.onpointerdown=e=>{
+  clearTimeout(hold);held=false;
+  if(e.pointerType!=='touch'||!e.isPrimary)return;
+  x=e.clientX;y=e.clientY;
+  hold=setTimeout(()=>{held=true;menu(x,y);},500);
+ };
+ link.onpointermove=e=>{if(Math.hypot(e.clientX-x,e.clientY-y)>10)clearTimeout(hold);};
+ link.onpointerup=link.onpointercancel=()=>clearTimeout(hold);
+ link.onclick=e=>{
+  if(held&&e.detail){e.preventDefault();return;}
+  if(e.ctrlKey||e.metaKey||e.shiftKey||e.altKey)return;
+  e.preventDefault();window.showWorkspaceEntry(owner,path);
+ };
+}
+function renderAnswer(node,text,{owner=space,fileLink}={}){
+ // A scheduled result can belong to a workspace other than the selected chat.
+ const parser=Object.create(markdown);
+ parser.validateLink=url=>/^(https?:\/\/|mailto:)/i.test(url)||answerFilePath(url,owner)!==null;
+ node.innerHTML=parser.render(text);
  for(const link of node.querySelectorAll('a[href]')){
   const path=answerFilePath(link.getAttribute('href'),owner);
   if(path===null){link.target='_blank';link.rel='noopener noreferrer';continue;}
   link.className='answerFile';link.title=path;
+  if(fileLink){fileLink(link,path);continue;}
   const target=new URL(location.href);
   target.searchParams.set('space',owner);target.searchParams.set('chat',chat);target.searchParams.set('entry',path);
   link.href=target.href;
-  link.onclick=event=>{if(!event.ctrlKey&&!event.metaKey&&!event.shiftKey&&!event.altKey){event.preventDefault();window.showWorkspaceEntry(owner,path);}};
+  bindAnswerFile(link,owner,path);
  }
  for(const pre of node.querySelectorAll('pre')){
   const wrapper=document.createElement('div');wrapper.className='codeBlock';

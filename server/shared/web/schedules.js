@@ -323,20 +323,32 @@ window.schedules=(()=>{
    if(!active.has(r.state)||r.state==='unknown')api('schedule_seen',{turn}).then(refresh).catch(error);
    body.append(node('h2',s.name),node('small',[time(due,s.zone),labels[r.state],span(r.events||[])].filter(Boolean).join(' · ')),
     tabs(null,()=>log(r,{name:s.name,zone:s.zone,result:again}),false));
-   if(r.answer)body.append(node('p',r.answer,'scheduleCopy'));
-   else if(r.state==='failed')body.append(node('p','실행에 실패했습니다. 계정 연결과 실행 기록을 확인하세요.','danger'));
+   const isReport=file=>/\.html?$/i.test(file.path);
+   function openReport(file){
+    if(page!==ticket)return;
+    panel.close();
+    navigation(false);
+    window.openScheduledReport({file,turn,space:s.space,chat:r.chat,workspace:spaces()[s.space],back:again});
+   }
+   function download(link,file){
+    link.href='file?'+new URLSearchParams({space:s.space,id:file.id});link.download=file.path.split('/').pop();
+   }
+   if(r.answer){
+    const answer=node('div',null,'message agent');
+    renderAnswer(answer,r.answer,{owner:s.space,fileLink(link,path){
+     // Link only to artifacts archived with this run, never a newer working copy.
+     const file=files.find(f=>f.path===path);
+     if(!file){link.replaceWith(...link.childNodes);return;}
+     download(link,file);
+     if(isReport(file))link.onclick=e=>{e.preventDefault();openReport(file);};
+    }});
+    body.append(answer);
+   }else if(r.state==='failed')body.append(node('p','실행에 실패했습니다. 계정 연결과 실행 기록을 확인하세요.','danger'));
    for(const file of files){
     const link=node('a',file.path+' · v'+file.version+' 다운로드');
-    link.href='file?'+new URLSearchParams({space:s.space,id:file.id});link.download=file.path.split('/').pop();
+    download(link,file);
     const actions=group(link);
-    if(/\.html?$/i.test(file.path)){
-     actions.prepend(btn('보고서 열기',()=>{
-      if(page!==ticket)return;
-      panel.close();
-      navigation(false);
-      window.openScheduledReport({file,turn,space:s.space,chat:r.chat,workspace:spaces()[s.space],back:again});
-     }));
-    }
+    if(isReport(file))actions.prepend(btn('보고서 열기',()=>openReport(file)));
     body.append(actions);
    }
    if(active.has(r.state)){

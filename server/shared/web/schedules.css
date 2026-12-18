@@ -24,8 +24,11 @@
 .scheduleCopy{white-space:pre-wrap;overflow-wrap:anywhere}
 #scheduleBody .danger,#scheduleStatus{color:var(--err)}
 #scheduleStatus:not(:empty){padding:.8rem 1.4rem 0}
-#scheduleBody a{color:var(--accent);padding-block:.45rem}
-#scheduleBody pre{white-space:pre-wrap;max-width:100%}
+#scheduleBody a{color:var(--accent)}
+#scheduleBody .scheduleGroup>a{padding-block:.45rem}
+#scheduleBody .message{min-width:0}
+#scheduleBody .codeBlock{grid-template-columns:minmax(0,1fr)}
+#scheduleBody .runLog pre{white-space:pre-wrap;max-width:100%}
 @media(max-width:700px){
  #schedulePanel{margin:0;border:0;border-radius:0;width:100%;max-width:100%;height:100dvh;max-height:100dvh}
  #scheduleBody{padding:1rem 1.05rem calc(1.5rem + env(safe-area-inset-bottom))}

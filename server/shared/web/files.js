@@ -132,6 +132,13 @@
   input.setRangeText(value,input.selectionStart,input.selectionEnd,'end');
   input.dispatchEvent(new Event('input'));input.focus();
  }
+ async function download(owner,path,chat){
+  const {versions}=await api('file_versions',{space:owner,path});
+  if(owner!==workspace||chat!==conversation)return;
+  const link=document.createElement('a');
+  link.href='file?'+new URLSearchParams({space:owner,id:versions[0].id});
+  link.download=path.split('/').pop();link.click();
+ }
  function showMenu(item,path,isFolder,x,y){
   const owner=workspace,chat=conversation;
   const actions=[];
@@ -153,7 +160,7 @@
     const file=await version();if(!stillHere()||chat!==conversation)return;
     attachVersion(chat,file);if(small.matches)close();$('prompt').focus();
    });
-   action('다운로드',async()=>{const v=await version(),a=document.createElement('a');if(!stillHere())return;a.href='file?'+new URLSearchParams({space:owner,id:v.id});a.download=name;a.click();});
+   action('다운로드',()=>download(owner,path,chat));
   }else{
    action('새 폴더',async()=>{const childName=prompt('새 폴더 이름')?.trim();if(!childName)return;if(childName.includes('/'))throw Error('이름만 입력해 주세요');await api('file_mkdir',{space:owner,path:child(path,childName)});if(stillHere()){expanded.add(path);await refreshTree();}},path?'menuGroup':undefined);
    action('여기에 파일 올리기',()=>pickUpload(owner,path,false));
@@ -296,23 +303,35 @@
   const feedback=$('filePanel').hidden?$('status'):$('fileStatus');
   feedback.textContent=error.message;
  }
- window.showWorkspaceEntry=async(owner,path)=>{
+ window.showWorkspaceEntry=async(owner,path,menu=null)=>{
   if(owner!==workspace)return;
-  let ticket=++serial;
-  const chat=conversation;
+  const ticket=++serial,chat=conversation;
+  const current=()=>ticket===serial&&chat===conversation&&(!menu||menuReturn===menu.link);
   try{
    const entry=await api('file_info',{space:owner,path});
-   if(ticket!==serial||chat!==conversation)return;
-   if(entry.kind==='file'){await open(path,null,{fromChat:true});return;}
-   if(entry.kind!=='dir')throw Error('현재 작업 공간에서 이 경로를 열 수 없습니다.');
-   show();reset();ticket=serial;
-   for(let dir=path;dir;dir=parent(dir))expanded.add(dir);
+   if(!current())return;
+   if(entry.kind!=='file'&&entry.kind!=='dir')throw Error('현재 작업 공간에서 이 경로를 열 수 없습니다.');
+   const activate=()=>entry.kind==='file'?open(path,null,{fromChat:true}):reveal(path);
+   if(menu){
+    const actions=[['열기',activate],
+                   ['파일 위치 보기',()=>reveal(parent(path))]];
+    if(entry.kind==='file')actions.push(['다운로드',()=>download(owner,path,chat)]);
+    openMenu(menu.link,'파일 작업',menu.x,menu.y,actions);
+    return;
+   }
+   await activate();
+  }catch(error){if(current())fileOpenError(error);}
+  async function reveal(folder){
+   if(owner!==workspace||chat!==conversation)return;
+   show();reset();const request=serial;
+   for(let dir=folder;dir;dir=parent(dir))expanded.add(dir);
    expanded.add('');$('fileSearch').value='';markOnly(path);
    await refreshTree();
-   if(ticket!==serial)return;
+   if(request!==serial||chat!==conversation)return;
    const item=tree.querySelector('[role=treeitem][data-path="'+CSS.escape(path)+'"]');
    if(item){item.focus({preventScroll:true});item.firstElementChild.scrollIntoView({block:'nearest'});}
-  }catch(error){if(ticket===serial&&chat===conversation)fileOpenError(error);}
+   else if(!$('fileStatus').textContent)$('fileStatus').textContent='현재 작업 공간에서 이 경로를 찾을 수 없습니다.';
+  }
  };
  window.showFileVersion=f=>open(f.path,f,{fromChat:true});
  function display(v){

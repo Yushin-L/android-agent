@@ -56,10 +56,19 @@ nav{min-height:0;overflow:auto;background:var(--side);padding:.8rem 1rem;border-
 #toggleNav{display:grid;place-items:center}
 #toggleNav .panelIcon{display:none}
 @media(min-width:701px){
+ #navigation{container-type:inline-size}
+ #navigation .brand{margin:calc(var(--panel-toolbar-inset) - .8rem) -.5rem 1.2rem 0;gap:.45rem}
+ #navigation #toggleNav{margin-inline-start:auto}
+ @container (max-width:13rem){
+  #navigation .brand{margin-inline:-.25rem -.75rem;gap:.3rem}
+  #navigation .brand strong{font-size:.9375rem}
+  #navigation .mark{width:1.625rem;height:1.625rem}
+ }
  #toggleNav .menuIcon,#app.navCollapsed #navigation{display:none}
  #toggleNav .panelIcon{display:inline}
  #toggleNav svg{width:1.35rem;height:1.35rem}
  #toggleNav[aria-expanded=false] .arrow{transform-box:fill-box;transform-origin:center;transform:scaleX(-1)}
+ #app .threadhead{min-height:var(--panel-toolbar-height)}
  /* Keep the file divider, browser and terminal in their original grid columns. */
  #app.navCollapsed>.thread{grid-column:1 / 3;grid-row:1}
  #app.navCollapsed .threadhead :is(#workspaceName,#title){line-height:1.23}

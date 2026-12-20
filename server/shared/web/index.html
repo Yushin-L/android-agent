@@ -17,7 +17,14 @@
   <button id="settings" class="icon" aria-label="설정" title="설정" hidden><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 7h7m4 0h5M4 17h2m4 0h10"/><path d="M15 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0M10 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0"/></svg></button>
 </nav>
 <button hidden id="navShade" tabindex="-1" aria-label="대화 목록 닫기"></button>
-<section class="thread" aria-labelledby="title"><header class="threadhead"><button id="toggleNav" aria-expanded="false" aria-controls="navigation" class="icon" aria-label="대화 목록 열기" title="대화 목록 열기"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 6h16M4 12h12M4 18h16"/></svg></button><div><p id="workspaceName"></p><h1 id="title">대화</h1></div><div id="floatingActions" hidden><button id="foldPanel">접기</button><button id="disableFloat">끄기</button></div><button id="chooseWidgetChat" hidden>위젯에 표시</button></header>
+<section class="thread" aria-labelledby="title"><header class="threadhead">
+<button id="toggleNav" aria-expanded="false" aria-controls="navigation" class="icon" aria-label="대화 목록 열기" title="대화 목록 열기">
+  <svg aria-hidden="true" viewBox="0 0 24 24">
+    <path class="menuIcon" d="M4 6h16M4 12h12M4 18h16"/>
+    <g class="panelIcon"><rect x="2" y="4" width="20" height="16" rx="2.5"/><path d="M9 4v16"/><path class="arrow" d="m17 9-3 3 3 3"/></g>
+  </svg>
+</button>
+<div><p id="workspaceName"></p><h1 id="title">대화</h1></div><div id="floatingActions" hidden><button id="foldPanel">접기</button><button id="disableFloat">끄기</button></div><button id="chooseWidgetChat" hidden>위젯에 표시</button></header>
 <div class="history"><div id="messages" tabindex="0" aria-label="대화 기록"></div><button id="jumpLatest" aria-controls="messages" hidden>↓ 새 메시지</button><div id="empty"><h2 id="emptyTitle">새 대화</h2><p id="emptyHint"></p><button id="emptyAction" hidden></button></div></div>
 <footer><div class="controls">
 <p id="progress" role="status"><span class="workPulse" aria-hidden="true"><i></i><i></i><i></i></span><span id="progressLabel"></span></p>

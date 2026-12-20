@@ -85,17 +85,33 @@ const chatPageSize=10;
 const chatLimits=new Map();
 let activeSpace='',creatingChat=false,catalog=null;
 const mobile=matchMedia('(max-width:700px)');
+const navToggle=el('toggleNav');
+let navCollapsed=localStorage.getItem('shared.navCollapsed')==='1';
+function setNavCollapsed(collapsed){
+ navCollapsed=collapsed;
+ localStorage.setItem('shared.navCollapsed',collapsed?'1':'0');
+ navigation(false);
+}
 function navigation(open){
- el('app').classList.toggle('navOpen',open&&mobile.matches);
- el('toggleNav').setAttribute('aria-expanded',String(open&&mobile.matches));
- document.querySelector('.thread').inert=open&&mobile.matches;
- el('navShade').hidden=!(open&&mobile.matches);
- if(open&&mobile.matches)el('navClose').focus();
+ const drawer=mobile.matches&&open;
+ const collapsed=!mobile.matches&&navCollapsed;
+ const app=el('app');
+ const changed=app.classList.contains('navCollapsed')!==collapsed;
+ app.classList.toggle('navCollapsed',collapsed);
+ app.classList.toggle('navOpen',drawer);
+ navToggle.setAttribute('aria-expanded',String(mobile.matches?drawer:!collapsed));
+ navToggle.title=mobile.matches?'대화 목록 열기':collapsed?'왼쪽 패널 펼치기':'왼쪽 패널 접기';
+ navToggle.setAttribute('aria-label',navToggle.title);
+ document.querySelector('.thread').inert=drawer||el('navigation').inert;
+ el('navShade').hidden=!drawer;
+ if(drawer)el('navClose').focus();
+ if(changed)window.updateFilePanelLayout?.();
 }
 el('navShade').onclick=()=>el('navClose').click();
-el('toggleNav').onclick=()=>navigation(true);
-el('navClose').onclick=()=>{navigation(false);el('toggleNav').focus();};
+navToggle.onclick=()=>mobile.matches?navigation(true):setNavCollapsed(!navCollapsed);
+el('navClose').onclick=()=>{navigation(false);navToggle.focus();};
 mobile.addEventListener('change',()=>navigation(false));
+navigation(false);
 document.addEventListener('keydown',event=>{if(event.key==='Escape'&&!document.querySelector('dialog[open]')&&!event.defaultPrevented&&el('app').classList.contains('navOpen'))el('navClose').click();});
 const actionMenu=el('fileMenu');
 let menuReturn=null;
@@ -949,7 +965,8 @@ on('composer','submit',async()=>{
  }
  if(prompt==='/new'){await newChat();sessionStorage.removeItem(keyFor(current,'draft'));return;}
  if(prompt==='/resume'){
-  el('prompt').value='';sessionStorage.removeItem(keyFor(current,'draft'));commandHints();navigation(true);
+  el('prompt').value='';sessionStorage.removeItem(keyFor(current,'draft'));commandHints();
+  if(mobile.matches)navigation(true);else if(navCollapsed)setNavCollapsed(false);
   expandedSpaces.add(space);showCatalog(catalog);
   el('chatList')?.querySelector('[aria-current=true]')?.focus();return;
  }

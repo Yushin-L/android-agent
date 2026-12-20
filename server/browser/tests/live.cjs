@@ -86,6 +86,12 @@ async function main(){
    if(width>=800){
     await documentLink.click();await documentTab.waitFor();
     await assertPanelButtons(true,true);
+    const browserBox=await page.locator('#browserPanel').boundingBox();
+    await page.click('#toggleNav');
+    assert.equal((await page.locator('.thread').boundingBox()).x,0);
+    assert.deepEqual(await page.locator('#browserPanel').boundingBox(),browserBox);
+    assert.ok(await documentTab.isVisible());
+    await page.click('#toggleNav');
     await page.locator('[role=treeitem][aria-expanded=true][aria-selected=true][data-path=folder]').waitFor();
     await page.click('#toggleBrowser');
    }

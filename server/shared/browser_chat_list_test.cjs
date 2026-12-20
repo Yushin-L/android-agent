@@ -68,15 +68,27 @@ with sqlite3.connect(db) as conn:
   }
   const p=pages[0];
   const toggle=p.locator('#toggleNav'),nav=p.locator('#navigation'),thread=p.locator('.thread');
+  async function checkBrandToggle(){
+   const label=nav.locator('.brand strong');
+   const brand=await label.boundingBox(),button=await toggle.boundingBox();
+   assert.equal(await nav.locator('.brand #toggleNav').count(),1);
+   assert.ok(button.x>=brand.x+brand.width);
+   assert.ok(button.x+button.width<=(await nav.boundingBox()).width);
+   assert.ok(Math.abs(brand.y+brand.height/2-button.y-button.height/2)<1);
+   assert.equal(await label.evaluate(el=>el.getBoundingClientRect().height<parseFloat(getComputedStyle(el).lineHeight)+1),true);
+  }
+  await checkBrandToggle();
   await p.setViewportSize({width:970,height:800});
   assert.equal(await toggle.getAttribute('aria-expanded'),'true');
   await p.click('#toggleFiles');
+  await checkBrandToggle();
   const before=await thread.boundingBox(),files=await p.locator('#filePanel').boundingBox();
   const buttonTop=(await toggle.boundingBox()).y;
   const divider=p.locator('#fileDivider');
   const limit=Number(await divider.getAttribute('aria-valuemax'));
   await toggle.press('Enter');
   assert.ok(await nav.isHidden());
+  assert.equal(await thread.locator('#toggleNav:focus').count(),1);
   assert.equal(await toggle.getAttribute('aria-expanded'),'false');
   const after=await thread.boundingBox();
   assert.equal(after.x,0);
@@ -86,7 +98,9 @@ with sqlite3.connect(db) as conn:
   assert.deepEqual(await p.locator('#filePanel').boundingBox(),files);
   assert.ok(Number(await divider.getAttribute('aria-valuemax'))>limit);
   await divider.press('End');
-  await toggle.click();
+  await toggle.press('Space');
+  await checkBrandToggle();
+  assert.equal(await nav.locator('#toggleNav:focus').count(),1);
   assert.ok((await thread.boundingBox()).width>=320);
   await p.click('#toggleFiles');
   await toggle.click();
@@ -108,6 +122,12 @@ with sqlite3.connect(db) as conn:
   assert.equal(await toggle.getAttribute('aria-expanded'),'true');
   console.log('PASS sidebar width, divider limits, persistence, mobile drawer and /resume');
   await p.reload();await p.locator('#chatList .moreChats').waitFor();
+  await p.setViewportSize({width:390,height:800});
+  await thread.locator('#toggleNav').click();
+  await p.locator('#navClose').click();
+  await p.setViewportSize({width:1280,height:800});
+  await nav.locator('#toggleNav').waitFor();
+  await checkBrandToggle();
   await p.click('#addChat');
   await p.waitForFunction(()=>document.querySelector('#chatList button[data-id]')?.textContent.includes('작성 전 대화'));
   assert.equal(await p.locator('#chatList button[data-id]').count(),10);

@@ -97,6 +97,12 @@ function navigation(open){
  const collapsed=!mobile.matches&&navCollapsed;
  const app=el('app');
  const changed=app.classList.contains('navCollapsed')!==collapsed;
+ const inSidebar=!mobile.matches&&!collapsed;
+ const header=app.querySelector(inSidebar?'#navigation .brand':'.threadhead');
+ const restoreFocus=document.activeElement===navToggle&&navToggle.parentElement!==header;
+ if(navToggle.parentElement!==header){
+  if(inSidebar)header.append(navToggle);else header.prepend(navToggle);
+ }
  app.classList.toggle('navCollapsed',collapsed);
  app.classList.toggle('navOpen',drawer);
  navToggle.setAttribute('aria-expanded',String(mobile.matches?drawer:!collapsed));
@@ -105,6 +111,7 @@ function navigation(open){
  document.querySelector('.thread').inert=drawer||el('navigation').inert;
  el('navShade').hidden=!drawer;
  if(drawer)el('navClose').focus();
+ else if(restoreFocus)navToggle.focus({preventScroll:true});
  if(changed)window.updateFilePanelLayout?.();
 }
 el('navShade').onclick=()=>el('navClose').click();

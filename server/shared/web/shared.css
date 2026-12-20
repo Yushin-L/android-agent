@@ -53,7 +53,17 @@ nav{min-height:0;overflow:auto;background:var(--side);padding:.8rem 1rem;border-
 .thread{min-width:0;min-height:0;display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr) auto}
 .threadhead{display:flex;gap:.55rem;align-items:center;padding:var(--toolbar-top) var(--toolbar-edge) var(--toolbar-top) clamp(1rem,2vw,2rem)}
 .threadhead div{min-width:0}#title,#workspaceName{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-#toggleNav{display:none}
+#toggleNav{display:grid;place-items:center}
+#toggleNav .panelIcon{display:none}
+@media(min-width:701px){
+ #toggleNav .menuIcon,#app.navCollapsed #navigation{display:none}
+ #toggleNav .panelIcon{display:inline}
+ #toggleNav svg{width:1.35rem;height:1.35rem}
+ #toggleNav[aria-expanded=false] .arrow{transform-box:fill-box;transform-origin:center;transform:scaleX(-1)}
+ /* Keep the file divider, browser and terminal in their original grid columns. */
+ #app.navCollapsed>.thread{grid-column:1 / 3;grid-row:1}
+ #app.navCollapsed .threadhead :is(#workspaceName,#title){line-height:1.23}
+}
 .history{position:relative;min-height:0}
 #messages{height:100%;overflow:auto;overscroll-behavior:contain;padding:1.2rem max(1rem,calc((100% - 46rem)/2));scrollbar-gutter:stable}
 .message{font-size:1.0625rem;line-height:1.59;white-space:pre-wrap;overflow-wrap:anywhere}
@@ -227,8 +237,8 @@ dialog header .close:hover{background:var(--side)}
 .chatSize input{grid-column:1/-1;width:100%;accent-color:var(--accent)}
 #undoToast{position:fixed;z-index:10;bottom:1rem;left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:.75rem;padding:.25rem .8rem;background:var(--paper);border:1px solid var(--line);border-radius:.75rem;box-shadow:0 4px 18px #18221d22;color:var(--ink);white-space:nowrap}
 #undoDelete{background:transparent;color:var(--accent)}
-.newConversation .threadhead div{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
-@media(min-width:701px){.threadhead #workspaceName{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}}
+#app:not(.navCollapsed) .newConversation .threadhead div{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+@media(min-width:701px){#app:not(.navCollapsed) .threadhead #workspaceName{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}}
 @media(min-width:701px) and (min-height:520px){.newConversation{grid-template-rows:auto minmax(0,.76fr) auto minmax(0,1.24fr)}.newConversation footer{width:min(100%,54rem)}}
 
 #preferences,#modelDialog{top:clamp(1rem,8dvh,5rem);bottom:auto;margin:0 auto;padding-block-start:0;max-height:calc(100dvh - clamp(1rem,8dvh,5rem) - 1rem);scrollbar-gutter:stable}

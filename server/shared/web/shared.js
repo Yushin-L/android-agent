@@ -282,8 +282,8 @@ function choose(id){
   history.replaceState(null,'',url);
  }
  window.browserPanelSync?.(role,chat);sessionStorage.setItem(keyFor('selected','chat'),id);
- rows=new Map();pending=null;following=true;unread=false;updateJump();transcript.replaceChildren();
- el('prompt').value=sessionStorage.getItem(keyFor(id,'draft'))||'';commandHints();drawAttachments();updateUploadStatus();
+ rows=new Map();pending=null;following=true;unread=false;updateJump();sentImages.disconnect();transcript.replaceChildren();
+ el('prompt').value=sessionStorage.getItem(keyFor(id,'draft'))||'';commandHints();updateUploadStatus();
 }
 const markdown=window.markdownit({html:false,breaks:true}).disable('image');
 // CommonMark sees punctuation before a Korean particle as an intraword delimiter.
@@ -445,13 +445,60 @@ function showTurnProgress(turn,connected=true){
  const output=el('progressLabel');
  if(output.textContent!==label)output.textContent=label;
 }
+const imageName=/\.(png|jpe?g|jfif|webp|gif|avif|bmp|heic|heif)$/i;
+// Keep only small previews in memory. A file version stays the same across redraws.
+const thumbnails=new Map();
+async function shrinkImage(blob){
+ const bitmap=await createImageBitmap(blob);
+ try{
+  const scale=Math.min(1,224/Math.max(bitmap.width,bitmap.height));
+  const canvas=document.createElement('canvas');
+  canvas.width=Math.max(1,Math.round(bitmap.width*scale));
+  canvas.height=Math.max(1,Math.round(bitmap.height*scale));
+  canvas.getContext('2d').drawImage(bitmap,0,0,canvas.width,canvas.height);
+  return canvas.toDataURL();
+ }finally{bitmap.close();}
+}
+function cacheThumbnail(key,result){
+ if(thumbnails.size>=48)thumbnails.delete(thumbnails.keys().next().value);
+ thumbnails.set(key,result);
+ return result;
+}
+async function showThumbnail(img,local){
+ const {id,space}=img.dataset,key=space+'/'+id;
+ const result=local||thumbnails.get(key)||cacheThumbnail(key,
+  request('file?'+new URLSearchParams({space,id})).then(r=>r.blob()).then(shrinkImage).catch(()=>null));
+ const src=await result;
+ if(src){img.src=src;return;}
+ if(thumbnails.get(key)===result)thumbnails.delete(key);
+ const card=img.parentElement;
+ card.classList.remove('photoAttachment');
+ const remove=card.querySelector('button');
+ if(remove){remove.textContent=img.alt+' ×';card.replaceWith(remove);}
+ else img.replaceWith(img.alt);
+}
+const sentImages=new IntersectionObserver(entries=>{
+ for(const {target,isIntersecting} of entries){
+  if(!isIntersecting||!target.isConnected)continue;
+  sentImages.unobserve(target);
+  showThumbnail(target);
+ }
+});
+function photoAttachment(card,id,name){
+ const img=new Image();
+ img.alt=name;img.dataset.id=id;img.dataset.space=space;
+ card.classList.add('photoAttachment');card.append(img);
+ return img;
+}
 function appendRequest(fragment,message,running){
  const request=document.createElement('div');request.className='request';
  if(message.files?.length){
   const attachments=document.createElement('div');attachments.className='sentAttachments';
   attachments.setAttribute('role','group');attachments.setAttribute('aria-label','보낸 첨부 파일');
   for(const file of message.files){
-   const button=document.createElement('button');button.textContent=file.path.split('/').pop();
+   const button=document.createElement('button'),name=file.path.split('/').pop();
+   if(imageName.test(name))sentImages.observe(photoAttachment(button,file.id,name));
+   else button.textContent=name;
    button.title=file.path+' · v'+file.version;button.onclick=()=>window.showFileVersion?.(file);
    attachments.append(button);
   }
@@ -475,6 +522,7 @@ function draw(changed){
  el('composer').closest('.thread').classList.toggle('newConversation',Boolean(chat)&&!rows.size);
  const box=transcript,oldTop=box.scrollTop,first=changed&&!box.childElementCount;
  if(changed){
+  sentImages.disconnect();
   const opened=new Set(Array.from(box.querySelectorAll('details[open]'),d=>d.dataset.key));
   const focused=document.activeElement?.closest('#messages details[data-key]')?.dataset.key;
   const fragment=document.createDocumentFragment();
@@ -817,8 +865,22 @@ function drawAttachments(){
   b.type='button';b.textContent=file.name+' ×';b.setAttribute('aria-label',file.name+' 첨부 제거');
   b.onclick=()=>{
    sessionStorage.setItem(keyFor(chat,'attachments'),JSON.stringify(attachments(chat).filter(f=>f.id!==file.id)));drawAttachments();updateSend();
-  };return b;
+  };
+  if(!imageName.test(file.name))return b;
+  const card=document.createElement('span');
+  const img=photoAttachment(card,file.id,file.name);
+  b.title=file.name+' 첨부 제거';b.textContent='×';
+  card.append(b);
+  showThumbnail(img);
+  return card;
  }));
+ const upload=uploadMessages.get(chat);
+ if(upload?.preview){
+  const card=document.createElement('span');
+  card.setAttribute('aria-busy','true');
+  showThumbnail(photoAttachment(card,'',upload.name),upload.preview);
+  el('attachmentDraft').append(card);
+ }
 }
 function updateSend(){
  const text=el('prompt').value.trim(),hasInput=Boolean(text||attachments(chat).length);
@@ -832,6 +894,7 @@ function updateSend(){
 }
 function updateUploadStatus(){
  const info=uploadMessages.get(chat);
+ drawAttachments();
  el('uploadStatus').textContent=info?.text||'';
  el('uploadStatus').classList.toggle('failed',Boolean(info?.failed));
  updateSend();
@@ -842,9 +905,14 @@ function attachFiles(files,owner=chat,workspace=space){
  const jobs=(previous||Promise.resolve()).then(async()=>{
   const errors=[];
   for(const file of files){
-   uploadMessages.set(owner,{text:file.name+' 업로드 중…'});if(chat===owner)updateUploadStatus();
+   const photo=file.type?.startsWith('image/')||imageName.test(file.name);
+   const preview=photo?shrinkImage(file).catch(()=>null):null;
+   uploadMessages.set(owner,{name:file.name,preview,text:photo?'이미지 업로드 중…':file.name+' 업로드 중…'});
+   if(chat===owner)updateUploadStatus();
    try{
     const result=await uploadVersion(workspace,'첨부',file.prepare?await file.prepare():file);
+    if(preview)cacheThumbnail(workspace+'/'+result.id,preview);
+    uploadMessages.delete(owner);
     attachVersion(owner,result);
    }catch(error){errors.push(file.name+' · '+error.message);}
   }
@@ -903,9 +971,24 @@ dropArea.addEventListener('drop',event=>{
  }).filter(Boolean):Array.from(event.dataTransfer.files);
  attachFiles(files);
 });
-el('prompt').addEventListener('paste',event=>{
- const files=Array.from(event.clipboardData?.files||[]);
- if(files.length){event.preventDefault();attachFiles(files);}
+document.addEventListener('paste',event=>{
+ const data=event.clipboardData,target=event.target,input=el('prompt');
+ if(!data||event.defaultPrevented||!chat||input.disabled||el('app').hidden||dropArea.inert||document.querySelector('dialog[open]'))return;
+ if(target!==input){
+  if(target!==document.body&&!dropArea.contains(target))return;
+  if(target.isContentEditable||target.closest('input,textarea,select'))return;
+ }
+ const files=Array.from(data.files||[]);
+ if(!files.length){
+  for(const item of data.items||[]){
+   const file=item.kind==='file'&&item.getAsFile();
+   if(file)files.push(file);
+  }
+ }
+ const accepted=target===input?files:files.filter(file=>file.type.startsWith('image/')||imageName.test(file.name));
+ if(!accepted.length)return;
+ event.preventDefault();attachFiles(accepted);
+ if(target!==input)input.focus({preventScroll:true});
 });
 function sizePrompt(){
  const input=el('prompt');layoutFor('prompt').height='auto';layoutFor('prompt').height=input.scrollHeight+'px';

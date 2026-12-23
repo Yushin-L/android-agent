@@ -121,7 +121,29 @@ footer{width:min(100%,49rem);margin:auto;padding:.4rem 1rem max(1rem,env(safe-ar
 #uploadStatus.failed{color:var(--err)}
 #attachmentDraft:empty{display:none}
 #attachmentDraft{max-height:16vh;overflow:auto}
+#attachmentDraft:has(.photoAttachment){max-height:max(44px,16vh)}
 #attachmentDraft button{max-width:100%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.sentAttachments .photoAttachment,#attachmentDraft .photoAttachment{
+ position:relative;display:grid;place-items:center;overflow:hidden;padding:0;
+ border:1px solid var(--line);border-radius:.8rem;background:var(--side);
+}
+.photoAttachment img{display:block;width:100%;height:100%;min-width:0;min-height:0;object-fit:contain}
+.photoAttachment img:not([src]){visibility:hidden}
+.sentAttachments .photoAttachment{width:112px;height:88px}
+.sentAttachments .photoAttachment:hover{border-color:var(--accent)}
+#attachmentDraft .photoAttachment{width:clamp(44px,14vh,76px);aspect-ratio:1;flex:none}
+#attachmentDraft .photoAttachment button{
+ position:absolute;top:0;right:0;width:44px;height:44px;padding:4px 4px 0 0;
+ display:flex;justify-content:flex-end;align-items:flex-start;
+ color:white;font:0/1 system-ui;background:transparent;
+}
+#attachmentDraft .photoAttachment button::before{
+ content:'×';font-size:18px;display:grid;place-items:center;width:22px;height:22px;
+ background:#14251bd9;border:1px solid #ffffffb3;border-radius:50%;
+}
+#attachmentDraft .photoAttachment button:hover::before{background:#14251b}
+#attachmentDraft .photoAttachment:focus-within{border-color:var(--accent);box-shadow:inset 0 0 0 2px var(--accent)}
+#attachmentDraft .photoAttachment button:focus-visible{outline-offset:-3px}
 #commandHints:not([hidden]){margin-bottom:.4rem}
 .thread{position:relative}
 #dropHint{position:absolute;inset:.6rem;z-index:4;border:2px dashed var(--accent);border-radius:1.4rem;background:var(--paper);background:color-mix(in srgb,var(--paper) 94%,transparent);display:grid;place-items:center;color:var(--accent);font-weight:600;pointer-events:none}

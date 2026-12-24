@@ -80,7 +80,7 @@ def scheduled_mounts(root, output, stack):
     return mounts, (*fds, dest)
 
 
-def ubuntu(cwd, argv, network, *, binding=None, output=None, **pipes):
+def ubuntu(cwd, argv, network, *, binding=None, output=None, domains=None, **pipes):
     if __package__:
         from .egress import Proxy
     else:
@@ -131,17 +131,16 @@ def ubuntu(cwd, argv, network, *, binding=None, output=None, **pipes):
         "/etc/group",
         "/etc/group",
     ]
-    proxy = Proxy() if network else None
+    proxy = Proxy(domains) if network else None
+    stack = ExitStack()
+    fds = ()
     try:
         if output is not None:
-            if network or binding:
-                raise ValueError("Scheduled shell cannot use network or credentials")
-            with ExitStack() as stack:
-                mounts, fds = scheduled_mounts(root, output, stack)
-                args.extend([*mounts, "--chdir", root, "--"])
-                return subprocess.Popen(args + argv, cwd="/", env=env, pass_fds=fds,
-                                        start_new_session=True, **pipes), None
-        args.extend(["--bind", root, root, "--chdir", root])
+            mounts, fds = scheduled_mounts(root, output, stack)
+            args.extend(mounts)
+        else:
+            args.extend(["--bind", root, root])
+        args.extend(["--chdir", root])
         if proxy:
             args.extend(
                 [
@@ -159,11 +158,13 @@ def ubuntu(cwd, argv, network, *, binding=None, output=None, **pipes):
             )
         else:
             args.append("--")
-        return subprocess.Popen(args + argv, cwd="/", env=env, start_new_session=True, **pipes), proxy
+        return subprocess.Popen(args + argv, cwd="/", env=env, pass_fds=fds, start_new_session=True, **pipes), proxy
     except BaseException:
         if proxy:
             proxy.close()
         raise
+    finally:
+        stack.close()
 
 
 def stop(process):
@@ -176,7 +177,7 @@ def stop(process):
     process.wait()
 
 
-def run_command(cwd, command, timeout, *, android=False, network=False, cancel=None, binding=None, output=None):
+def run_command(cwd, command, timeout, *, android=False, network=False, cancel=None, binding=None, output=None, domains=None):
     cwd = Path(cwd)
     pipes = dict(stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     proxy = None
@@ -198,7 +199,7 @@ def run_command(cwd, command, timeout, *, android=False, network=False, cancel=N
             **pipes
         )
     else:
-        process, proxy = ubuntu(cwd, ["/bin/bash", "--noprofile", "--norc", "-c", command], network, binding=binding, output=output, **pipes)
+        process, proxy = ubuntu(cwd, ["/bin/bash", "--noprofile", "--norc", "-c", command], network, binding=binding, output=output, domains=domains, **pipes)
     deadline = time.monotonic() + timeout
     output = bytearray()
     truncated = False

@@ -18,6 +18,14 @@ class Commands(unittest.TestCase):
         self.workspace = self.root / "work"
         self.workspace.mkdir()
 
+    def test_domain_policy_before_lookup(self):
+        with patch("socket.getaddrinfo", return_value=[(0, 0, 0, "", ("8.8.8.8", 443))]) as resolve:
+            for address in ("other.example.org:443", "api.example.org.evil:443", "api.example.org:80"):
+                with self.assertRaises(ValueError):
+                    target(address, ["api.example.org"])
+            resolve.assert_not_called()
+            self.assertEqual(target("API.example.org:443", ["api.example.org"]), ("8.8.8.8", 443))
+
     def test_android_workspace_matches_one_absolute_directory(self):
         work = self.workspace
         alias = self.root / "alias"

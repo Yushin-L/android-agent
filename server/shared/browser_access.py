@@ -47,6 +47,9 @@ def authorize(db, handler, data, internal):
         row=db.execute("""SELECT id,chat FROM turns WHERE id=? AND runner=? AND host='web'
             AND state='running' AND stop=0""",(ident(data,'turn'),ident(data,'runner'))).fetchone()
         require(row,'활성 웹 턴 권한 필요',403)
+        from schedules import run_policy
+        policy=run_policy(db,row["id"])
+        require(policy is None or policy["browser"],"공유 브라우저 사용이 허용되지 않은 예약입니다.",403)
         chat=row['chat']
         authority={'turn':row['id']}
     else:
@@ -93,6 +96,12 @@ def handle(handler,data,internal):
             require('/' not in name,'파일 이름 오류')
             key=library.ingest(path.parent,io.BytesIO(blob),len(blob))
             relative='브라우저 다운로드/'+key[:16]+'/'+name
+            if internal:
+                from schedules import run_policy
+                policy=run_policy(db,authority['turn'])
+                if policy is not None:
+                    from schedule_files import allowed
+                    allowed(relative,policy)
             # The browser writes an immutable download, including during its own turn.
             *parents,leaf=library.parts(relative)
             with library.folder_fd(path.parent,space,parents,True) as fd:
@@ -175,7 +184,8 @@ def reconcile_browser(path):
     with read_access(path) as db:
         active=dict(db.execute("""SELECT t.id,t.chat FROM turns t
             WHERE t.host='web' AND t.state IN ('running','approval')
-            AND NOT EXISTS (SELECT 1 FROM schedule_runs r WHERE r.turn=t.id)"""))
+            AND NOT EXISTS (SELECT 1 FROM schedule_runs r WHERE r.turn=t.id
+                            AND coalesce(json_extract(r.policy,'$.browser'),0)=0)"""))
     for turn in tracked-active.keys():
         remote({'op':'finish','turn':turn})
     for turn in active.keys()-tracked:

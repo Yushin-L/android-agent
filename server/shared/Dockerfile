@@ -5,7 +5,7 @@ RUN case "$TARGETARCH" in arm64) arch=aarch64; sha=85d17b51b96badadafd4a1f890c0d
 FROM preview-runtime
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends python3-cryptography tzdata && rm -rf /var/lib/apt/lists/*
 WORKDIR /opt/shared
-COPY schedules.py skill_repository.py calendar_authority.py browser_access.py browser_documents.py browser_tool.py activity.py library.py file_sync.py preview_worker.py preview.py github_login.py phone_tool.py device_login.py server.py store.py terminal.py ubuntu.py ./
+COPY schedule_files.py schedules.py skill_repository.py calendar_authority.py browser_access.py browser_documents.py browser_tool.py activity.py library.py file_sync.py preview_worker.py preview.py github_login.py phone_tool.py device_login.py server.py store.py terminal.py ubuntu.py ./
 COPY freehand_host ./freehand_host
 COPY web ./web
 ENV HOME=/state/home FREEHAND_HOME=/state/home/.freehand PYTHONDONTWRITEBYTECODE=1

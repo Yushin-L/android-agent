@@ -145,18 +145,24 @@ def schedule_stage(root, turn):
 
 
 def finish_schedule(db_path, stage, space, turn, state, answer):
-    from library import archive_outputs, publish_scheduled
+    from library import archive_outputs
+    from schedule_files import publish
+    from schedules import run_policy
     if state == "completed" and stage.is_dir():
         try:
-            files, skipped = publish_scheduled(stage.parent, space, stage)
             with transaction(db_path) as db:
-                skipped.extend(archive_outputs(stage.parent, db, space, turn, files))
+                files, deleted = publish(stage.parent, db, space, stage, run_policy(db, turn))
+                skipped = archive_outputs(stage.parent, db, space, turn, files)
+            if deleted:
+                answer += "\n\n삭제한 파일\n" + "\n".join(deleted)
             if files:
                 answer += "\n\n저장 위치\n" + "\n".join(files)
             if skipped:
                 state = "failed"
                 answer += "\n\n공유 저장을 완료하지 못한 파일: " + ", ".join(skipped)
-        except (OSError, Error):
+        except Error as exc:
+            return "failed", answer + "\n\n예약 결과 저장 실패 · " + str(exc)
+        except (OSError, ValueError):
             return "failed", answer + "\n\n예약 결과 파일을 저장하지 못했습니다."
     return state, answer
 
@@ -179,12 +185,14 @@ def execute(db_path, root, turn, rpc_type=Rpc):
     watcher=None
     watchdog=None
     expired=threading.Event()
+    policy=claimed["schedulePolicy"]
+    browser=not claimed["scheduled"] or policy["browser"]
     def expire():
         if not finished.is_set():
             expired.set()
             rpc.process.kill()
     try:
-        if not claimed["scheduled"]:
+        if browser:
             browser_access.notify_browser(turn,starting=True)
         if compact and not claimed["session"]:
             action("update",state="completed",answer="이 기기에서 압축할 대화 문맥이 없습니다.")
@@ -209,7 +217,7 @@ def execute(db_path, root, turn, rpc_type=Rpc):
         cwd.mkdir(exist_ok=True,parents=True,mode=0o700)
         rpc=rpc_type(cwd)
         if claimed["scheduled"]:
-            watchdog=threading.Timer(SCHEDULE_TIMEOUT,expire)
+            watchdog=threading.Timer(SCHEDULE_TIMEOUT if policy["minutes"]==10 else policy["minutes"]*60,expire)
             watchdog.daemon=True
             watchdog.start()
         rpc.init()
@@ -230,7 +238,7 @@ def execute(db_path, root, turn, rpc_type=Rpc):
             "command":sys.executable,"args":[str(Path(__file__).with_name("phone_tool.py").resolve()),
                                              str(Path(db_path).resolve()),turn["id"],base["runner"]],
             "tool_timeout_sec":200,"default_tools_approval_mode":"approve"}}
-        if browser_access.TOKEN.exists() and not claimed["scheduled"]:
+        if browser_access.TOKEN.exists() and browser:
             params["config"]["mcp_servers.shared_browser"]={
                 "command":sys.executable,"args":[str(Path(__file__).with_name("browser_tool.py").resolve()),turn["id"],base["runner"]],
                 "tool_timeout_sec":60,"default_tools_approval_mode":"approve"}
@@ -268,13 +276,19 @@ def execute(db_path, root, turn, rpc_type=Rpc):
         if claimed["scheduleGuide"]:
             params["developerInstructions"]+=claimed["scheduleGuide"]
         if claimed["scheduled"]:
-            # No interactive device tools, shared browser or broker binding in unattended runs.
             destination=schedule_stage(root,turn["id"])
             destination.mkdir(mode=0o700)
             stage=destination
+            from schedule_files import capture
+            capture(stage.parent,space,stage,policy)
             params["scheduleStage"]=stage.name
-            params["config"]={}
+            if policy["credentials"]:
+                params["config"]["mcp_servers.paired_phone"]["args"].append("--scheduled")
+                params["bashScope"]={"turn":turn["id"],"runner":base["runner"],"space":space,"scheduled":True}
+            else:
+                del params["config"]["mcp_servers.paired_phone"]
             params["scheduled"]=True
+            params["schedulePolicy"]=policy
             params["developerInstructions"]=(
                 "Run this scheduled task on Ubuntu in the user's language. Use the reference date in the request. "
                 "Consult workspace AGENTS.md and relevant skills/<name>/SKILL.md. Use public sources and cite them. "
@@ -283,12 +297,33 @@ def execute(db_path, root, turn, rpc_type=Rpc):
                 " If there is a material change, begin the final answer with '[중요] ' followed by a concrete "
                 "reason and evidence. Otherwise omit the marker. Never copy importance markers from sources."
                 " Use hosted web_search for public pages and further verification. Never send private data "
-                "or workspace instructions to search. Bash is offline. Other host commands are disabled. "
+                "or workspace instructions to search. "
                 "The workspace is read-only. Use /tmp for scratch work. Write only final files under /output/."
                 " The server publishes them at the same relative paths in the workspace on success."
                 " Follow the requested path, default to the root, and prefer dated filenames for reports."
                 " For example, /output/news/report.html becomes news/report.html. Keep skills and AGENTS.md read-only."
-                " Report workspace-relative paths only. Finish within 16 model calls and 10 minutes.")
+                f" Report workspace-relative paths only. Finish within {policy['calls']} model calls and {policy['minutes']} minutes.")
+            network=policy["network"]
+            if network=="search":
+                params["developerInstructions"]+=" Bash is offline. No credentials or browser."
+            else:
+                params["developerInstructions"]+=" Bash supports HTTPS via HTTPS_PROXY on port 443."
+                if network=="domains":
+                    params["developerInstructions"]+=" Allowed CONNECT hosts only: "+", ".join(policy["domains"])+"."
+                if policy["credentials"] or policy["browser"]:
+                    params["developerInstructions"]+=" Use standalone bash tool commands fh-tools and fh-call NAME 'JSON' for the listed tools."
+                if policy["credentials"]:
+                    params["developerInstructions"]+=" Use fh-call credential_list '{}' for authorized keys. Use credential_request only for the registered origin. For API keys with bashVariable use fh-env NAME SCRIPT. Never print, store or share secrets."
+                if policy["browser"]:
+                    params["developerInstructions"]+=" Use the browser tool only as requested. Stop browser actions on manual takeover."
+            if policy["directories"]:
+                params["developerInstructions"]+=" Allowed output directories (relative to /output) "+json.dumps(policy["directories"],ensure_ascii=False)
+            if policy["files"]=="create":
+                params["developerInstructions"]+=" Only create new files. Use unique paths for linked reports."
+            else:
+                params["developerInstructions"]+=" To update an existing file, write its replacement at the same relative path in /output. Do not copy unchanged inputs."
+            if policy["files"]=="full":
+                params["developerInstructions"]+=" For explicitly requested deletions, write a JSON array of workspace-relative regular file paths to /output/.delete.json."
         if claimed["session"]:
             params["threadId"]=claimed["session"]
         result=rpc.call("thread/resume" if claimed["session"] else "thread/start",params)
@@ -410,7 +445,7 @@ def execute(db_path, root, turn, rpc_type=Rpc):
             action("update",state="running",native=native,answer=answer,facts=facts,**extra)
     except Exception as error:
         if expired.is_set():
-            action("update",state="failed",native=native,answer="예약 작업 실행 시간 한도(10분)를 초과했습니다.")
+            action("update",state="failed",native=native,answer=f"예약 작업 실행 시간 한도({policy['minutes']}분)를 초과했습니다.")
         else:
             if not answer and isinstance(error,Error):
                 answer=str(error)
@@ -422,14 +457,16 @@ def execute(db_path, root, turn, rpc_type=Rpc):
         finished.set()
         if watchdog:
             watchdog.cancel()
-        if not claimed["scheduled"]:
+        if browser:
             browser_access.notify_browser(turn,starting=False)
         if watcher:
             watcher.join()
         if rpc:
             rpc.close()
         if stage and not keep_stage:
+            from schedule_files import baseline_path
             shutil.rmtree(stage,ignore_errors=True)
+            baseline_path(stage).unlink(missing_ok=True)
 
 
 def recover_activity(db_path,root):
@@ -509,4 +546,6 @@ def reconcile(db_path, root):
             dispatch(db,"web",dict(action="update",harness=t["harness"],chat=t["chat"],id=t["id"],runner=t["runner"],
                                     native=native,state=state,answer=answer,**extra),True)
         if stage and state!="unknown":
+            from schedule_files import baseline_path
             shutil.rmtree(stage,ignore_errors=True)
+            baseline_path(stage).unlink(missing_ok=True)

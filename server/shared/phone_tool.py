@@ -31,13 +31,13 @@ CREDENTIAL_REQUEST = {"name":"credential_request",
         "headers":{"type":"object","additionalProperties":{"type":"string"}},"body":{"type":"string"}}}}
 
 
-def credential_call(turn, runner, action, args):
+def credential_call(turn, runner, action, args, scheduled=False):
     allowed = CREDENTIAL_REQUEST["inputSchema"]["properties"] if action=="credential_request" else {}
     if not isinstance(args,dict) or set(args)-allowed.keys():
         raise ValueError("인증정보 호출 인자 오류")
     calendar=args.get("credential") in ("google-calendar-personal","shared:google-calendar-personal")
     with closing(HTTPConnection("127.0.0.1",8782,timeout=90 if calendar else 14)) as conn:
-        conn.request("POST","/turn",json.dumps(dict(args,action=action,turn=turn,runner=runner)),{"Content-Type":"application/json"})
+        conn.request("POST","/scheduled-turn" if scheduled else "/turn",json.dumps(dict(args,action=action,turn=turn,runner=runner)),{"Content-Type":"application/json"})
         response=conn.getresponse()
         result=json.loads(response.read())
         if response.status==504 and action=="credential_request":
@@ -89,7 +89,8 @@ def request_intent(path, turn, runner, args):
 
 
 def main():
-    path,turn,runner=sys.argv[1:]
+    path,turn,runner=sys.argv[1:4]
+    scheduled=sys.argv[4:]==["--scheduled"]
     for line in sys.stdin:
         msg=json.loads(line)
         if "id" not in msg:
@@ -101,9 +102,11 @@ def main():
             result={"protocolVersion":params["protocolVersion"],"capabilities":{"tools":{}},
                     "serverInfo":{"name":"paired_phone","version":"1"}}
         elif method=="tools/list":
-            result={"tools":[TOOL,CREDENTIAL_LIST,CREDENTIAL_REQUEST,skill_repository.SEARCH,skill_repository.INSTALL,skill_repository.PUBLISH]}
+            result={"tools":[CREDENTIAL_LIST,CREDENTIAL_REQUEST] if scheduled else [TOOL,CREDENTIAL_LIST,CREDENTIAL_REQUEST,skill_repository.SEARCH,skill_repository.INSTALL,skill_repository.PUBLISH]}
         elif method=="ping":
             result={}
+        elif method=="tools/call" and scheduled and params.get("name") not in ("credential_list","credential_request"):
+            result={"isError":True,"content":[{"type":"text","text":"예약 작업에서 지원하지 않는 도구입니다."}]}
         elif method=="tools/call" and params.get("name") in (TOOL["name"],"credential_list","credential_request","search_skills","install_skill","publish_skill"):
             try:
                 if params["name"] in ("search_skills","install_skill","publish_skill"):
@@ -119,7 +122,7 @@ def main():
                 elif params["name"]==TOOL["name"]:
                     text=request_intent(path,turn,runner,params.get("arguments"))
                 else:
-                    text=credential_call(turn,runner,params["name"],params.get("arguments",{}))
+                    text=credential_call(turn,runner,params["name"],params.get("arguments",{}),scheduled)
                 failed=False
             except (OSError,HTTPException) as error:
                 text="인증정보 서비스 응답을 확인할 수 없습니다. 쓰기 요청은 다시 보내기 전에 결과를 확인하세요."

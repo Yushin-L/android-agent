@@ -97,13 +97,15 @@ class Vault:
         aad = self.aad(row["name"], row["origin"], row["header"], row["bearer"], row["revision"])
         return self.cipher.decrypt(sealed[:12], sealed[12:], aad).decode()
 
-    def bash_environment(self, name):
+    def bash_environment(self, name, policy=None):
         # Select by exact alias, never by the normalized variable name.
         name = alias(name)
         check(name != NAME, "캘린더 OAuth는 Bash에서 사용할 수 없습니다.", 403)
         with closing(self.connect()) as db:
             row = db.execute("SELECT * FROM credentials WHERE name=?", (name,)).fetchone()
             check(row, "등록된 공유 인증정보가 없습니다.", 404)
+            if policy is not None:
+                check_destination(policy, row["origin"])
             return {"variable":bash_variable(name),"value":self._decrypt(row)}
 
     def handle(self, action, data):
@@ -185,6 +187,13 @@ def authorize(headers, scope):
         return json.loads(response.read())
 
 
+def check_destination(policy, url):
+    _, target = address(url)
+    check(policy["network"] == "internet" or
+          (policy["network"] == "domains" and target.hostname in policy["domains"]),
+          "예약에 허용되지 않은 도메인입니다.", 403)
+
+
 class Handler(BaseHTTPRequestHandler):
     timeout = 12
     def log_message(self, *args):
@@ -199,7 +208,7 @@ class Handler(BaseHTTPRequestHandler):
         if urlsplit(self.path).path.startswith(calendar_web.PREFIX):
             return calendar_web.handle(self,authorize)
         try:
-            check(self.path in ("/shared/credentials", "/turn", "/internal/bash-environment"), "경로 오류", 404)
+            check(self.path in ("/shared/credentials", "/turn", "/scheduled-turn", "/internal/bash-environment"), "경로 오류", 404)
             check(self.headers.get_content_type() == "application/json", "JSON 요청이 필요합니다.", 415)
             length = int(self.headers.get("Content-Length", 0))
             check(0 < length <= 480000, "요청 크기를 확인하세요.", 413)
@@ -209,12 +218,14 @@ class Handler(BaseHTTPRequestHandler):
             cal=getattr(self.server,"calendar",None)
             named=data.get("credential") in (NAME,"shared:"+NAME)
             context=None
+            scheduled = self.path == "/scheduled-turn"
             if self.path == "/internal/bash-environment":
+                scheduled = data.pop("scheduled", False) is True
                 check(self.client_address[0]=="127.0.0.1" and set(data)=={"turn","runner","name","space"},
                       "실행 권한이 없습니다.",403)
                 context=authorize({},{"turn":data["turn"],"runner":data["runner"]})
                 check(context["space"]==data["space"],"작업 공간이 다릅니다.",403)
-            elif self.path == "/turn":
+            elif self.path in ("/turn","/scheduled-turn"):
                 check(self.client_address[0] == "127.0.0.1" and action in ("credential_list","credential_request"), "권한이 없습니다.", 403)
                 scope={"turn":data.pop("turn"),"runner":data.pop("runner")}
                 if cal and (named or action=="credential_list"):scope["calendar"]=True
@@ -227,15 +238,26 @@ class Handler(BaseHTTPRequestHandler):
                 context=authorize(self.headers,scope)
             else:
                 authorize(self.headers, {})
+            policy = (context or {}).get("schedulePolicy")
+            check(not scheduled or policy is not None, "예약 권한을 확인하지 못했습니다.", 403)
+            if policy is not None:
+                if self.path == "/internal/bash-environment":
+                    check(data["name"] in policy["credentials"], "예약에 허용되지 않은 인증정보입니다.", 403)
+                elif action == "credential_request":
+                    name = str(data.get("credential", "")).removeprefix("shared:")
+                    check(name in policy["credentials"], "예약에 허용되지 않은 인증정보입니다.", 403)
+                    check_destination(policy, data.get("url"))
             if named and cal is None:
                 with closing(self.server.vault.connect()) as db:
                     named=not db.execute("SELECT 1 FROM credentials WHERE name=?",(NAME,)).fetchone()
             if self.path=="/internal/bash-environment":
-                result=self.server.vault.bash_environment(data["name"])
+                result=self.server.vault.bash_environment(data["name"], policy)
             elif named:
                 check(context and context.get("turn") and action=="credential_request","캘린더 요청에는 활성 턴 권한이 필요합니다.",403)
                 check(cal,"Google 캘린더 OAuth 운영 설정이 필요합니다.",503)
                 check(context.get("origin")==cal.origin,"Google 캘린더 도메인 설정을 확인하세요.",503)
+                if policy is not None:
+                    check(cal.metadata(context)["status"] == "connected", "예약 실행 전 Google 캘린더를 연결해 주세요.", 403)
                 value=cal.request(context,data)
                 code=202 if value.get("status") in ("authorization_required","ready","notify") else 200
                 result=dict(httpStatus=code,contentType="application/json",body=json.dumps(value,ensure_ascii=False))
@@ -244,6 +266,8 @@ class Handler(BaseHTTPRequestHandler):
                 result=self.server.vault.handle(action,data)
                 if action=="credential_list" and cal and context:
                     result["credentials"]=[r for r in result["credentials"] if r["name"]!=NAME]+[cal.metadata(context)]
+            if policy is not None and action == "credential_list" and self.path != "/internal/bash-environment":
+                result["credentials"] = [r for r in result["credentials"] if r["name"] in policy["credentials"]]
             status = 200
         except (Failure,CalendarError) as error:
             status, result = error.status, {"error":str(error)}

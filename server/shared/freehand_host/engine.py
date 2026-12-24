@@ -180,8 +180,10 @@ class HostAgent(Agent):
         self.parts = {}
         self.output_items = set()
         self.scheduled = bool(session.options.get("scheduled"))
+        self.policy = session.options.get("schedulePolicy", {}) if self.scheduled else {}
         self.browser_secrets = set()
         if self.scheduled:
+            self.schedule_call_limit = self.policy.get("calls", self.schedule_call_limit)
             self.observer = self.observe_run
         self.hosted = {"web_search"} if self.scheduled else set()
         self.remaining_calls = self.schedule_call_limit
@@ -235,12 +237,12 @@ class HostAgent(Agent):
         return token, kind
 
     def open_tools(self):
-        if self.scheduled:
-            return
         for key, spec in self.session.options.get("config", {}).items():
             if key not in ("mcp_servers.paired_phone", "mcp_servers.shared_browser"):
                 continue
             server = key.split(".", 1)[1]
+            if self.scheduled and not self.policy.get("browser" if server == "shared_browser" else "credentials"):
+                continue
             peer = self.servers[server] = Peer([spec["command"], *spec["args"]])
             peer.call(
                 "initialize",
@@ -252,6 +254,9 @@ class HostAgent(Agent):
             )
             peer.send({"method": "notifications/initialized"})
             for tool in peer.call("tools/list", {})["tools"]:
+                if self.scheduled and tool["name"] not in (
+                        ("browser",) if server == "shared_browser" else ("credential_list", "credential_request")):
+                    continue
                 self.routes[tool["name"]] = server
                 self.specs[tool["name"]] = tool
 
@@ -419,11 +424,27 @@ class HostAgent(Agent):
                     return candidate
         return None
 
+    def denied(self, reason):
+        # Record only the fixed denial reason, never the submitted script or arguments.
+        self.session.item(self.turn, dict(type="commandExecution", id=unique(), command="예약 권한 확인",
+                                          status="failed", exitCode=126, aggregatedOutput=reason))
+        return reason
+
     def tool_bash(self, args, k):
         cmd = args["command"].strip()
         name = cmd.split(maxsplit=1)[0] if cmd else ""
         if self.scheduled and name.startswith("fh-"):
-            return "Scheduled tasks support only offline bash and hosted web_search."
+            if not self.specs and self.policy.get("network", "search") == "search":
+                return self.denied("Scheduled tasks support only offline bash and hosted web_search. 예약 권한에서 차단됐습니다.")
+            fields = cmd.split(maxsplit=2)
+            if name == "fh-env":
+                if len(fields) < 3 or fields[1].removeprefix("shared:") not in self.policy.get("credentials", []):
+                    return self.denied("예약 작업에 허용되지 않은 인증정보입니다.")
+            elif name == "fh-call":
+                if len(fields) < 3 or fields[1] not in self.routes:
+                    return self.denied("예약 작업에 허용되지 않은 도구입니다.")
+            elif name != "fh-tools":
+                return self.denied("예약 작업에서 지원하지 않는 명령입니다.")
         if name == "fh-chat-input":
             if self.routes.get("browser") != "shared_browser":
                 return "Not run. No shared browser is available."
@@ -509,7 +530,8 @@ class HostAgent(Agent):
             except (OSError, ValueError) as exc:
                 code, output = 1, f"Cannot open image: {exc}"
         else:
-            shared = not self.scheduled and session.options.get("permissions") == "shared"
+            shared = (self.policy.get("network") in ("domains", "internet") if self.scheduled
+                      else session.options.get("permissions") == "shared")
             binding = None
             if name == "fh-env":
                 parts = cmd.split(maxsplit=2)
@@ -533,6 +555,7 @@ class HostAgent(Agent):
                     timeout,
                     android=session.host.android,
                     network=shared,
+                    domains=self.policy.get("domains", []) if self.policy.get("network") == "domains" else None,
                     cancel=self._cancel,
                     binding=binding,
                     output=session.options.get("scheduleStage", "") if self.scheduled else None,

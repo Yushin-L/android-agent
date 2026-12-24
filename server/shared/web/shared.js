@@ -191,6 +191,15 @@ function renderNavigation(spaces,chats,focusId){
    conversations.setAttribute('aria-label',item.title+' 대화 목록');
    button.setAttribute('aria-controls',conversations.id);
    const children=chats.filter(c=>c.space===item.id);
+   if(!opened){
+    const running=children.filter(c=>c.state==='running').length;
+    if(running){
+     const badge=document.createElement('small');
+     badge.className='spaceRunning';
+     badge.textContent=running===1?'작업 중':'작업 중 '+running+'개';
+     button.querySelector('.chevron').before(badge);
+    }
+   }
    const limit=chatLimits.get(item.id)||chatPageSize;
    const selected=children.find(c=>c.id===chat);
    let visible=children.slice(0,limit);

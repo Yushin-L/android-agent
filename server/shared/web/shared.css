@@ -39,6 +39,9 @@ nav{min-height:0;overflow:auto;background:var(--side);padding:.8rem 1rem;border-
 .spaceRow[aria-current=true]{font-weight:650}
 
 .spaceRow .chevron{width:.9rem;margin-inline-start:auto}
+.spaceRow .spaceRunning{flex:none;display:inline-flex;align-items:center;gap:.32rem;margin-inline-start:auto;color:var(--accent);font-size:.78rem;font-weight:600;white-space:nowrap}
+.spaceRunning::before{content:"";width:.45rem;height:.45rem;border-radius:50%;background:currentColor}
+.spaceRow .spaceRunning+.chevron{margin-inline-start:0}
 .spaceRow[aria-expanded=true] .chevron{transform:rotate(90deg)}
 .spaceRow span,.chatList button span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .spaceRow:hover:not(:disabled),.chatList button:hover{background:var(--tint)}

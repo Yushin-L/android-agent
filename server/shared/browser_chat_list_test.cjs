@@ -46,6 +46,58 @@ with sqlite3.connect(db) as conn:
    await p.getByRole('button',{name:'이전 대화 더보기 · 1개 남음'}).waitFor();
    assert.equal(await p.locator('#chatList button[data-id]').count(),10);
   }
+  // Activity in another workspace and below the first ten rows must still count.
+  const other=randomUUID(),jobs=[randomUUID(),randomUUID()];
+  execFileSync('python3',['-c',`
+import sqlite3,sys
+db,space,first,second=sys.argv[1:]
+with sqlite3.connect(db) as conn:
+    conn.execute('INSERT INTO spaces VALUES(?,?)',(space,'전망대'))
+    for i,chat in enumerate((first,second)):
+        conn.execute('INSERT INTO chats VALUES(?,?,?)',(chat,space,'진행 '+str(i)))
+        conn.execute("INSERT INTO turns(id,chat,host,origin,prompt,state,stamp) VALUES(?,?,'web','web','q','running',?)",(chat,chat,2000+i))
+`,db,other,...jobs]);
+  function mark(id,state){
+   execFileSync('python3',['-c',`
+import sqlite3,sys
+with sqlite3.connect(sys.argv[1]) as conn:
+    conn.execute('UPDATE turns SET state=? WHERE chat=?',(sys.argv[3],sys.argv[2]))
+`,db,id,state]);
+  }
+  mark(chats[1],'running');
+  const header=(p,id)=>p.locator('.spaceRow[data-space="'+id+'"]');
+  for(const p of pages){
+   await p.evaluate(()=>refresh());
+   const row=header(p,other),badge=row.locator('.spaceRunning'),own=header(p,space);
+   await badge.waitFor();
+   assert.equal(await badge.textContent(),'작업 중 2개');
+   assert(await row.evaluate(el=>{
+    const badge=el.querySelector('.spaceRunning'),arrow=el.querySelector('.chevron');
+    return badge.nextElementSibling===arrow&&badge.getBoundingClientRect().right<=arrow.getBoundingClientRect().left&&el.scrollWidth<=el.clientWidth;
+   }));
+   assert.equal(await own.locator('.spaceRunning').count(),0);
+   assert.equal(await p.locator('#chatList button[data-id="'+chats[1]+'"]').count(),0);
+   await own.click();
+   assert.equal(await own.locator('.spaceRunning').textContent(),'작업 중');
+   await row.click();
+   assert.equal(await badge.count(),0);
+   assert.equal(await p.locator('#chats-'+other+' small').count(),2);
+   await row.click();
+  }
+  mark(jobs[0],'completed');mark(chats[1],'completed');
+  for(const p of pages){
+   await p.evaluate(()=>refresh());
+   await header(p,other).getByText('작업 중',{exact:true}).waitFor();
+   assert.equal(await header(p,space).locator('.spaceRunning').count(),0);
+   await header(p,space).click();
+  }
+  mark(jobs[1],'cancelled');
+  for(const p of pages){
+   await p.evaluate(()=>refresh());
+   await p.locator('.spaceRunning').waitFor({state:'detached'});
+   assert.equal(await header(p,other).getAttribute('aria-expanded'),'false');
+  }
+  console.log('PASS collapsed workspace activity, off-page conversations, completion and cancellation');
   seed(11,25);
   for(const p of pages){
    const buttons=p.locator('#chatList button[data-id]');

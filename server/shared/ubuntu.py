@@ -145,18 +145,24 @@ def schedule_stage(root, turn):
 
 
 def finish_schedule(db_path, stage, space, turn, state, answer):
-    from library import archive_outputs, publish_scheduled
+    from library import archive_outputs
+    from schedule_files import publish
+    from schedules import run_policy
     if state == "completed" and stage.is_dir():
         try:
-            files, skipped = publish_scheduled(stage.parent, space, stage)
             with transaction(db_path) as db:
-                skipped.extend(archive_outputs(stage.parent, db, space, turn, files))
+                files, deleted = publish(stage.parent, db, space, stage, run_policy(db, turn))
+                skipped = archive_outputs(stage.parent, db, space, turn, files)
+            if deleted:
+                answer += "\n\n삭제한 파일\n" + "\n".join(deleted)
             if files:
                 answer += "\n\n저장 위치\n" + "\n".join(files)
             if skipped:
                 state = "failed"
                 answer += "\n\n공유 저장을 완료하지 못한 파일: " + ", ".join(skipped)
-        except (OSError, Error):
+        except Error as exc:
+            return "failed", answer + "\n\n예약 결과 저장 실패 · " + str(exc)
+        except (OSError, ValueError):
             return "failed", answer + "\n\n예약 결과 파일을 저장하지 못했습니다."
     return state, answer
 
@@ -273,6 +279,8 @@ def execute(db_path, root, turn, rpc_type=Rpc):
             destination=schedule_stage(root,turn["id"])
             destination.mkdir(mode=0o700)
             stage=destination
+            from schedule_files import capture
+            capture(stage.parent,space,stage,policy)
             params["scheduleStage"]=stage.name
             params["config"]={}
             params["scheduled"]=True
@@ -291,6 +299,14 @@ def execute(db_path, root, turn, rpc_type=Rpc):
                 " Follow the requested path, default to the root, and prefer dated filenames for reports."
                 " For example, /output/news/report.html becomes news/report.html. Keep skills and AGENTS.md read-only."
                 f" Report workspace-relative paths only. Finish within {policy['calls']} model calls and {policy['minutes']} minutes.")
+            if policy["directories"]:
+                params["developerInstructions"]+=" Allowed output directories (relative to /output) "+json.dumps(policy["directories"],ensure_ascii=False)
+            if policy["files"]=="create":
+                params["developerInstructions"]+=" Only create new files. Use unique paths for linked reports."
+            else:
+                params["developerInstructions"]+=" To update an existing file, write its replacement at the same relative path in /output. Do not copy unchanged inputs."
+            if policy["files"]=="full":
+                params["developerInstructions"]+=" For explicitly requested deletions, write a JSON array of workspace-relative regular file paths to /output/.delete.json."
         if claimed["session"]:
             params["threadId"]=claimed["session"]
         result=rpc.call("thread/resume" if claimed["session"] else "thread/start",params)
@@ -431,7 +447,9 @@ def execute(db_path, root, turn, rpc_type=Rpc):
         if rpc:
             rpc.close()
         if stage and not keep_stage:
+            from schedule_files import baseline_path
             shutil.rmtree(stage,ignore_errors=True)
+            baseline_path(stage).unlink(missing_ok=True)
 
 
 def recover_activity(db_path,root):
@@ -511,4 +529,6 @@ def reconcile(db_path, root):
             dispatch(db,"web",dict(action="update",harness=t["harness"],chat=t["chat"],id=t["id"],runner=t["runner"],
                                     native=native,state=state,answer=answer,**extra),True)
         if stage and state!="unknown":
+            from schedule_files import baseline_path
             shutil.rmtree(stage,ignore_errors=True)
+            baseline_path(stage).unlink(missing_ok=True)

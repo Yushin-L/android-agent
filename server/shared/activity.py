@@ -83,6 +83,12 @@ def credential_step(item, at):
                 state = "응답 시간 초과"
                 break
             if item.get("status") == "failed" or result.get("isError") or error:
+                if text in ("예약에 허용되지 않은 도메인입니다.", "예약에 허용되지 않은 인증정보입니다.",
+                            "등록된 공유 인증정보가 없습니다.", "예약 권한을 확인하지 못했습니다.",
+                            "예약 실행 전 Google 캘린더를 연결해 주세요.", "예약 실행 전에 Google 캘린더 재연결이 필요합니다."):
+                    state = "호출 중단"
+                    details.append(text)
+                    break
                 continue
             response = json_object(text)
             code = response.get("httpStatus")

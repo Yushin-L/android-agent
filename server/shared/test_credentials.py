@@ -64,6 +64,35 @@ class SharedCredentialTest(unittest.TestCase):
             response=conn.getresponse()
             return response.status,json.loads(response.read())
 
+    def test_scheduled_tools_share_one_allowlist(self):
+        for name in ("sample", "other"):
+            code, _ = self.api(self.web,"credential_create",name=name,origin="https://api.example.org",
+                               header="Authorization",bearer=True,token=self.expected)
+            self.assertEqual(code,200)
+        with transaction(self.db) as db:
+            schedule = str(uuid.uuid4())
+            dispatch(db,"web",dict(action="schedule_create",id=schedule,space=self.space,name="test",
+                                  prompt="test",repeat="daily",clock="11:00",policy=dict(
+                                      network="domains",domains=["api.example.org"],credentials=["sample"])))
+            db.execute("INSERT INTO schedule_runs SELECT id,'test',0,0,?,?,policy FROM schedules",
+                       (self.chat,self.turn))
+        def call(action, **fields):
+            return json.loads(credential_call(self.turn,self.runner,action,fields,scheduled=True))
+        self.assertEqual([c["name"] for c in call("credential_list")["credentials"]],["sample"])
+        req=dict(credential="shared:sample",url="https://api.example.org/v1",method="POST",
+                 headers={"Notion-Version":"fixture"},body='{"title":"example"}')
+        self.assertEqual(call("credential_request",**req)["httpStatus"],200)
+        with self.assertRaisesRegex(ValueError,"도메인"):
+            call("credential_request",**dict(req,url="https://other.example.org/v1"))
+        with self.assertRaisesRegex(ValueError,"인증정보"):
+            call("credential_request",**dict(req,credential="other"))
+        from freehand_host.commands import bash_environment
+        scope=dict(turn=self.turn, runner=self.runner, space=self.space, scheduled=True)
+        with patch("freehand_host.commands.HTTPConnection", lambda host, port, timeout:
+                   HTTPConnection(host,self.endpoint.server_port,timeout=timeout)):
+            self.assertIsNone(bash_environment(scope,Path(self.space),"other"))
+            self.assertEqual(bash_environment(scope,Path(self.space),"sample")[0],"SAMPLE_PAT")
+
     def test_cross_host_lifecycle(self):
         schema=dict(name="notion",origin="https://api.notion.com",header="Authorization",bearer=True,token=self.expected)
         code,created=self.api(self.web,"credential_create",**schema)

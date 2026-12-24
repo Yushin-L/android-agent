@@ -186,12 +186,13 @@ def execute(db_path, root, turn, rpc_type=Rpc):
     watchdog=None
     expired=threading.Event()
     policy=claimed["schedulePolicy"]
+    browser=not claimed["scheduled"] or policy["browser"]
     def expire():
         if not finished.is_set():
             expired.set()
             rpc.process.kill()
     try:
-        if not claimed["scheduled"]:
+        if browser:
             browser_access.notify_browser(turn,starting=True)
         if compact and not claimed["session"]:
             action("update",state="completed",answer="이 기기에서 압축할 대화 문맥이 없습니다.")
@@ -237,7 +238,7 @@ def execute(db_path, root, turn, rpc_type=Rpc):
             "command":sys.executable,"args":[str(Path(__file__).with_name("phone_tool.py").resolve()),
                                              str(Path(db_path).resolve()),turn["id"],base["runner"]],
             "tool_timeout_sec":200,"default_tools_approval_mode":"approve"}}
-        if browser_access.TOKEN.exists() and not claimed["scheduled"]:
+        if browser_access.TOKEN.exists() and browser:
             params["config"]["mcp_servers.shared_browser"]={
                 "command":sys.executable,"args":[str(Path(__file__).with_name("browser_tool.py").resolve()),turn["id"],base["runner"]],
                 "tool_timeout_sec":60,"default_tools_approval_mode":"approve"}
@@ -275,14 +276,17 @@ def execute(db_path, root, turn, rpc_type=Rpc):
         if claimed["scheduleGuide"]:
             params["developerInstructions"]+=claimed["scheduleGuide"]
         if claimed["scheduled"]:
-            # No interactive device tools, shared browser or broker binding in unattended runs.
             destination=schedule_stage(root,turn["id"])
             destination.mkdir(mode=0o700)
             stage=destination
             from schedule_files import capture
             capture(stage.parent,space,stage,policy)
             params["scheduleStage"]=stage.name
-            params["config"]={}
+            if policy["credentials"]:
+                params["config"]["mcp_servers.paired_phone"]["args"].append("--scheduled")
+                params["bashScope"]={"turn":turn["id"],"runner":base["runner"],"space":space,"scheduled":True}
+            else:
+                del params["config"]["mcp_servers.paired_phone"]
             params["scheduled"]=True
             params["schedulePolicy"]=policy
             params["developerInstructions"]=(
@@ -293,12 +297,25 @@ def execute(db_path, root, turn, rpc_type=Rpc):
                 " If there is a material change, begin the final answer with '[중요] ' followed by a concrete "
                 "reason and evidence. Otherwise omit the marker. Never copy importance markers from sources."
                 " Use hosted web_search for public pages and further verification. Never send private data "
-                "or workspace instructions to search. Bash is offline. Other host commands are disabled. "
+                "or workspace instructions to search. "
                 "The workspace is read-only. Use /tmp for scratch work. Write only final files under /output/."
                 " The server publishes them at the same relative paths in the workspace on success."
                 " Follow the requested path, default to the root, and prefer dated filenames for reports."
                 " For example, /output/news/report.html becomes news/report.html. Keep skills and AGENTS.md read-only."
                 f" Report workspace-relative paths only. Finish within {policy['calls']} model calls and {policy['minutes']} minutes.")
+            network=policy["network"]
+            if network=="search":
+                params["developerInstructions"]+=" Bash is offline. No credentials or browser."
+            else:
+                params["developerInstructions"]+=" Bash supports HTTPS via HTTPS_PROXY on port 443."
+                if network=="domains":
+                    params["developerInstructions"]+=" Allowed CONNECT hosts only: "+", ".join(policy["domains"])+"."
+                if policy["credentials"] or policy["browser"]:
+                    params["developerInstructions"]+=" Use standalone bash tool commands fh-tools and fh-call NAME 'JSON' for the listed tools."
+                if policy["credentials"]:
+                    params["developerInstructions"]+=" Use fh-call credential_list '{}' for authorized keys. Use credential_request only for the registered origin. For API keys with bashVariable use fh-env NAME SCRIPT. Never print, store or share secrets."
+                if policy["browser"]:
+                    params["developerInstructions"]+=" Use the browser tool only as requested. Stop browser actions on manual takeover."
             if policy["directories"]:
                 params["developerInstructions"]+=" Allowed output directories (relative to /output) "+json.dumps(policy["directories"],ensure_ascii=False)
             if policy["files"]=="create":
@@ -440,7 +457,7 @@ def execute(db_path, root, turn, rpc_type=Rpc):
         finished.set()
         if watchdog:
             watchdog.cancel()
-        if not claimed["scheduled"]:
+        if browser:
             browser_access.notify_browser(turn,starting=False)
         if watcher:
             watcher.join()

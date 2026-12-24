@@ -202,6 +202,8 @@ class Calendar:
                 except CalendarError as exc:
                     if exc.status!=401:raise
                     with db:db.execute("UPDATE cal_connections SET status='reconnect' WHERE owner=?",(ctx["owner"],))
+            if ctx.get("schedulePolicy") is not None:
+                raise CalendarError("예약 실행 전에 Google 캘린더 재연결이 필요합니다.",401)
             if ctx.get("phone"):
                 return {"status":"authorization_required","operation":task["op"],"retryAfterConnection":True,
                         "connectUrl":self.origin+PREFIX+"manage?"+urlencode({"space":ctx["space"]})}

@@ -21,8 +21,10 @@ def relay(left, right):
             (right if source is left else left).sendall(chunk)
 
 
-def target(address):
+def target(address, domains=None):
     host, port = address.rsplit(":", 1)
+    if domains is not None and host.lower() not in domains:
+        raise ValueError("Destination outside schedule permissions")
     if port != "443" or not host or len(host) > 253:
         raise ValueError()
     # Connect to the exact numeric address checked here, without a second DNS lookup.
@@ -49,7 +51,7 @@ class Connect(socketserver.BaseRequestHandler):
             remote = socket.socket()
             with remote:
                 remote.settimeout(10)
-                remote.connect(target(addr))
+                remote.connect(target(addr, self.server.domains))
                 self.request.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
                 relay(self.request, remote)
         except (OSError, ValueError):
@@ -70,9 +72,10 @@ class Bridge(socketserver.BaseRequestHandler):
 
 
 class Proxy:
-    def __init__(self):
+    def __init__(self, domains=None):
         self.temp = tempfile.TemporaryDirectory()
         self.server = socketserver.ThreadingUnixStreamServer(self.temp.name + "/connect", Connect)
+        self.server.domains = domains
         self.server.daemon_threads = True
         threading.Thread(target=self.server.serve_forever, args=(0.05,), daemon=True).start()
 

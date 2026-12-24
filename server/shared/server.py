@@ -234,6 +234,10 @@ class Handler(BaseHTTPRequestHandler):
                         origin=self.headers.get("Origin")
                         require((role=="web" and session and origin==self.server.origin) or
                                 (role=="phone" and native and origin in (None,self.server.origin)),"소유자 로그인 또는 연결된 앱 필요",403)
+                    if "runner" in scope and "turn" in scope:
+                        policy=schedules.run_policy(db,scope["turn"])
+                        if policy is not None:
+                            result["schedulePolicy"]={k:policy[k] for k in ("network","domains","credentials")}
                 self.reply(200,json.dumps(result).encode())
                 return
             require(self.path=="/shared/api","경로 오류",404)

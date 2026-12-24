@@ -607,9 +607,9 @@ with http.server.HTTPServer(("127.0.0.1",0),Receiver) as server:
         self.assertNotIn(hidden["id"], model_input)
         self.assertTrue(self.call("schedule_history", id=s["id"])["schedule"]["enabled"])
 
-    def scheduled_turn(self):
+    def scheduled_turn(self, **fields):
         schedule = self.call("schedule_create", id=ident(), space=self.space, name="IT 뉴스",
-                             prompt="전날 뉴스", repeat="daily", clock="10:00")
+                             prompt="전날 뉴스", repeat="daily", clock="10:00", **fields)
         run = self.call("schedule_run", id=schedule["id"], rev=schedule["rev"], request=ident())
         with transaction(self.db) as db:
             return db.execute("SELECT * FROM turns WHERE id=?", (run["turn"],)).fetchone()
@@ -676,6 +676,27 @@ with http.server.HTTPServer(("127.0.0.1",0),Receiver) as server:
         self.assertEqual(retry["attempt"], 1)
         self.assertGreaterEqual(retry["waitMs"], 0)
         self.assertEqual(len([r for r in log["entries"] if r.get("kind")=="modelCall"]), 2)
+
+    def test_scheduled_selected_tools_proxy_and_limits(self):
+        turn = self.scheduled_turn(policy=dict(network="domains",domains=["api.example.org"],
+                                   credentials=["sample"],calls=4,files="edit",directories=["reports"]))
+        self.server.steps.extend([("fh-tools",),("fh-env other env",),
+                                  ("test -n \"$HTTPS_PROXY\" && mkdir /output/reports && echo done > /output/reports/test",),
+                                  "done"])
+        execute(self.db, self.workspace.parent, turn)
+        self.assertEqual((self.workspace/"reports/test").read_text().strip(),"done")
+        inputs = str(self.server.requests[2][2]["input"])
+        self.assertIn("credential_request",inputs)
+        self.assertNotIn("install_skill", inputs)
+        self.assertIn("허용되지 않은 인증정보",inputs)
+        log = str(self.call("execution_log", chat=turn["chat"], id=turn["id"]))
+        self.assertIn("허용되지 않은 인증정보",log)
+        self.assertNotIn("fh-env other",log)
+        turn = self.scheduled_turn(policy=dict(calls=2))
+        self.server.steps.extend([("fh-tools",), ("fh-tools",)])
+        execute(self.db, self.workspace.parent, turn)
+        receipt, = self.call("read", chat=turn["chat"])["turns"]
+        self.assertIn("2회",receipt["answer"])
 
     def test_scheduled_auth_expiry_and_call_limit(self):
         turn = self.scheduled_turn()
@@ -862,6 +883,12 @@ with http.server.HTTPServer(("127.0.0.1",0),Receiver) as server:
             remote.reset_mock()
             self.run_with_log("scheduled")
             remote.assert_not_called()
+            turn = self.scheduled_turn(policy=dict(network="internet", browser=True))
+            self.server.steps.extend([("fh-tools",), "done"])
+            execute(self.db, self.workspace.parent, turn)
+            self.assertEqual([call.args[0]["op"] for call in remote.call_args_list], ["protect","finish"])
+            self.assertIn("browser", str(self.server.requests[-1][2]["input"]))
+            remote.reset_mock()
             remote.side_effect=Error(503,"offline")
             self.turn("unavailable browser must not block the model","done")
             self.assertEqual(remote.call_count,2)

@@ -95,6 +95,9 @@ def initialize(path):
         import schedules
         db.executescript(SCHEMA+library.SCHEMA+calendar_authority.SCHEMA+schedules.SCHEMA)
         db.execute("BEGIN IMMEDIATE")
+        for table in ("schedules", "schedule_runs"):
+            if "policy" not in {row["name"] for row in db.execute(f"PRAGMA table_info({table})")}:
+                db.execute(f"ALTER TABLE {table} ADD COLUMN policy TEXT NOT NULL DEFAULT '{{}}'")
         if "notify" not in {row["name"] for row in db.execute("PRAGMA table_info(schedules)")}:
             db.execute("ALTER TABLE schedules ADD COLUMN notify TEXT NOT NULL DEFAULT 'all'")
         if "battery" not in {row["name"] for row in db.execute("PRAGMA table_info(turns)")}:
@@ -549,8 +552,9 @@ def dispatch(db, role, data, native=False):
             prior=previous_images(db,space,chat,turn["seq"])
         model=db.execute("SELECT model,effort FROM turn_models WHERE turn=?",(key,)).fetchone()
         import schedules
-        scheduled=bool(db.execute("SELECT 1 FROM schedule_runs WHERE turn=?", (key,)).fetchone())
-        return {"session":binding["session"] if binding else "", "history":history,"files":files,"previousImages":prior,"modelSettings":dict(model) if model else None,"scheduled":scheduled,"scheduleGuide":schedules.guide(db,space,now) if not scheduled and harness=="freehand" else ""}
+        policy=schedules.run_policy(db,key)
+        scheduled=policy is not None
+        return {"session":binding["session"] if binding else "", "history":history,"files":files,"previousImages":prior,"modelSettings":dict(model) if model else None,"scheduled":scheduled,"schedulePolicy":policy,"scheduleGuide":schedules.guide(db,space,now) if not scheduled and harness=="freehand" else ""}
     require(runner==turn["runner"] and state in ("running","approval","unknown"),"실행 식별자가 다릅니다",409)
     binding_host = role + "/freehand" if turn["harness"]=="freehand" else role
     if action=="bind":

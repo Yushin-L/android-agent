@@ -179,6 +179,7 @@ def execute(db_path, root, turn, rpc_type=Rpc):
     watcher=None
     watchdog=None
     expired=threading.Event()
+    policy=claimed["schedulePolicy"]
     def expire():
         if not finished.is_set():
             expired.set()
@@ -209,7 +210,7 @@ def execute(db_path, root, turn, rpc_type=Rpc):
         cwd.mkdir(exist_ok=True,parents=True,mode=0o700)
         rpc=rpc_type(cwd)
         if claimed["scheduled"]:
-            watchdog=threading.Timer(SCHEDULE_TIMEOUT,expire)
+            watchdog=threading.Timer(SCHEDULE_TIMEOUT if policy["minutes"]==10 else policy["minutes"]*60,expire)
             watchdog.daemon=True
             watchdog.start()
         rpc.init()
@@ -275,6 +276,7 @@ def execute(db_path, root, turn, rpc_type=Rpc):
             params["scheduleStage"]=stage.name
             params["config"]={}
             params["scheduled"]=True
+            params["schedulePolicy"]=policy
             params["developerInstructions"]=(
                 "Run this scheduled task on Ubuntu in the user's language. Use the reference date in the request. "
                 "Consult workspace AGENTS.md and relevant skills/<name>/SKILL.md. Use public sources and cite them. "
@@ -288,7 +290,7 @@ def execute(db_path, root, turn, rpc_type=Rpc):
                 " The server publishes them at the same relative paths in the workspace on success."
                 " Follow the requested path, default to the root, and prefer dated filenames for reports."
                 " For example, /output/news/report.html becomes news/report.html. Keep skills and AGENTS.md read-only."
-                " Report workspace-relative paths only. Finish within 16 model calls and 10 minutes.")
+                f" Report workspace-relative paths only. Finish within {policy['calls']} model calls and {policy['minutes']} minutes.")
         if claimed["session"]:
             params["threadId"]=claimed["session"]
         result=rpc.call("thread/resume" if claimed["session"] else "thread/start",params)
@@ -410,7 +412,7 @@ def execute(db_path, root, turn, rpc_type=Rpc):
             action("update",state="running",native=native,answer=answer,facts=facts,**extra)
     except Exception as error:
         if expired.is_set():
-            action("update",state="failed",native=native,answer="예약 작업 실행 시간 한도(10분)를 초과했습니다.")
+            action("update",state="failed",native=native,answer=f"예약 작업 실행 시간 한도({policy['minutes']}분)를 초과했습니다.")
         else:
             if not answer and isinstance(error,Error):
                 answer=str(error)

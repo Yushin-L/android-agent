@@ -182,6 +182,7 @@ class HostAgent(Agent):
         self.scheduled = bool(session.options.get("scheduled"))
         self.browser_secrets = set()
         if self.scheduled:
+            self.schedule_call_limit = session.options.get("schedulePolicy", {}).get("calls", self.schedule_call_limit)
             self.observer = self.observe_run
         self.hosted = {"web_search"} if self.scheduled else set()
         self.remaining_calls = self.schedule_call_limit

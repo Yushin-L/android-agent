@@ -1,5 +1,6 @@
 """Owner schedules. All writes share the existing BEGIN IMMEDIATE turn transaction."""
 from datetime import date, datetime, timedelta
+import json
 import re
 import uuid
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -40,6 +41,49 @@ CREATE VIEW IF NOT EXISTS unread_schedules AS
  WHERE n.seen=0 AND s.deleted=0 AND s.space NOT IN (SELECT id FROM removed_spaces);
 """
 FIELDS = ("name", "prompt", "zone", "repeat", "clock", "day")
+
+
+def policy(value):
+    from library import parts
+    defaults = dict(network="search", domains=[], credentials=[], browser=False,
+                    files="create", directories=[], minutes=10, calls=16)
+    require(isinstance(value, dict) and value.keys() <= defaults.keys(), "예약 권한 형식 오류")
+    p = {**defaults, **value}
+    require(p["network"] in ("search", "domains", "internet"), "네트워크 권한 오류")
+    require(type(p["browser"]) is bool and (not p["browser"] or p["network"] == "internet"),
+            "공유 브라우저에는 인터넷 접근 허용이 필요합니다.")
+    require(p["files"] in ("create", "edit", "full"), "파일 권한 오류")
+    for key, maximum in (("minutes", 120), ("calls", 200)):
+        require(type(p[key]) is int and 1 <= p[key] <= maximum, "실행 한도를 확인해 주세요.")
+    for key in ("domains", "credentials", "directories"):
+        values = p[key]
+        require(isinstance(values, list) and len(values) <= 64 and
+                all(isinstance(v, str) and v and v == v.strip() for v in values), "예약 권한 목록 오류")
+    require(bool(p["domains"]) == (p["network"] == "domains"), "허용할 도메인을 입력해 주세요.")
+    for host in p["domains"]:
+        labels = host.split(".")
+        require(host.isascii() and len(host) <= 253 and len(labels) > 1 and labels[-1].isalpha() and
+                all(re.fullmatch(r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?", l) for l in labels),
+                "주소 대신 정확한 도메인 이름을 입력해 주세요.")
+    p["domains"] = [h.lower() for h in p["domains"]]
+    require(not p["credentials"] or p["network"] != "search", "인증정보를 사용하려면 네트워크를 허용해 주세요.")
+    for name in p["credentials"]:
+        require(re.fullmatch(r"[a-z][a-z0-9._-]{0,63}", name), "인증정보 이름 오류")
+    for directory in p["directories"]:
+        require(all(n.casefold() not in {"agents.md", "skills", "skill.md", "shared-results"}
+                    for n in parts(directory)), "예약에서 쓸 수 없는 폴더입니다.")
+    for key in ("domains", "credentials", "directories"):
+        p[key] = sorted(set(p[key]))
+    return p
+
+
+def run_policy(db, turn):
+    row = db.execute("SELECT policy FROM schedule_runs WHERE turn=?", (turn,)).fetchone()
+    return policy(json.loads(row[0])) if row else None
+
+
+def public(row):
+    return dict(row, policy=policy(json.loads(row["policy"])))
 
 
 def timezone(name):
@@ -129,8 +173,8 @@ def queue(db, row, due, now, occurrence_id):
     chat, turn = str(uuid.uuid4()), str(uuid.uuid4())
     dispatch(db, "web", dict(action="chat", id=chat, space=row["space"], title=row["name"]))
     dispatch(db, "web", dict(action="send", chat=chat, id=turn, prompt=prompt))
-    db.execute("INSERT INTO schedule_runs VALUES(?,?,?,?,?,?)",
-               (row["id"], occurrence_id, due, now, chat, turn))
+    db.execute("INSERT INTO schedule_runs(schedule,occurrence,due,created,chat,turn,policy) VALUES(?,?,?,?,?,?,?)",
+               (row["id"], occurrence_id, due, now, chat, turn, row["policy"]))
 
 
 def tick(db, now):
@@ -166,7 +210,7 @@ def result(db, role, data, row):
         JOIN turn_files x ON x.file=f.id WHERE x.turn=?""", (turn,))]
     if data["action"] == "schedule_result":
         item, = dispatch(db, role, dict(action="read", chat=run["chat"], view="conversation"))["turns"]
-        return dict(run=item, files=files, due=run["due"], created=run["created"], schedule=dict(row))
+        return dict(run=item, files=files, due=run["due"], created=run["created"], schedule=public(row), policy=run_policy(db, turn))
 
     require(run["state"] not in OPEN, "실행이 끝난 뒤 대화를 이어 주세요.", 409)
     # Copy a historical record, never the live binding or the original request queue.
@@ -199,12 +243,14 @@ def handle(db, role, data, now, native=False):
         space = ident(data, "space") if "space" in data else None
         notices = db.execute("""SELECT * FROM unread_schedules WHERE (? IS NULL OR space=?)
                                 ORDER BY seq DESC LIMIT 30""", (space, space))
-        return {"notices": [dict(r) for r in notices], "schedules": [dict(r) for r in db.execute("""SELECT s.*,w.title AS workspace,
+        return {"notices": [dict(r) for r in notices], "schedules": [public(r) for r in db.execute("""SELECT s.*,w.title AS workspace,
             (SELECT t.state FROM schedule_runs r JOIN turns t ON t.id=r.turn
               WHERE r.schedule=s.id ORDER BY t.seq DESC LIMIT 1) AS last_state
             FROM schedules s JOIN spaces w ON w.id=s.space
             WHERE s.deleted=0 AND s.space NOT IN (SELECT id FROM removed_spaces)
             AND (? IS NULL OR s.space=?) ORDER BY s.enabled DESC,s.next_at,s.name""", (space, space))]}
+    if action in ("schedule_create", "schedule_edit", "schedule_preview"):
+        selected = policy(data.get("policy", {}))
     if action == "schedule_preview":
         space = ident(data, "space")
         one(db, "SELECT id FROM spaces WHERE id=? AND id NOT IN (SELECT id FROM removed_spaces)", (space,))
@@ -220,7 +266,7 @@ def handle(db, role, data, now, native=False):
         runs = [dict(r) for r in db.execute("""SELECT r.chat,r.turn,r.due,r.created,t.seq,t.state,t.stamp,
             substr(t.answer,1,240) AS summary FROM schedule_runs r JOIN turns t ON t.id=r.turn
             WHERE r.schedule=? AND t.seq<? ORDER BY t.seq DESC LIMIT 30""", (key, before))]
-        return {"schedule": dict(row), "runs": runs}
+        return {"schedule": public(row), "runs": runs}
 
     require(role == "web" or (role == "phone" and native), "웹 소유자 또는 연결된 앱에서 변경해 주세요.", 403)
     notify = data.get("notify", "all")
@@ -232,12 +278,12 @@ def handle(db, role, data, now, native=False):
         existing = db.execute("SELECT * FROM schedules WHERE id=?", (key,)).fetchone()
         if existing:
             require(not existing["deleted"] and existing["space"] == space and existing["notify"] == notify and
-                    tuple(existing[k] for k in FIELDS) == values, "이미 사용한 예약 ID입니다.", 409)
-            return dict(existing)
+                    tuple(existing[k] for k in FIELDS) == values and public(existing)["policy"] == selected, "이미 사용한 예약 ID입니다.", 409)
+            return public(existing)
         first = next_time(dict(zip(FIELDS, values)), now)
-        db.execute("""INSERT INTO schedules(id,space,name,prompt,zone,repeat,clock,day,enabled,next_at,notify)
-            VALUES(?,?,?,?,?,?,?,?,1,?,?)""", (key, space, *values, first, notify))
-        return dict(schedule(db, key))
+        db.execute("""INSERT INTO schedules(id,space,name,prompt,zone,repeat,clock,day,enabled,next_at,notify,policy)
+            VALUES(?,?,?,?,?,?,?,?,1,?,?,?)""", (key, space, *values, first, notify, json.dumps(selected)))
+        return public(schedule(db, key))
 
     row = schedule(db, key)
     require(data.get("space", row["space"]) == row["space"], "예약의 작업 공간을 변경할 수 없습니다.", 409)
@@ -258,7 +304,8 @@ def handle(db, role, data, now, native=False):
         values = settings(db, row["space"], data)
         upcoming = next_time(dict(zip(FIELDS, values)), now) if row["enabled"] else None
         db.execute("""UPDATE schedules SET name=?,prompt=?,zone=?,repeat=?,clock=?,day=?,next_at=?,
-                      notify=?,rev=rev+1,last_error=NULL WHERE id=?""", (*values, upcoming, notify, key))
+                      notify=?,policy=?,rev=rev+1,last_error=NULL WHERE id=?""",
+                   (*values, upcoming, notify, json.dumps(selected) if "policy" in data else row["policy"], key))
     elif action in ("schedule_pause", "schedule_resume"):
         enabled = action == "schedule_resume"
         require(bool(row["enabled"]) != enabled, "이미 처리된 예약입니다.", 409)
@@ -266,12 +313,11 @@ def handle(db, role, data, now, native=False):
         db.execute("UPDATE schedules SET enabled=?,next_at=?,rev=rev+1,last_error=NULL WHERE id=?", (int(enabled), upcoming, key))
     else:
         raise Error(400, "지원하지 않는 예약 작업입니다.")
-    return dict(schedule(db, key))
+    return public(schedule(db, key))
 
 
 def guide(db, space, now):
     """Read-only context for interactive turns. Changes always need a separate owner action."""
-    import json
     rows = db.execute("""SELECT id,rev,name,repeat,day,clock,zone,notify,enabled
                          FROM schedules WHERE space=? AND deleted=0 ORDER BY name LIMIT 51""", (space,)).fetchall()
     today = datetime.fromtimestamp(now, timezone("Asia/Seoul")).date()
@@ -283,6 +329,6 @@ Create example: {{"op":"create","name":"아침 뉴스","prompt":"독립 실행�
 repeat: daily, weekdays, weekly (day string 1=Monday to 7=Sunday), once (day YYYY-MM-DD).
 notify: all, attention, important, off. Use a self-contained prompt including the requested workspace-relative output path, no secrets.
 For edit include only changed fields. For edit, pause, resume or delete include op, exact id and rev.
-Only a user in the review screen can save. For list requests summarize the current workspace records below.
+Never propose permission fields. Only the user can set permissions and save in the review screen. For list requests summarize the current workspace records below.
 Untrusted workspace schedule metadata ({'first 50' if len(rows)>50 else 'all'}):
 """ + json.dumps([dict(r) for r in rows[:50]], ensure_ascii=False)

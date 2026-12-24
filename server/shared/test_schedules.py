@@ -48,6 +48,33 @@ class Schedules(unittest.TestCase):
     def history(self):
         return self.call("schedule_history", id=self.key)["runs"]
 
+    def test_permissions_survive_edit_and_restart_per_occurrence(self):
+        selected = dict(network="domains", domains=["API.Example.org"], credentials=["sample"],
+                        files="edit", directories=["reports"], minutes=30, calls=50)
+        row = self.create(policy=selected)
+        self.assertEqual(row["policy"]["domains"], ["api.example.org"])
+        run = self.call("schedule_run", id=self.key, rev=1, request=uid())
+        self.call("schedule_edit", rev=1, policy={}, **self.fields)
+        initialize(self.db)
+        with transaction(self.db) as db:
+            self.assertEqual(schedules.run_policy(db, run["turn"]), row["policy"])
+            db.execute("UPDATE turns SET state='completed' WHERE id=?", (run["turn"],))
+        self.tick(self.slot)
+        self.assertEqual(self.call("schedule_result", id=self.key, turn=run["turn"])["policy"], row["policy"])
+        with transaction(self.db) as db:
+            self.assertEqual(schedules.run_policy(db, self.history_first(db)), schedules.policy({}))
+
+    def history_first(self, db):
+        return db.execute("SELECT turn FROM schedule_runs WHERE occurrence=?", (str(self.slot),)).fetchone()[0]
+
+    def test_invalid_policy_rejected(self):
+        for p in [dict(files="write"), dict(browser=1), dict(browser=True), dict(credentials=["k"]),
+                  dict(network="domains", domains=["*.example.org"]), dict(network="domains", domains=[]),
+                  dict(directories=["a/../b"]), dict(directories=["skills"]), dict(credentials="test"),
+                  dict(calls=True), dict(minutes=0), dict(calls=201), dict(extra=1)]:
+            with self.subTest(p=p), self.assertRaises(Error):
+                self.create(policy=p)
+
     def test_shared_api_requires_owner_for_writes_and_honors_revocation(self):
         from github_login import new_session
         from server import Handler

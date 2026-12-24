@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import stat
+import tempfile
 
 from library import folder_fd, parts, publish_scheduled, snapshot
 from store import Error, require
@@ -36,6 +37,10 @@ def capture(root, space, stage, policy):
     with folder_fd(root, space, []) as workspace:
         for parent, dirs, files, fd in os.fwalk(".", dir_fd=workspace):
             dirs[:] = [d for d in dirs if not d.startswith(".") and d.casefold() not in RESERVED]
+            if policy["directories"]:
+                roots = [d + "/" for d in policy["directories"]]
+                dirs[:] = [d for d in dirs if any(root.startswith(prefix) or prefix.startswith(root)
+                          for root in roots for prefix in [str(Path(parent) / d) + "/"])]
             for name in files:
                 path = str(Path(parent) / name)
                 try:
@@ -126,20 +131,55 @@ def publish(root, db, space, stage, policy):
                 snapshot(root, db, space, path, fd, name)
     for path in changes:
         require(current(root, space, path) == before.get(path), "실행 중 파일이 변경됐습니다. " + path, 409)
-    for path in changes:
-        *parents, name = parts(path)
-        with folder_fd(root, space, parents, create=True) as fd:
-            if path in before:
-                require(identity(os.stat(name, dir_fd=fd, follow_symlinks=False)) == before[path],
-                        "저장 중 파일이 변경됐습니다. " + path, 409)
-            if path in deletes:
-                os.unlink(name, dir_fd=fd)
-            else:
-                source = stage / path
-                source.chmod(0o600)
-                if path in before:
-                    os.replace(source, name, dst_dir_fd=fd)
-                else:
-                    os.link(source, name, dst_dir_fd=fd, follow_symlinks=False)
-                    source.unlink()
+    if changes:
+        apply_changes(root, space, stage, changes, deletes, before)
     return writes, deletes
+
+
+def apply_changes(root, space, stage, changes, deletes, before):
+    # No blind replacement. Move each old file aside, then create its successor
+    # exclusively. A racing editor's new file always wins, including on rollback.
+    backups = Path(tempfile.mkdtemp(prefix=".schedule-backup-", dir=root))
+    undo = []
+    try:
+        for i, path in enumerate(changes):
+            *parents, name = parts(path)
+            with folder_fd(root, space, parents, create=True) as fd:
+                saved = backups / str(i)
+                conflict = "저장 중 파일이 변경됐습니다. " + path
+                if path in before:
+                    require(identity(os.stat(name, dir_fd=fd, follow_symlinks=False)) == before[path],
+                            conflict, 409)
+                    os.rename(name, saved, src_dir_fd=fd)
+                    undo.append((path, saved, None))
+                    # rename changes ctime, but not inode, size or mtime.
+                    require(identity(saved.lstat())[:-1] == before[path][:-1], conflict, 409)
+                if path not in deletes:
+                    source = stage / path
+                    source.chmod(0o600)
+                    os.link(source, name, dst_dir_fd=fd, follow_symlinks=False)
+                    undo.append((path, None, source))
+        for path, saved, source in undo:
+            if saved:
+                require(identity(saved.lstat())[:-1] == before[path][:-1],
+                        "저장 중 원본이 변경됐습니다. " + path, 409)
+    except BaseException:
+        for path, saved, source in reversed(undo):
+            *parents, name = parts(path)
+            try:
+                with folder_fd(root, space, parents) as fd:
+                    if saved:
+                        os.link(saved, name, dst_dir_fd=fd, follow_symlinks=False)
+                        saved.unlink()
+                    elif os.path.samestat(source.lstat(), os.stat(name, dir_fd=fd, follow_symlinks=False)):
+                        os.unlink(name, dir_fd=fd)
+            except OSError:
+                # A concurrent replacement must not be overwritten. Keep any
+                # unrecovered original outside the workspace for manual recovery.
+                continue
+        if not any(backups.iterdir()):
+            backups.rmdir()
+        raise
+    for _, saved, source in undo:
+        (saved or source).unlink()
+    backups.rmdir()

@@ -62,10 +62,8 @@ class Schedules(unittest.TestCase):
         self.tick(self.slot)
         self.assertEqual(self.call("schedule_result", id=self.key, turn=run["turn"])["policy"], row["policy"])
         with transaction(self.db) as db:
-            self.assertEqual(schedules.run_policy(db, self.history_first(db)), schedules.policy({}))
-
-    def history_first(self, db):
-        return db.execute("SELECT turn FROM schedule_runs WHERE occurrence=?", (str(self.slot),)).fetchone()[0]
+            turn = db.execute("SELECT turn FROM schedule_runs WHERE occurrence=?", (str(self.slot),)).fetchone()[0]
+            self.assertEqual(schedules.run_policy(db, turn), schedules.policy({}))
 
     def test_invalid_policy_rejected(self):
         for p in [dict(files="write"), dict(browser=1), dict(browser=True), dict(credentials=["k"]),

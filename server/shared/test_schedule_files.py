@@ -60,6 +60,26 @@ class ScheduleFiles(unittest.TestCase):
             self.assertEqual(self.layout.stat().st_ino, self.original)
             self.assertEqual(len(list(self.folder.rglob("*"))), 5)
 
+    def test_mid_publish_error_rolls_back_other_files(self):
+        import os
+        from unittest.mock import patch
+        self.prepare()
+        (self.output / "layout.html").write_text("new")
+        (self.output / "index.html").write_text("new")
+        link = os.link
+        def fail_second(src, *args, **kwargs):
+            if Path(src).parent == self.output:
+                fail_second.count += 1
+                if fail_second.count == 2:
+                    raise OSError("fixture")
+            return link(src, *args, **kwargs)
+        fail_second.count = 0
+        with patch("os.link", side_effect=fail_second), self.assertRaises(OSError):
+            self.publish()
+        self.assertEqual(self.layout.read_text(), "layout")
+        self.assertFalse((self.folder / "index.html").exists())
+        self.assertFalse(list(self.root.glob(".schedule-backup-*")))
+
     def test_forbidden_path_and_deletes(self):
         self.prepare()
         (self.stage / "reports2").write_text("no")

@@ -55,3 +55,11 @@
 .runTimeline [data-phase=inProgress],.runTimeline [data-phase=running]{color:var(--accent)}
 .runTimeline details[open] summary{font-weight:600}
 @media(max-width:480px){.runTimeline li:has(details[open]){grid-template-columns:minmax(0,1fr);padding-top:.5rem}}
+
+#scheduleBody .schedulePermissions{border:1px solid var(--line);border-radius:.8rem;padding:.9rem;min-width:0}
+.schedulePermissions summary{cursor:pointer;font-weight:600}
+.schedulePermissions[open]>:not(summary){display:block;margin-top:.8rem}
+#scheduleBody .schedulePermissions textarea{min-height:4rem}
+#scheduleBody .scheduleCheck{display:flex;align-items:center;gap:.55rem;min-height:2.6rem}
+#scheduleBody .scheduleCheck input{width:1.15rem;height:1.15rem;flex:none;accent-color:var(--accent)}
+#scheduleBody .schedulePermissions [hidden]{display:none}

@@ -46,6 +46,8 @@ const {documentReader}=require('../browser/document-tab.cjs');
   await existing.waitFor();
   const click=name=>page.getByRole('button',{name,exact:true}).click();
   const body=page.locator('#scheduleBody');
+  await page.route('**/shared/credentials',route=>route.fulfill({json:{credentials:[{name:'fixture',origin:'https://api.example.org'}]}}));
+  await page.route('**/shared/calendar/status?*',route=>route.fulfill({json:{status:'connected'}}));
   let offline=true;
   await page.route('**/shared/api',async route=>{
    if(!offline||route.request().postDataJSON()?.action!=='schedule_list')return route.continue();
@@ -62,10 +64,23 @@ const {documentReader}=require('../browser/document-tab.cjs');
   await click('예약 등록');await click('일시 정지');await click('재개');
   await click('수정');await page.getByLabel('반복').selectOption('weekly');
   await page.getByLabel('요일').selectOption('2');
+  await body.locator('.schedulePermissions summary').click();
+  assert(await page.getByLabel('공유 브라우저 사용 허용').isDisabled());
+  await page.getByLabel('네트워크',{exact:true}).selectOption('domains');
+  await page.getByLabel('허용 도메인').fill('api.example.org');
+  await page.getByLabel('fixture ·').check();
+  await page.getByLabel('작업 공간 권한').selectOption('edit');
+  await page.getByLabel('쓰기 범위').selectOption('some');
+  await page.getByLabel('쓰기 허용 폴더').fill('reports/');
+  await page.getByLabel('최대 실행 시간').fill('30');
+  await page.getByLabel('최대 모델 호출').fill('50');
   await click('변경 저장');await body.getByText('변경을 저장했습니다.').waitFor();
   await click('지금 실행');await body.getByText('실행 중지').waitFor();
   const [s]=(await api('schedule_list')).schedules;
   assert.equal(s.day,'2');
+  assert.deepEqual(s.policy,{network:'domains',domains:['api.example.org'],credentials:['fixture'],
+   files:'edit',directories:['reports'],calls:50,minutes:30,browser:false});
+  await body.getByText(/실행 당시 권한.*fixture.*30분/).waitFor();
   const [run]=(await api('schedule_history',{id:s.id})).runs;
   await click('실행 로그');
   await body.getByText(/자동 갱신/).waitFor();
@@ -224,6 +239,13 @@ with transaction(db) as conn:
   await page.setViewportSize({width:360,height:720});await page.emulateMedia({colorScheme:'dark'});
   await page.click('#toggleNav');await page.click('#openSchedules');
   await body.getByText('아침 뉴스').click();await click('수정');
+  await body.locator('.schedulePermissions summary').click();
+  assert(await page.getByLabel('fixture ·').isChecked());
+  assert.equal(await page.getByLabel('쓰기 허용 폴더').inputValue(),'reports');
+  assert.equal(await page.getByLabel('최대 실행 시간').inputValue(),'30');
+  await page.getByLabel('네트워크',{exact:true}).selectOption('internet');
+  await page.getByLabel('공유 브라우저 사용 허용').check();
+  await body.getByText(/로그인 상태를 사용할/).waitFor();
   assert(await page.locator('#schedulePanel').evaluate(d=>d.scrollWidth<=d.clientWidth));
   if(require('node:fs').existsSync('/result'))await page.screenshot({path:'/result/schedule.png'});
   await page.evaluate(()=>window.backFromSharedUI());await click('이전 화면');
@@ -232,7 +254,7 @@ with transaction(db) as conn:
   page.once('dialog',d=>d.accept());await click('삭제');await body.getByText('표시할 예약이 없습니다.').waitFor();
   await page.click('#scheduleClose');await page.click('#navClose');
   const proposal=randomUUID();
-  const draft={op:'create',name:'뉴스 초안',prompt:'IT 뉴스 HTML',clock:'10:00',repeat:'daily',zone:'Asia/Seoul'};
+  const draft={op:'create',policy:{network:'internet',browser:true},name:'뉴스 초안',prompt:'IT 뉴스 HTML',clock:'10:00',repeat:'daily',zone:'Asia/Seoul'};
   const fence=String.fromCharCode(96).repeat(3);
   execFileSync('python3',['-c',`
 import sys
@@ -249,7 +271,10 @@ with transaction(sys.argv[1]) as db:
   assert.equal((await api('schedule_list')).schedules.length,0);
   await click('예약 검토');await click('예약 등록');
   await page.getByText('예약을 등록했습니다.').waitFor();
-  assert.equal((await api('schedule_list')).schedules[0].id,proposal);
+  const created=(await api('schedule_list')).schedules[0];
+  assert.equal(created.id,proposal);
+  assert.equal(created.policy.network,'search');
+  assert.equal(created.policy.browser,false);
   console.log('PASS chat proposal, cancel without saving and explicit registration');
   assert.deepEqual(errors,[]);
   console.log('PASS CRUD, manual run, report safety, history handoff, draft, keyboard, 360px dark mobile form');

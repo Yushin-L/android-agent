@@ -92,6 +92,95 @@ window.schedules=(()=>{
    owner.onchange=mode.onchange=render;render();
   });
  }
+ const networks={search:'공개 웹 검색만',domains:'지정 도메인만 허용',internet:'인터넷 접근 허용'};
+ const access={create:'읽기 및 새 파일 생성',edit:'파일 생성 및 수정',full:'파일 생성·수정·삭제'};
+ function policyText(p){
+  if(!p)return '';
+  return [networks[p.network],...p.domains,access[p.files],p.directories.length?p.directories.join(', '):'공간 전체',
+   p.credentials.length?'인증정보 '+p.credentials.join(', '):'인증정보 없음',
+   p.browser?'공유 브라우저 허용':'브라우저 차단',p.minutes+'분',p.calls+'회'].join(' · ');
+ }
+ function permissions(s,owner,field,ticket){
+  const p=s.policy||{network:'search',domains:[],files:'create',directories:[],credentials:[],minutes:10,calls:16};
+  const block=node('details',null,'schedulePermissions'),summary=node('summary','실행 권한'),overview=node('p',null,'scheduleNote');
+  const network=choices('네트워크',networks,p.network),files=choices('작업 공간 권한',access,p.files);
+  const domains=node('textarea'),directories=node('textarea');
+  domains.value=p.domains.join('\n');domains.placeholder='api.example.com';
+  directories.value=p.directories.join('\n');directories.placeholder='reports/daily';
+  const domainField=field('허용 도메인 · 한 줄에 하나씩',domains);
+  const scope=choices('쓰기 범위',{all:'작업 공간 전체',some:'지정한 폴더와 하위 폴더'},p.directories.length?'some':'all');
+  const paths=field('쓰기 허용 폴더 · 한 줄에 하나씩',directories);
+  function check(text,on){
+   const input=node('input'),label=node('label',null,'scheduleCheck');
+   input.type='checkbox';input.checked=!!on;label.append(input,document.createTextNode(text));
+   return {input,label};
+  }
+  const browser=check('공유 브라우저 사용 허용',p.browser);
+  const keys=node('div',null,'scheduleKeys'),hint=node('small'),warning=node('p',null,'danger');
+  const selected=new Set(p.credentials);
+  const minutes=node('input'),calls=node('input');
+  for(const [input,value,max] of [[minutes,p.minutes,120],[calls,p.calls,200]]){
+   input.type='number';input.min=1;input.max=max;input.required=true;input.value=value;
+  }
+  const lines=input=>[...new Set(input.value.split('\n').map(x=>x.trim()).filter(Boolean))];
+  function value(){
+   return {network:network.value,domains:network.value==='domains'?lines(domains):[],
+    credentials:[...selected].sort(),browser:browser.input.checked,files:files.value,
+    directories:scope.value==='some'?lines(directories).map(x=>x.replace(/\/+$/,'')):[],
+    minutes:minutes.valueAsNumber,calls:calls.valueAsNumber};
+  }
+  function update(){
+   const v=value(),offline=v.network==='search';
+   domainField.hidden=domains.disabled=v.network!=='domains';
+   paths.hidden=directories.disabled=scope.value!=='some';
+   domains.required=!domains.disabled;directories.required=!directories.disabled;
+   directories.setCustomValidity(!directories.disabled&&!v.directories.length?'출력 폴더를 지정하세요.':'');
+   browser.input.disabled=!v.browser&&v.network!=='internet';
+   for(const item of keys.querySelectorAll('input'))item.disabled=offline&&!item.checked;
+   hint.textContent=offline?'인증정보를 사용하려면 네트워크를 허용하세요.':'선택한 이름의 최신 등록 정보를 사용합니다.';
+   const notes=[];
+   if(v.browser)notes.push('공유 브라우저의 로그인 상태를 사용할 수 있습니다.');
+   if(v.credentials.length)notes.push('선택한 API 키는 Bash에서 읽고 허용된 외부 서버로 전송할 수 있습니다. 캘린더는 인증 도구로만 사용합니다.');
+   if(v.files==='full')notes.push('허용한 범위에서 기존 파일을 삭제할 수 있습니다.');
+   warning.hidden=!notes.length;warning.textContent=notes.join(' ');
+   overview.textContent=policyText(v);
+  }
+  function render(rows,error){
+   keys.replaceChildren();
+   const found=new Map(rows.map(r=>[r.name,r.origin]));
+   for(const name of new Set([...selected,...found.keys()])){
+    const box=check(name+' · '+(found.get(name)||'등록 상태 확인 필요'),selected.has(name));
+    box.input.oninput=()=>{if(box.input.checked)selected.add(name);else selected.delete(name);};
+    keys.append(box.label);
+   }
+   if(error)keys.append(node('small','인증정보를 불러오지 못했습니다.'),btn('다시 시도',loadKeys));
+   else if(!keys.childElementCount)keys.append(node('small','등록된 인증정보가 없습니다.'));
+   update();
+  }
+  let generation=0;
+  async function loadKeys(){
+   const current=++generation;
+   try{
+    const {credentials}=await api('credential_list',phoneApp?{space:owner.value}:{});
+    if(!phoneApp){
+     const status=await readJson(await request('calendar/status?'+new URLSearchParams({space:owner.value}),{cache:'no-store'})).catch(()=>null);
+     if(status?.status==='connected')credentials.push({name:'google-calendar-personal',origin:'Google Calendar'});
+    }
+    if(ticket===page&&current===generation)render(credentials.filter(r=>r.type!=='oauth'||r.status==='connected'));
+   }catch{if(ticket===page&&current===generation)render([],true);}
+  }
+  block.append(summary,field('네트워크',network),domainField,
+   node('small','공개 웹 검색은 항상 사용할 수 있습니다. 직접 통신은 HTTPS 기본 포트로 제한하며 지정 도메인은 정확한 호스트 이름으로 확인합니다.'),
+   node('strong','인증정보'),hint,keys,browser.label,node('small','공유 브라우저는 인터넷 접근을 허용해야 사용할 수 있습니다.'),
+   field('작업 공간 권한',files),field('쓰기 범위',scope),paths,
+   node('small','일반 파일은 공간 전체에서 읽습니다. 기존 파일을 갱신하려면 수정 권한이 필요합니다. 실행 중 변경된 파일과 보호된 경로는 덮어쓰지 않습니다.'),
+   group(field('최대 실행 시간(분)',minutes),field('최대 모델 호출(회)',calls)));
+  block.oninput=update;
+  owner.addEventListener('change',loadKeys);
+  keys.append(node('small','불러오는 중…'));
+  update();loadKeys();
+  return {block,value,overview,warning};
+ }
  function edit(s,back,creationId){
   const ticket=begin(s.id?'예약 수정':'새 예약',back);
   const form=node('form'),name=node('input'),prompt=node('textarea'),clock=node('input'),zone=node('input'),date=node('input');
@@ -113,10 +202,11 @@ window.schedules=(()=>{
   repeat.onchange=toggle;toggle();
   const forecast=node('p',null,'scheduleInfo');
   const save=node('button',s.id?'변경 저장':'예약 등록','primary');
+  const permissionsForm=permissions(s,owner,field,ticket);
   const key=s.id||creationId||crypto.randomUUID();
   function values(){
    return {id:key,rev:s.rev,space:owner.value,name:name.value.trim(),prompt:prompt.value.trim(),repeat:repeat.value,
-    day:repeat.value==='once'?date.value:repeat.value==='weekly'?day.value:'',clock:clock.value,zone:zone.value.trim(),notify:notify.value};
+    day:repeat.value==='once'?date.value:repeat.value==='weekly'?day.value:'',clock:clock.value,zone:zone.value.trim(),notify:notify.value,policy:permissionsForm.value()};
   }
   let revision=0,confirmed='';
   async function preview(){
@@ -155,7 +245,8 @@ window.schedules=(()=>{
   }
   form.append(field('예약 이름',name),field('작업 지시',prompt),
    group(field('반복',repeat),weekday,once,field('시각',clock)),group(field('시간대',zone),field('완료 알림',notify)),
-   forecast,node('p','앱을 닫아도 서버의 Ubuntu FreeHand 계정으로 최대 10분, 모델 호출 16회까지 실행합니다. 이 공간의 일반 파일·스킬과 공개 웹 검색을 사용하며 결과는 작업 지시에 적은 경로에 저장합니다. 경로를 생략하면 작업 공간 최상위에 저장하고, 같은 이름이 있으면 번호를 붙입니다. 휴대폰, 공유 브라우저, 등록한 키, 외부 전송 도구는 사용하지 않습니다.','scheduleNote'),group(btn('취소',back),save));
+   permissionsForm.block,permissionsForm.overview,permissionsForm.warning,forecast,
+   node('p','앱을 닫아도 Ubuntu FreeHand가 선택한 권한으로 실행합니다. 휴대폰 제어는 지원하지 않습니다.','scheduleNote'),group(btn('취소',back),save));
   body.append(form);preview();
  }
  function historyPage(id,receipt){
@@ -165,6 +256,7 @@ window.schedules=(()=>{
    if(receipt)body.append(node('p',receipt,'scheduleInfo'));
    body.append(node('h2',s.name),node('small',spaces()[s.space]+' · Ubuntu FreeHand · '+cadence(s)),
     node('p',s.prompt,'scheduleInfo'),node('p',(s.enabled?'다음 실행 '+time(s.next_at,s.zone):'예약 비활성')+' · 알림 '+notices[s.notify],'scheduleNote'));
+   body.append(node('p',policyText(s.policy),'scheduleNote'));
    if(s.last_error)body.append(node('p',s.last_error,'danger'));
    const request=crypto.randomUUID();
    async function change(op){
@@ -318,11 +410,12 @@ window.schedules=(()=>{
  }
  function detail(id,turn){
   const again=()=>detail(id,turn);
-  load('실행 결과',()=>historyPage(id),()=>api('schedule_result',{id,turn}),({run:r,files,due,schedule:s})=>{
+  load('실행 결과',()=>historyPage(id),()=>api('schedule_result',{id,turn}),({run:r,files,due,schedule:s,policy})=>{
    const ticket=page;
    if(!active.has(r.state)||r.state==='unknown')api('schedule_seen',{turn}).then(refresh).catch(error);
    body.append(node('h2',s.name),node('small',[time(due,s.zone),labels[r.state],span(r.events||[])].filter(Boolean).join(' · ')),
     tabs(null,()=>log(r,{name:s.name,zone:s.zone,result:again}),false));
+   body.append(node('small','실행 당시 권한 · '+policyText(policy)));
    const isReport=file=>/\.html?$/i.test(file.path);
    function openReport(file){
     if(page!==ticket)return;

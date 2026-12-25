@@ -244,7 +244,13 @@ public final class AgentService extends Service implements AppServerConnection.L
             JSONObject policy=new JSONObject().put("type","workspaceWrite").put("writableRoots",new JSONArray().put(directory.toString())).put("networkAccess",false).put("excludeTmpdirEnvVar",true).put("excludeSlashTmp",true);
             JSONObject response=wire.call("command/exec",new JSONObject().put("command",new JSONArray().put("/system/bin/sh").put("-c").put("printf shell-ok > first && cp first second && mv second final && cat final"))
                 .put("cwd",directory.toString()).put("sandboxPolicy",policy).put("timeoutMs",isolated?30000:5000),isolated?35000:10000);
-            shellProbe=response.optInt("exitCode",-1)==0&&java.nio.file.Files.exists(directory.resolve("final"))&&"shell-ok".equals(new String(java.nio.file.Files.readAllBytes(directory.resolve("final")),java.nio.charset.StandardCharsets.UTF_8))?(isolated?"PASS_ISOLATED_UID_FILES_NETWORK":"PASS_CREATE_COPY_MOVE"):"FAILED_EXECUTION";
+            boolean passed=response.optInt("exitCode",-1)==0&&java.nio.file.Files.exists(directory.resolve("final"))&&
+                    "shell-ok".equals(new String(java.nio.file.Files.readAllBytes(directory.resolve("final")),java.nio.charset.StandardCharsets.UTF_8));
+            if(passed) shellProbe=isolated?"PASS_ISOLATED_UID_FILES_NETWORK":"PASS_CREATE_COPY_MOVE";
+            else {
+                String code=response.optString("stdout","").split(":",2)[0];
+                shellProbe=isolated&&code.matches("ISOLATED_[A-Z_]{2,24}")?"FAILED_"+code:"FAILED_EXECUTION";
+            }
         }catch(Exception e){shellProbe="FAILED_"+(e.getMessage()!=null&&e.getMessage().matches("RPC_ERROR_[-0-9]+")?e.getMessage():"STARTUP");}
         finally{isolatedProbePath=null;if(directory!=null)try(java.util.stream.Stream<java.nio.file.Path> paths=java.nio.file.Files.walk(directory)){for(java.nio.file.Path p:(Iterable<java.nio.file.Path>)paths.sorted(java.util.Comparator.reverseOrder())::iterator)java.nio.file.Files.deleteIfExists(p);}catch(Exception ignored){}changed();}
     }
@@ -447,7 +453,12 @@ public final class AgentService extends Service implements AppServerConnection.L
                     ()->destroyed||!checking.equals(isolatedProbePath));
         }
         if(method.equals("android/isolatedShell")){
-            if(!AndroidRuntime.isolatedShell(this)||!"PASS_ISOLATED_UID_FILES_NETWORK".equals(shellProbe))throw new IOException("ISOLATED_SHELL_DISABLED");
+            if(!AndroidRuntime.isolatedShell(this))return new JSONObject().put("failure","DISABLED");
+            if(!"PASS_ISOLATED_UID_FILES_NETWORK".equals(shellProbe)){
+                String probe=shellProbe;
+                return new JSONObject().put("failure",probe.startsWith("FAILED_ISOLATED_")?
+                        probe.substring("FAILED_ISOLATED_".length()):"PROBE");
+            }
             sessions.validateTool(params);
             String id=params.getString("threadId"),turn=params.getString("turnId"),owner=store.owner(id);
             if(!java.nio.file.Files.isSameFile(files.root(owner),java.nio.file.Paths.get(params.getString("cwd"))))

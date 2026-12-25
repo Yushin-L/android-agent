@@ -18,22 +18,25 @@ def setup():
     sys.meta_path.insert(0, Extensions)
 
 
-def start():
-    setup()
-    # Run before importing any workspace code. Only the signed APK can supply
-    # modules at this point. Fail closed if the app UID or network is available.
+def check_storage(private_dir):
     import os
-    import socket
-    import errno
 
-    channel = sys.argv[2]
+    # The parent checked this exact directory before handing over the channel.
+    # Android may hide its mount entirely from isolated UIDs.
+    if not os.path.isabs(private_dir) or private_dir == "/":
+        raise ValueError("Invalid private directory")
     try:
-        fd = os.open(sys.argv[3], os.O_RDONLY | os.O_DIRECTORY)
-    except PermissionError:
-        pass
-    else:
-        os.close(fd)
-        raise RuntimeError("Private app data is accessible")
+        fd = os.open(private_dir, os.O_RDONLY | os.O_DIRECTORY)
+    except (PermissionError, FileNotFoundError):
+        return
+    os.close(fd)
+    raise RuntimeError("Private app data is accessible")
+
+
+def check_network():
+    import errno
+    import socket
+
     for family in (socket.AF_INET, socket.AF_INET6):
         try:
             direct = socket.socket(family, socket.SOCK_STREAM)
@@ -43,11 +46,29 @@ def start():
         else:
             direct.close()
             raise RuntimeError("Direct network is accessible")
-    sys.argv = ["isolated"]
-    from guest import main
 
+
+def start():
+    # Check the sandbox before reading any command, key or workspace content.
+    import os
+    fd = int(sys.argv[2])
+    stage = "EXTENSIONS"
     try:
-        main(int(channel))
+        setup()
+        stage = "STORAGE"
+        check_storage(sys.argv[3])
+        stage = "NETWORK"
+        check_network()
+        sys.argv = ["isolated"]
+        stage = "IMPORT"
+        from guest import main
+
+        stage = "CHANNEL"
+        main(fd)
     except BaseException:
-        # Do not emit exception arguments from the guest to Android logcat.
-        raise SystemExit(126) from None
+        # Use only fixed codes. Exception text can contain command data or paths.
+        data = b'{"op":"failed","stage":"' + stage.encode("ascii") + b'"}'
+        try:
+            os.write(fd, len(data).to_bytes(4, "big") + data)
+        except OSError:
+            pass

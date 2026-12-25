@@ -37,6 +37,7 @@ java -cp build/tests:/toolchain/json.jar:downloads/markdown/*:downloads/script/*
 
 java -cp build/tests:/toolchain/json.jar:downloads/markdown/*:downloads/script/* EntryWorkspaceTest
 
+python3 -B tests/isolated_bootstrap_test.py
 python3 tests/floating_manifest_test.py
 
 java -cp build/tests:/toolchain/json.jar:downloads/markdown/*:downloads/script/* WidgetMessagesTest

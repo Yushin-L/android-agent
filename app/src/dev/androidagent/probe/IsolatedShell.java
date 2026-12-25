@@ -31,20 +31,26 @@ public final class IsolatedShell extends Service {
             ParcelFileDescriptor channel = input.readFileDescriptor();
             IBinder completion = input.readStrongBinder();
             int seconds = input.readInt();
+            String privateDir = input.readString();
+            if (privateDir == null || !privateDir.equals(getApplicationInfo().dataDir)) throw new SecurityException();
             if (channel == null || completion == null || seconds < 1 || seconds > 540)
                 throw new SecurityException();
             completion.linkToDeath(IsolatedShell.this::shutdown, 0);
             new Handler(Looper.getMainLooper()).postDelayed(IsolatedShell.this::shutdown, seconds * 1000L);
             new Thread(() -> {
                 Parcel status = Parcel.obtain();
+                int result = -1;
                 try {
                     System.loadLibrary("isolated");
-                    int result = start(getApplicationInfo().sourceDir,
-                                       getApplicationInfo().nativeLibraryDir, getApplicationInfo().dataDir,
-                                       channel.detachFd());
+                    result = start(getApplicationInfo().sourceDir,
+                            getApplicationInfo().nativeLibraryDir, privateDir, channel.detachFd());
+                } catch (Throwable ignored) {
+                    // Never propagate a native exception message to the transcript.
+                }
+                try {
                     status.writeInt(result);
                     completion.transact(RUN, status, null, 0);
-                } catch (Throwable ignored) {
+                } catch (RemoteException ignored) {
                     // The caller observes Binder death. Do not log user data or retry.
                 } finally {
                     status.recycle();

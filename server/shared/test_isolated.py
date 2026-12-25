@@ -192,6 +192,24 @@ with patch.object(engine, "run_command") as legacy, patch.object(isolated, "run"
         self.assertEqual(shell.run(agent, "cmd", "echo fail > injected", 3, False)[0], 126)
         self.assertFalse((self.root / "injected").exists())
 
+    def test_failure_messages_are_fixed_and_distinguishable(self):
+        for stage, expected in (
+            ("STORAGE", "STORAGE"),
+            ("IMPORT", "IMPORT"),
+            ("private/path", "EXECUTION"),
+        ):
+            left, right = socket.socketpair()
+            with left, right:
+                shell.send(right, {"op": "failed", "stage": stage})
+                code, message = shell.serve(left, self.root, "pwd", False, {}, lambda: False)
+                self.assertEqual(code, 126)
+                self.assertTrue(message.startswith("ISOLATED_" + expected + ":"))
+                self.assertNotIn("private/path", message)
+        host = SimpleNamespace(request=lambda *args: {"failure": "BINDER"})
+        code, message = shell.probe(host, self.root)
+        self.assertEqual(code, 126)
+        self.assertTrue(message.startswith("ISOLATED_BINDER:"))
+
     def test_disabled_network_and_cancellation(self):
         stop = threading.Event()
         left, right = socket.socketpair()

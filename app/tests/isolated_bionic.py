@@ -137,11 +137,20 @@ lib = ctypes.CDLL(sys.argv[1] + "/libisolated.so")
 assert lib.Java_dev_androidagent_probe_IsolatedShell_start
 s = socket.socket(socket.AF_UNIX)
 s.connect("/test")
-import guest
-guest.main(s.detach())
+# Exercise the real bootstrap instead of jumping directly into the guest.
+# The read-only container does not mount the app directory. Simulate the OS
+# denial of direct TCP sockets only. The HTTP fixture still uses broker fds.
+import errno
+def isolated_network(event, args):
+    if event == "socket.__new__" and args[1] in (socket.AF_INET, socket.AF_INET6):
+        raise PermissionError(errno.EACCES, "isolated")
+sys.addaudithook(isolated_network)
+sys.argv[2:] = [str(s.detach()), "/data/user/0/dev.androidagent.probe"]
+bootstrap.start()
 """
     cmd = """printf shell-ok | cat > start && cp start second && mv second final && cat final
 python3 script.py | grep HELLO
+python3 -c 'from pathlib import Path; Path("sum.txt").write_text(str(sum(range(1,101))))'
 echo "$TEST_PAT"
 cat first | wc -c
 mkdir -p folder
@@ -158,6 +167,9 @@ git commit -m update && git push origin main"""
         "docker",
         "run",
         "--rm",
+        "--read-only",
+        "-w",
+        "/",
         "--user",
         "1000:1000",
         "--network",
@@ -199,6 +211,7 @@ git commit -m update && git push origin main"""
     assert (
         result[0] == 0
         and "shell-okHELLO" in result[1]
+        and (work / "sum.txt").read_text() == "5050"
         and "test-secret" not in result[1]
         and "connectedPOSTED" in result[1]
         and (work / "folder/test").read_text() == "ok\n"

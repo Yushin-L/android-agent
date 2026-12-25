@@ -33,6 +33,18 @@ Do not repeat writes if disconnected or cancelled. Files persist when the worker
 DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 MAX_FILE = 64 * 1024 * 1024
 MAX_ENTRIES = 20000
+FAILURE_STAGES = frozenset("""
+    APP_DATA BIND CONNECT BINDER PROCESS LIBRARY PYTHON STOPPED EXTENSIONS STORAGE NETWORK
+    IMPORT CHANNEL CONFIG TRANSPORT FILESYSTEM MOUNT COMMAND SAVE WORKSPACE RPC EXECUTION
+    PROBE STARTUP DISABLED
+""".split())
+
+
+def failure(stage):
+    if not isinstance(stage, str) or stage not in FAILURE_STAGES:
+        stage = "EXECUTION"
+    return 126, f"ISOLATED_{stage}: isolated shell unavailable. Check state before retrying."
+
 
 
 def read(sock, limit):
@@ -213,6 +225,8 @@ def serve(sock, cwd, command, network, env, cancelled):
             if cancelled():
                 raise InterruptedError()
             op = req["op"]
+            if op == "failed":
+                return failure(req.get("stage"))
             if op == "exit":
                 output = req["output"]
                 if secret:
@@ -276,6 +290,7 @@ def run(agent, item, command, seconds, network, *, probe=False):
     seconds = min(seconds, 540)
     stopped = threading.Event()
     done = []
+    errors = []
     deadline = time.monotonic() + seconds
 
     def cancelled():
@@ -312,8 +327,12 @@ def run(agent, item, command, seconds, network, *, probe=False):
                             return
                         done.append(serve(sock, session.cwd, command, network, env, cancelled))
                         return
+            except (EOFError, ConnectionError):
+                errors.append("CHANNEL")
+            except (OSError, ValueError):
+                errors.append("WORKSPACE")
             except Exception:
-                return
+                errors.append("EXECUTION")
 
         thread = threading.Thread(target=handle, daemon=True)
         thread.start()
@@ -331,6 +350,8 @@ def run(agent, item, command, seconds, network, *, probe=False):
                 ),
                 agent,
             )
+            if "failure" in response:
+                return failure(response["failure"])
             thread.join(1)
             if (
                 done
@@ -341,6 +362,7 @@ def run(agent, item, command, seconds, network, *, probe=False):
                 return done[0]
         except Exception:
             agent._check_cancel()
+            errors.append("RPC")
         finally:
             stopped.set()
             for channel in connections:
@@ -349,7 +371,4 @@ def run(agent, item, command, seconds, network, *, probe=False):
                 except OSError:
                     pass
             thread.join(0.5)
-    return (
-        126,
-        "Isolated command stopped or unavailable. Changes may be partial. Check state before retrying.",
-    )
+    return failure(errors[0] if errors else "EXECUTION")

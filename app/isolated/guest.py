@@ -152,29 +152,43 @@ def configure_network(channel, ca):
 
 
 def main(fd):
-    with socket.socket(fileno=fd) as sock:
+    # Explicit family/type avoid probing a Binder-transferred fd with getsockopt.
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM, 0, fileno=fd) as sock:
         channel = Channel(sock)
-        # CPython on Android may direct the original streams to logcat. Libraries
-        # can cache stderr during import. Keep all such diagnostics off logcat.
-        import io
+        channel.stage = "CONFIG"
+        try:
+            run_command(channel)
+        except BaseException:
+            channel.send(dict(op="failed", stage=channel.stage))
 
-        sys.stdout = sys.stderr = io.TextIOWrapper(io.BytesIO(), encoding="utf-8")
-        config = json.loads(channel.read())
-        env = config["env"]
-        os.environ.clear()
-        os.environ.update(HOME="/work", PWD="/work", TMPDIR="/tmp", LANG="C.UTF-8")
+
+def run_command(channel):
+    # CPython on Android may direct the original streams to logcat. Libraries
+    # can cache stderr during import. Keep all such diagnostics off logcat.
+    import io
+
+    sys.stdout = sys.stderr = io.TextIOWrapper(io.BytesIO(), encoding="utf-8")
+    config = json.loads(channel.read())
+    env = config["env"]
+    os.environ.clear()
+    os.environ.update(HOME="/work", PWD="/work", TMPDIR="/tmp", LANG="C.UTF-8")
+    if env:
+        os.environ[env["variable"]] = env["value"]
+    channel.stage = "TRANSPORT"
+    configure_network(channel, config["ca"])
+    from shell import execute
+
+    channel.stage = "FILESYSTEM"
+    with Patcher() as patcher:
+        channel.stage = "MOUNT"
+        root = mount(patcher.fs, channel, config["entries"])
+        sys.path.append("/work")
+        channel.stage = "COMMAND"
+        code, output = execute(config["command"])
+        channel.stage = "SAVE"
+        save(patcher.fs, channel, config["entries"], root)
+        text = output.decode("utf-8", "replace")
         if env:
-            os.environ[env["variable"]] = env["value"]
-        configure_network(channel, config["ca"])
-        from shell import execute
-
-        with Patcher() as patcher:
-            root = mount(patcher.fs, channel, config["entries"])
-            sys.path.append("/work")
-            code, output = execute(config["command"])
-            save(patcher.fs, channel, config["entries"], root)
-            text = output.decode("utf-8", "replace")
-            if env:
-                # Keep a token crossing the truncation boundary out of the visible tail.
-                text = text.replace(env["value"], "*" * len(env["value"]))
-            channel.send(dict(op="exit", code=code, output=text[-40000:]))
+            # Keep a token crossing the truncation boundary out of the visible tail.
+            text = text.replace(env["value"], "*" * len(env["value"]))
+        channel.send(dict(op="exit", code=code, output=text[-40000:]))

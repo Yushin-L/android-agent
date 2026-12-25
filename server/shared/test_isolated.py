@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import threading
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from freehand_host import isolated as shell
 
@@ -150,12 +150,46 @@ with patch.object(engine, "run_command") as legacy, patch.object(isolated, "run"
 
     def test_file_lifecycle(self):
         self.fs.apply("mkdir", "new")
-        self.fs.apply("write", "new/data", b"hello")
+        with patch("os.link", side_effect=PermissionError("Android hard link denial")):
+            self.fs.apply("write", "new/data", b"hello")
+        self.assertEqual(self.fs.apply("read", "new/data"), b"hello")
         self.fs.apply("write", "new/data", b"new")
         self.assertEqual(self.fs.apply("read", "new/data"), b"new")
         self.fs.apply("remove", "new/data")
         self.fs.apply("remove", "new")
         self.assertFalse((self.root / "new").exists())
+
+    def test_new_file_does_not_replace_a_racing_writer(self):
+        real_open = os.open
+        path = self.root / "sum.txt"
+
+        def race(name, flags, *args, **kwargs):
+            if name == path.name:
+                path.write_bytes(b"other")
+            return real_open(name, flags, *args, **kwargs)
+
+        with patch("os.open", side_effect=race), self.assertRaises(FileExistsError):
+            self.fs.apply("write", path.name, b"5050")
+        self.assertEqual(path.read_bytes(), b"other")
+
+    def test_create_error_removes_partial_file_and_reports_fixed_stage(self):
+        left, right = socket.socketpair()
+        with left, right:
+            shell.send(right, dict(op="write", path="partial"))
+            shell.send(right, b"contents")
+            real_fdopen = os.fdopen
+
+            def fail_write(fd, mode):
+                stream = real_fdopen(fd, mode)
+                stream.write = Mock(side_effect=OSError("private details"))
+                return stream
+
+            with patch("os.fdopen", side_effect=fail_write):
+                code, text = shell.serve(left, self.root, "pwd", False, {}, lambda: False)
+            self.assertEqual(code, 126)
+            self.assertTrue(text.startswith("ISOLATED_FILE_WRITE:"))
+            self.assertNotIn("private details", text)
+            self.assertFalse((self.root / "partial").exists())
 
     def test_private_destinations(self):
         for name in ("127.0.0.1", "192.168.1.1", "10.0.0.1", "169.254.169.254", "localhost:443", "::1"):

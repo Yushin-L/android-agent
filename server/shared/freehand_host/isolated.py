@@ -36,7 +36,7 @@ MAX_ENTRIES = 20000
 FAILURE_STAGES = frozenset("""
     APP_DATA BIND CONNECT BINDER PROCESS LIBRARY PYTHON STOPPED EXTENSIONS STORAGE NETWORK
     IMPORT CHANNEL CONFIG TRANSPORT FILESYSTEM MOUNT COMMAND SAVE WORKSPACE RPC EXECUTION
-    PROBE STARTUP DISABLED
+    PROBE STARTUP DISABLED FILE_WRITE FILE_READ FILE_REMOVE FILE_MKDIR
 """.split())
 
 
@@ -145,17 +145,34 @@ class Workspace:
                 (os.rmdir if before[0] == "dir" else os.unlink)(leaf, dir_fd=directory)
                 del self.known[path]
                 return
-            elif op == "write" and (before is None or before[0] == "file"):
+            elif op == "write" and before is None:
+                # Android forbids hard links for ordinary apps. Claim the new
+                # name exclusively so a racing file or symlink is never replaced.
+                fd = os.open(leaf, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                             0o600, dir_fd=directory)
+                with os.fdopen(fd, "wb") as f:
+                    created = os.fstat(fd)
+                    try:
+                        f.write(data)
+                        f.flush()
+                    except OSError:
+                        current = os.stat(leaf, dir_fd=directory, follow_symlinks=False)
+                        if os.path.samestat(created, current):
+                            os.unlink(leaf, dir_fd=directory)
+                        raise
+                    saved = stamp(os.fstat(fd))
+                if stamp(os.stat(leaf, dir_fd=directory, follow_symlinks=False)) != saved:
+                    raise ValueError("Workspace changed")
+                self.known[path] = saved
+                return
+            elif op == "write" and before[0] == "file":
                 tmp = ".fh-write-" + secrets.token_hex(16)
                 fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600, dir_fd=directory)
                 try:
                     with os.fdopen(fd, "wb") as f:
                         f.write(data)
                     self.check(path, directory, leaf)
-                    if before:
-                        os.replace(tmp, leaf, src_dir_fd=directory, dst_dir_fd=directory)
-                    else:
-                        os.link(tmp, leaf, src_dir_fd=directory, dst_dir_fd=directory)
+                    os.replace(tmp, leaf, src_dir_fd=directory, dst_dir_fd=directory)
                 finally:
                     try:
                         os.unlink(tmp, dir_fd=directory)
@@ -251,7 +268,13 @@ def serve(sock, cwd, command, network, env, cancelled):
             body = read(sock, MAX_FILE) if op == "write" else None
             if cancelled():
                 raise InterruptedError()
-            result = files.apply(op, req["path"], body)
+            try:
+                result = files.apply(op, req["path"], body)
+            except (OSError, ValueError):
+                return failure({
+                    "write": "FILE_WRITE", "read": "FILE_READ",
+                    "mkdir": "FILE_MKDIR", "remove": "FILE_REMOVE",
+                }.get(op, "WORKSPACE"))
             send(sock, result if op == "read" else b"OK")
         raise ValueError("Operation limit")
 

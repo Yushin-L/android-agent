@@ -179,9 +179,15 @@ class CalendarTest(unittest.TestCase):
                 db.execute("UPDATE turns SET host='phone' WHERE id=?",(f.turn,))
             with patch.dict("os.environ",ANDROID_ISOLATED_SHELL="0"):
                 self.assertEqual(f.api(f.phone,action,**scope)[0],403)
+                self.assertFalse(f.api(f.phone,"credential_list",space=f.space)[1]["phoneShellEnabled"])
+            metadata=f.api(f.phone,"credential_list",space=f.space,harness="freehand")[1]
+            self.assertTrue(metadata["phoneShellEnabled"])
+            self.assertNotIn(f.expected,str(metadata))
+            self.assertEqual(metadata["credentials"][0]["bashVariable"],"DEMO_API_PAT")
             self.assertEqual(f.api(f.phone,action,**scope),(200,dict(variable="DEMO_API_PAT",value=f.expected)))
             for user,change in [(f.web,{}),({},{}),(f.phone,dict(space=str(uuid.uuid4()))),
                 (f.phone,dict(runner=str(uuid.uuid4()))),(f.phone,dict(name=NAME)),
+                (f.phone,dict(runner="")),(f.phone,dict(harness="other")),(dict(f.phone,Cookie="test=1"),{}),
                 (dict(f.phone,Origin=f.app.origin),{}),(f.phone,dict(extra=True))]:
                 status,data=f.api(user,action,**(scope|change))
                 self.assertNotEqual(status,200)
@@ -189,6 +195,36 @@ class CalendarTest(unittest.TestCase):
             with transaction(f.db) as db:
                 db.execute("UPDATE turns SET stop=1 WHERE id=?",(f.turn,))
             self.assertEqual(f.api(f.phone,action,**scope)[0],403)
+
+    def test_phone_shell_rechecks_key_and_rejects_scheduled_scope(self):
+        f=self.fx
+        action="credential_phone_environment"
+        scope=dict(name="demo.api",harness="freehand",space=f.space,turn=f.turn,runner=f.runner)
+        with transaction(f.db) as db:
+            db.execute("UPDATE turns SET host='phone' WHERE id=?",(f.turn,))
+        def create(name,value):
+            status,reply=f.api(f.web,"credential_create",name=name,origin="https://api.example.org",
+                header="Authorization",bearer=True,token=value)
+            self.assertEqual(status,200)
+            return reply["revision"]
+        with patch.dict("os.environ",ANDROID_ISOLATED_SHELL="1"):
+            revision=create("demo.api",f.expected)
+            create("demo-api","unselected-value")
+            self.assertEqual(f.api(f.phone,action,**scope),(200,dict(variable="DEMO_API_PAT",value=f.expected)))
+            self.assertEqual(f.api(f.web,"credential_replace",name="demo.api",revision=revision,token="new-value")[0],200)
+            self.assertEqual(f.api(f.phone,action,**scope),(200,dict(variable="DEMO_API_PAT",value="new-value")))
+            with transaction(f.db) as db:
+                dispatch(db,"web",dict(action="schedule_create",id=str(uuid.uuid4()),space=f.space,
+                    name="test",prompt="test",repeat="daily",clock="11:00"))
+                db.execute("INSERT INTO schedule_runs SELECT id,'test',0,0,?,?,policy FROM schedules",
+                           (f.chat,f.turn))
+            self.assertEqual(f.api(f.phone,action,**scope)[0],403)
+            with transaction(f.db) as db:
+                db.execute("DELETE FROM schedule_runs WHERE turn=?",(f.turn,))
+            rows=f.api(f.web,"credential_list")[1]["credentials"]
+            revision=next(row["revision"] for row in rows if row["name"]=="demo.api")
+            self.assertEqual(f.api(f.web,"credential_delete",name="demo.api",revision=revision)[0],200)
+            self.assertEqual(f.api(f.phone,action,**scope)[0],404)
 
     def test_phone_shares_connection_but_requires_its_own_active_space(self):
         f=self.fx

@@ -34,5 +34,31 @@ const documentFor=name=>readFileSync(path.join(__dirname,'../assets/shared-ui',n
   await p.locator('#rows .row').waitFor({state:'detached'});
   assert.deepEqual(await p.evaluate(()=>window.transferred),{name:'sample',revision:'first'});
   console.log('PASS pairing and migration consent on 337px viewport');
+  for(const [initial,colorScheme,width] of [['automatic','light',360],['manual','dark',320]]){
+   const page=await browser.newPage({viewport:{width,height:660},colorScheme});
+   await page.setContent(documentFor('device'));
+   await page.evaluate(mode=>{
+    const channel=new MessageChannel();
+    channel.port1.onmessage=({data})=>{
+     const {action,fields}=JSON.parse(data);
+     if(action==='set'&&!window.rejectNext)mode=fields.mode;
+     channel.port1.postMessage(JSON.stringify(window.rejectNext?{error:'저장 실패'}:{mode,scopes:[]}));
+    };
+    window.postMessage('permissions','*',[channel.port2]);
+   },initial);
+   const toggle=page.getByRole('switch',{name:'명령 실행 전 확인'});
+   await page.waitForSelector('#confirmCommands:enabled');
+   assert.equal(await toggle.isChecked(),initial==='manual');
+   assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+   await toggle.click();
+   await page.waitForSelector('#confirmCommands:enabled');
+   assert.equal(await toggle.isChecked(),initial!=='manual');
+   await page.evaluate(()=>window.rejectNext=true);
+   await toggle.click();
+   await page.getByText('저장 실패').waitFor();
+   assert.equal(await toggle.isChecked(),initial!=='manual');
+   await page.close();
+  }
+  console.log('PASS workspace confirmation toggle, persistence response and save failure');
  }finally{await browser.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});

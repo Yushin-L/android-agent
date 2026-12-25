@@ -110,14 +110,14 @@ class Client:
             effort="high",
             input=[dict(type="text", text=prompt)] + ([dict(type="localImage", path=image)] if image else []),
             sandboxPolicy=dict(
-                type="dangerFullAccess" if mode == "full" else "workspaceWrite",
+                type="workspaceWrite",
                 writableRoots=[root],
-                networkAccess=False,
+                networkAccess=True,
                 excludeTmpdirEnvVar=True,
                 excludeSlashTmp=True,
             ),
-            approvalPolicy="never" if mode == "full" else "on-request",
-            approvalsReviewer="auto_review" if mode == "auto" else "user",
+            approvalPolicy="on-request" if mode == "manual" else "never",
+            approvalsReviewer="user",
         )["turn"]["id"]
         while True:
             msg = self.read()
@@ -356,7 +356,7 @@ def run(apk, base, catalog_path=None):
             outputs = [i["output"] for i in transcript["items"] if i["type"] == "function_call_output"]
             assert len(outputs) >= 2 and all("Workspace mismatch" in v for v in outputs[-2:])
             print("PASS APK workspace alias after restart, ls and fh-image, different workspace rejected")
-            client.turn(sid, "test full", "full")
+            client.turn(sid, "test automatic again", "auto")
             assert (home / "work/full.txt").read_text() == "full"
             client.turn(sid, "resume marker")
             answer = next(i["text"] for i in old[0]["items"] if i["type"] == "agentMessage")

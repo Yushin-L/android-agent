@@ -232,18 +232,21 @@ public final class AgentService extends Service implements AppServerConnection.L
         connection.notify("initialized",new JSONObject());shellProbe="NOT_RUN";return connection;
         } catch(Exception e){connection.close();connection=null;throw e;}
     }
+    private volatile String isolatedProbePath;
     private synchronized void probeShellOnce() throws Exception {
         AppServerConnection wire=rpc();
         if(!shellProbe.equals("NOT_RUN"))return;
         java.nio.file.Path directory=null;
         try{
             directory=java.nio.file.Files.createTempDirectory(getFilesDir().toPath(),"shell-check-");
+            boolean isolated=AndroidRuntime.isolatedShell(this);
+            if(isolated)isolatedProbePath=directory.toString();
             JSONObject policy=new JSONObject().put("type","workspaceWrite").put("writableRoots",new JSONArray().put(directory.toString())).put("networkAccess",false).put("excludeTmpdirEnvVar",true).put("excludeSlashTmp",true);
             JSONObject response=wire.call("command/exec",new JSONObject().put("command",new JSONArray().put("/system/bin/sh").put("-c").put("printf shell-ok > first && cp first second && mv second final && cat final"))
-                .put("cwd",directory.toString()).put("sandboxPolicy",policy).put("timeoutMs",5000),10000);
-            shellProbe=response.optInt("exitCode",-1)==0&&java.nio.file.Files.exists(directory.resolve("final"))&&"shell-ok".equals(new String(java.nio.file.Files.readAllBytes(directory.resolve("final")),java.nio.charset.StandardCharsets.UTF_8))?"PASS_CREATE_COPY_MOVE":"FAILED_EXECUTION";
+                .put("cwd",directory.toString()).put("sandboxPolicy",policy).put("timeoutMs",isolated?30000:5000),isolated?35000:10000);
+            shellProbe=response.optInt("exitCode",-1)==0&&java.nio.file.Files.exists(directory.resolve("final"))&&"shell-ok".equals(new String(java.nio.file.Files.readAllBytes(directory.resolve("final")),java.nio.charset.StandardCharsets.UTF_8))?(isolated?"PASS_ISOLATED_UID_FILES_NETWORK":"PASS_CREATE_COPY_MOVE"):"FAILED_EXECUTION";
         }catch(Exception e){shellProbe="FAILED_"+(e.getMessage()!=null&&e.getMessage().matches("RPC_ERROR_[-0-9]+")?e.getMessage():"STARTUP");}
-        finally{if(directory!=null)try(java.util.stream.Stream<java.nio.file.Path> paths=java.nio.file.Files.walk(directory)){for(java.nio.file.Path p:(Iterable<java.nio.file.Path>)paths.sorted(java.util.Comparator.reverseOrder())::iterator)java.nio.file.Files.deleteIfExists(p);}catch(Exception ignored){}changed();}
+        finally{isolatedProbePath=null;if(directory!=null)try(java.util.stream.Stream<java.nio.file.Path> paths=java.nio.file.Files.walk(directory)){for(java.nio.file.Path p:(Iterable<java.nio.file.Path>)paths.sorted(java.util.Comparator.reverseOrder())::iterator)java.nio.file.Files.deleteIfExists(p);}catch(Exception ignored){}changed();}
     }
     private void retainImages(String id)throws Exception{
         String owner=store.owner(id);JSONArray items=sessions.items(id);
@@ -436,6 +439,36 @@ public final class AgentService extends Service implements AppServerConnection.L
         }catch(Exception e){error="응답 상태를 읽지 못했습니다. 대화를 다시 열어 주세요.";changed();}
     }
     @Override public JSONObject request(String method,JSONObject params) throws Exception {
+        if(method.equals("android/isolatedProbe")){
+            String checking=isolatedProbePath;
+            if(checking==null||!checking.equals(params.getString("cwd"))||params.getBoolean("network")||
+                    !params.getString("name").isEmpty())throw new IOException("INVALID_PROBE");
+            return new ShellConnection().execute(this,params.getString("channel"),30,new JSONObject(),
+                    ()->destroyed||!checking.equals(isolatedProbePath));
+        }
+        if(method.equals("android/isolatedShell")){
+            if(!AndroidRuntime.isolatedShell(this)||!"PASS_ISOLATED_UID_FILES_NETWORK".equals(shellProbe))throw new IOException("ISOLATED_SHELL_DISABLED");
+            sessions.validateTool(params);
+            String id=params.getString("threadId"),turn=params.getString("turnId"),owner=store.owner(id);
+            if(!java.nio.file.Files.isSameFile(files.root(owner),java.nio.file.Paths.get(params.getString("cwd"))))
+                throw new IOException("ISOLATED_WORKSPACE_MISMATCH");
+            boolean network=params.getBoolean("network");
+            String name=params.getString("name");
+            if(network&&!policy.mode(owner).equals("full"))throw new IOException("ISOLATED_NETWORK_DISABLED");
+            java.util.function.BooleanSupplier stop=()->destroyed||sessions.toolCancelled(id,turn)||
+                    (network&&!policy.mode(owner).equals("full"));
+            JSONObject env=new JSONObject();
+            if(!name.isEmpty()){
+                if(!network||stop.getAsBoolean()||!name.matches("[a-z][a-z0-9._-]{0,63}"))
+                    throw new IOException("ISOLATED_KEY_DISABLED");
+                DeviceCapabilities.Call call=new DeviceCapabilities.Call(owner,id,turn,params.getString("callId"),stop);
+                env=sharedPhone.credential(call,"credential_phone_environment",new JSONObject().put("name",name));
+            }
+            beginFiles(owner);
+            try {
+                return new ShellConnection().execute(this,params.getString("channel"),params.getInt("seconds"),env,stop);
+            } finally {endFiles(owner);changed();}
+        }
         if(method.equals("item/tool/call")){
             if("android_battery_status".equals(params.optString("tool")))throw new java.io.IOException("TOOL_RETIRED");
             sessions.validateTool(params);String id=params.getString("threadId"),turn=params.getString("turnId"),owner=store.owner(id);

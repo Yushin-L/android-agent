@@ -109,7 +109,12 @@ class Conversation:
             ).replace(transcript, "the session transcript accessed using fh-context")
             agent.prompt += "\n" + ("" if agent.scheduled else HOST_GUIDE) + "\n" + self.options.get("developerInstructions", "")
             if self.host.android:
-                from phone_shell import GUIDE
+                if os.environ.get("FREEHAND_ISOLATED_SHELL") == "1":
+                    from isolated import GUIDE
+                    agent.prompt = agent.prompt.replace("Use only shared credentials via network.http/request.",
+                        "For authorized API requests use fh-env in full mode or network.http/request.")
+                else:
+                    from phone_shell import GUIDE
 
                 agent.prompt += "\n" + GUIDE
             agent.open_tools()
@@ -334,6 +339,17 @@ class Host:
                 p["cwd"]
             ]:
                 raise ValueError("Invalid probe")
+            if os.environ.get("FREEHAND_ISOLATED_SHELL") == "1":
+                # Keep the JSONL reader available for the service response.
+                def check():
+                    from isolated import probe
+                    try:
+                        code, output = probe(self, p["cwd"])
+                    except Exception:
+                        code, output = 126, "Isolation probe unavailable"
+                    self.send({"id": msg["id"], "result": {"exitCode": code, "stdout": output, "stderr": ""}})
+                threading.Thread(target=check, daemon=True).start()
+                return
             code, output = run_command(p["cwd"], p["command"][2], 5, android=True)
             result = {"exitCode": code, "stdout": output, "stderr": ""}
         elif self.android and method in ("account/link/listen", "account/link/cancel"):

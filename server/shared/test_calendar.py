@@ -166,6 +166,30 @@ class CalendarTest(unittest.TestCase):
         self.cal.tick()
         self.assertEqual(len(self.stored),1)
 
+    def test_isolated_phone_key_requires_active_paired_turn(self):
+        f=self.fx
+        name="demo.api"
+        self.assertEqual(f.api(f.phone,"credential_create",name=name,origin="https://api.example.org",
+            header="Authorization",bearer=True,token=f.expected)[0],200)
+        action="credential_phone_environment"
+        scope=dict(name=name,harness="freehand",space=f.space,turn=f.turn,runner=f.runner)
+        with patch.dict("os.environ",ANDROID_ISOLATED_SHELL="1"):
+            self.assertEqual(f.api(f.phone,action,**scope)[0],403)  # running web turn
+            with transaction(f.db) as db:
+                db.execute("UPDATE turns SET host='phone' WHERE id=?",(f.turn,))
+            with patch.dict("os.environ",ANDROID_ISOLATED_SHELL="0"):
+                self.assertEqual(f.api(f.phone,action,**scope)[0],403)
+            self.assertEqual(f.api(f.phone,action,**scope),(200,dict(variable="DEMO_API_PAT",value=f.expected)))
+            for user,change in [(f.web,{}),({},{}),(f.phone,dict(space=str(uuid.uuid4()))),
+                (f.phone,dict(runner=str(uuid.uuid4()))),(f.phone,dict(name=NAME)),
+                (dict(f.phone,Origin=f.app.origin),{}),(f.phone,dict(extra=True))]:
+                status,data=f.api(user,action,**(scope|change))
+                self.assertNotEqual(status,200)
+                self.assertNotIn(f.expected,str(data))
+            with transaction(f.db) as db:
+                db.execute("UPDATE turns SET stop=1 WHERE id=?",(f.turn,))
+            self.assertEqual(f.api(f.phone,action,**scope)[0],403)
+
     def test_phone_shares_connection_but_requires_its_own_active_space(self):
         f=self.fx
         self.browser(self.start())

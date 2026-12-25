@@ -529,6 +529,9 @@ class HostAgent(Agent):
                 code, output = 0, f"Opened image ({size} bytes)"
             except (OSError, ValueError) as exc:
                 code, output = 1, f"Cannot open image: {exc}"
+        elif session.host.android and os.environ.get("FREEHAND_ISOLATED_SHELL") == "1":
+            from isolated import run
+            code, output = run(self, pid, cmd, timeout, policy["type"] == "dangerFullAccess")
         else:
             shared = (self.policy.get("network") in ("domains", "internet") if self.scheduled
                       else session.options.get("permissions") == "shared")

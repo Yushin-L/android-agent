@@ -20,6 +20,26 @@ docker run --rm --network none --user "$(id -u):$(id -g)" -v "$PWD/app:/work" an
 
 빌드 결과는 `app/artifacts/android-agent-m11-freehand-arm64.apk`다. 빌드 과정에서 로컬 개발 서명키를 만든다.
 
+## M18 격리 셸 후보
+
+[구현 이슈 #142–#149](https://github.com/Yushin-L/android-agent/milestone/19) · [실기기 확인 기록](https://github.com/Yushin-L/android-agent/issues/149)
+
+기본 APK는 기존 제한 셸을 유지한다. 격리 셸 후보를 시험할 때는 위의 런타임 준비를 마친 뒤 Linux ARM64에서 JDK 17 헤더, GCC, ld.gold로 추가 페이로드를 만든다. 첫 빌드는 버전과 SHA-256을 고정한 Python 패키지 세 개를 내려받는다. 패키지 라이선스도 APK에 넣는다.
+
+```sh
+python3 app/prepare_isolated.py --jni "$JAVA_HOME/include"
+docker run --rm --network none --user "$(id -u):$(id -g)" -e M18_ISOLATED=1 -v "$PWD/app:/work" android-agent-probe-builder:api35
+PYTHONPATH=server/shared python3.11 app/tests/isolated_bionic.py
+```
+
+마지막 명령은 로컬 Git 저장소와 임시 TLS 서버를 사용한다. 시험 APK의 CPython, 확장 모듈, JNI 라이브러리를 ARM64 Bionic 컨테이너에서 로드한다. Android의 Binder와 SELinux, 절전 동작은 실제 단말에서 확인한다. 임시 서명 APK는 운영 설치에 덮어쓰지 않는다.
+
+- 첫 폰 턴의 진단이 별도 UID, 앱 데이터 디렉터리 열기 차단, 직접 IPv4·IPv6 소켓 생성 차단, 파이프와 파일 작업을 확인한다. 성공 표시는 `PASS_ISOLATED_UID_FILES_NETWORK`다. 진단에 실패하면 셸을 실행하지 않는다.
+- 명령마다 새로운 격리 서비스를 사용한다. 지원하는 문법은 인용, 환경변수, 파이프, 파일 리디렉션, `&&`, `||`, 순차 실행이다. `python3`은 CPython을 사용한다. `curl`은 urllib3로 구현한 일부 옵션을, `git`은 Dulwich CLI를 지원한다. GNU Bash 전체 문법, 네이티브 패키지 설치, Git 훅은 지원하지 않는다.
+- `/work`는 현재 작업 공간의 가상 파일 시스템이다. 파일을 처음 읽을 때 내용을 가져온다. 변경 사항은 명령 종료 시 파일별로 저장한다. 동시에 바뀐 파일은 덮어쓰지 않는다. 중단 시 일부 변경이나 외부 요청이 이미 반영될 수 있다. 결과를 확인한 뒤 다시 실행한다. 이 후보는 메모리 사용량을 고려해 트리 2만 항목, 파일당 64 MiB, 최대 540초를 적용한다. 기존 앱 파일 업로드 제한은 그대로다.
+- 수동 승인과 자동 심사에서 셸 네트워크는 꺼져 있다. 전체 허용에서만 공인 IPv4의 TCP 443 연결을 중계한다. `fh-env NAME SCRIPT`는 활성 공유 폰 턴과 실험용 인증정보 서비스의 `ANDROID_ISOLATED_SHELL=1`이 필요하다. 키의 원문이 그 명령에 노출되며 등록 도메인 밖 전송도 가능하다. 출력 마스킹은 악의적인 스크립트의 유출을 막지 못한다. 시험에는 가짜 키를 사용한다. Calendar OAuth는 기존 도구로 처리한다.
+- 복귀할 때는 인증정보 서비스의 실험 변수를 제거하고 `M18_ISOLATED` 없이 빌드한다. 이전 APK와 동일한 서명 및 업데이트 버전 규칙을 지킨다.
+
 ## 기존 진단 앱과 업데이트
 
 `dev.androidagent.probe` 패키지 및 앱 내부 `online-runtime/codex-home` 경로를 유지한다.

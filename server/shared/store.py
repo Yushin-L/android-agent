@@ -402,6 +402,10 @@ def dispatch(db, role, data, native=False):
         for row in rows:
             row["events"]=[]
             row["followups"]=[dict(f) for f in db.execute("SELECT id,prompt,delivery FROM followups WHERE parent=? ORDER BY seq",(row["id"],))]
+        for receipt in db.execute("""SELECT a.source,a.receipt FROM schedule_chat_actions a
+                JOIN turns t ON a.source=t.id WHERE t.chat=? AND t.seq>=?""",(chat,after)):
+            if receipt["source"] in by_id:
+                by_id[receipt["source"]]["scheduleReceipt"]=json.loads(receipt["receipt"])
         for event in db.execute("""SELECT e.* FROM turns t JOIN turn_events e ON e.turn=t.id
                                  WHERE t.chat=? AND t.seq>=? ORDER BY e.rowid""",(chat,after)):
             if event["turn"] not in by_id:continue

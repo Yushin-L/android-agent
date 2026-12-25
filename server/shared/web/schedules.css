@@ -34,7 +34,13 @@
  #scheduleBody{padding:1rem 1.05rem calc(1.5rem + env(safe-area-inset-bottom))}
  #schedulePanel>header{padding-top:max(.55rem,env(safe-area-inset-top))}
 }
-.scheduleDraft{display:grid;gap:.45rem;white-space:normal;margin-block:.7rem}.scheduleDraft button{justify-self:start;background:var(--paper)}
+.scheduleDraft{display:grid;gap:.45rem;white-space:normal;margin-block:.7rem}.scheduleDraft button{justify-self:start}
+.scheduleDraft button:not(.primary){background:var(--paper)}
+.scheduleDraft .scheduleGroup{display:flex;flex-wrap:wrap;gap:.45rem}
+.scheduleDraft .scheduleCopy{max-height:16rem;overflow:auto;padding:.65rem;background:var(--paper);border-radius:.6rem}
+.scheduleDraft .danger,.scheduleDraft [role=status]{color:var(--err)}
+.scheduleDraft small{font-size:.88rem;color:var(--muted)}
+.scheduleDraft [role=status]:empty{display:none}
 
 /* Scheduled run details. */
 .runTabs{background:var(--side);border-radius:.9rem;padding:.25rem}

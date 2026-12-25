@@ -100,6 +100,24 @@ window.schedules=(()=>{
    p.credentials.length?'인증정보 '+p.credentials.join(', '):'인증정보 없음',
    p.browser?'공유 브라우저 허용':'브라우저 차단',p.minutes+'분',p.calls+'회'].join(' · ');
  }
+ function policyWarning(v){
+   const notes=[];
+   if(v.browser)notes.push('공유 브라우저의 로그인 상태를 사용할 수 있습니다.');
+   if(v.credentials.length)notes.push('선택한 API 키는 Bash에서 읽고 허용된 외부 서버로 전송할 수 있습니다. 캘린더는 인증 도구로만 사용합니다.');
+   if(v.files==='full')notes.push('허용한 범위에서 기존 파일을 삭제할 수 있습니다.');
+   return notes.join(' ');
+ }
+ async function registeredKeys(owner){
+    const {credentials}=await api('credential_list',phoneApp?{space:owner}:{});
+    if(!phoneApp){
+     const status=await readJson(await request('calendar/status?'+new URLSearchParams({space:owner}),{cache:'no-store'})).catch(()=>null);
+     if(status?.status==='connected')credentials.push({name:'google-calendar-personal',origin:'https://www.googleapis.com'});
+    }
+    return credentials.filter(r=>r.type!=='oauth'||r.status==='connected');
+ }
+ async function follow(next){
+  panel.close();space=next.space;expandedSpaces.add(space);choose(next.chat);navigation(false);await refresh();
+ }
  function permissions(s,owner,field,ticket){
   const p=s.policy||{network:'search',domains:[],files:'create',directories:[],credentials:[],minutes:10,calls:16};
   const block=node('details',null,'schedulePermissions'),summary=node('summary','실행 권한'),overview=node('p',null,'scheduleNote');
@@ -138,11 +156,8 @@ window.schedules=(()=>{
    browser.input.disabled=!v.browser&&v.network!=='internet';
    for(const item of keys.querySelectorAll('input'))item.disabled=offline&&!item.checked;
    hint.textContent=offline?'인증정보를 사용하려면 네트워크를 허용하세요.':'선택한 이름의 최신 등록 정보를 사용합니다.';
-   const notes=[];
-   if(v.browser)notes.push('공유 브라우저의 로그인 상태를 사용할 수 있습니다.');
-   if(v.credentials.length)notes.push('선택한 API 키는 Bash에서 읽고 허용된 외부 서버로 전송할 수 있습니다. 캘린더는 인증 도구로만 사용합니다.');
-   if(v.files==='full')notes.push('허용한 범위에서 기존 파일을 삭제할 수 있습니다.');
-   warning.hidden=!notes.length;warning.textContent=notes.join(' ');
+   const note=policyWarning(v);
+   warning.hidden=!note;warning.textContent=note;
    overview.textContent=policyText(v);
   }
   function render(rows,error){
@@ -161,12 +176,8 @@ window.schedules=(()=>{
   async function loadKeys(){
    const current=++generation;
    try{
-    const {credentials}=await api('credential_list',phoneApp?{space:owner.value}:{});
-    if(!phoneApp){
-     const status=await readJson(await request('calendar/status?'+new URLSearchParams({space:owner.value}),{cache:'no-store'})).catch(()=>null);
-     if(status?.status==='connected')credentials.push({name:'google-calendar-personal',origin:'Google Calendar'});
-    }
-    if(ticket===page&&current===generation)render(credentials.filter(r=>r.type!=='oauth'||r.status==='connected'));
+    const credentials=await registeredKeys(owner.value);
+    if(ticket===page&&current===generation)render(credentials);
    }catch{if(ticket===page&&current===generation)render([],true);}
   }
   block.append(summary,field('네트워크',network),domainField,
@@ -408,17 +419,11 @@ window.schedules=(()=>{
   }
   poll();
  }
- function detail(id,turn){
-  const again=()=>detail(id,turn);
-  load('실행 결과',()=>historyPage(id),()=>api('schedule_result',{id,turn}),({run:r,files,due,schedule:s,policy})=>{
-   const ticket=page;
-   if(!active.has(r.state)||r.state==='unknown')api('schedule_seen',{turn}).then(refresh).catch(error);
-   body.append(node('h2',s.name),node('small',[time(due,s.zone),labels[r.state],span(r.events||[])].filter(Boolean).join(' · ')),
-    tabs(null,()=>log(r,{name:s.name,zone:s.zone,result:again}),false));
-   body.append(node('small','실행 당시 권한 · '+policyText(policy)));
+ function showResult(container,s,r,files,again){
+   const turn=r.id;
    const isReport=file=>/\.html?$/i.test(file.path);
    function openReport(file){
-    if(page!==ticket)return;
+    if(!container.isConnected)return;
     panel.close();
     navigation(false);
     window.openScheduledReport({file,turn,space:s.space,chat:r.chat,workspace:spaces()[s.space],back:again});
@@ -435,15 +440,25 @@ window.schedules=(()=>{
      download(link,file);
      if(isReport(file))link.onclick=e=>{e.preventDefault();openReport(file);};
     }});
-    body.append(answer);
-   }else if(r.state==='failed')body.append(node('p','실행에 실패했습니다. 계정 연결과 실행 기록을 확인하세요.','danger'));
+    container.append(answer);
+   }else if(r.state==='failed')container.append(node('p','실행에 실패했습니다. 계정 연결과 실행 기록을 확인하세요.','danger'));
    for(const file of files){
     const link=node('a',file.path+' · v'+file.version+' 다운로드');
     download(link,file);
     const actions=group(link);
     if(isReport(file))actions.prepend(btn('보고서 열기',()=>openReport(file)));
-    body.append(actions);
+    container.append(actions);
    }
+ }
+ function detail(id,turn){
+  const again=()=>detail(id,turn);
+  load('실행 결과',()=>historyPage(id),()=>api('schedule_result',{id,turn}),({run:r,files,due,schedule:s,policy})=>{
+   const ticket=page;
+   if(!active.has(r.state)||r.state==='unknown')api('schedule_seen',{turn}).then(refresh).catch(error);
+   body.append(node('h2',s.name),node('small',[time(due,s.zone),labels[r.state],span(r.events||[])].filter(Boolean).join(' · ')),
+    tabs(null,()=>log(r,{name:s.name,zone:s.zone,result:again}),false));
+   body.append(node('small','실행 당시 권한 · '+policyText(policy)));
+   showResult(body,s,r,files,again);
    if(active.has(r.state)){
     const command=r.state==='unknown'?'acknowledge':'cancel';
     body.append(group(btn('새로고침',again),btn(command==='cancel'?'실행 중지':'결과 미상 확인',async()=>{
@@ -456,7 +471,7 @@ window.schedules=(()=>{
     body.append(group(btn('이어서 대화하기',async()=>{
      const next=await api('schedule_continue',{id,turn,request:requestId});
      if(page!==ticket)return;
-     panel.close();space=next.space;expandedSpaces.add(space);choose(next.chat);navigation(false);await refresh();
+     await follow(next);
     },'primary')));
    }
   });
@@ -472,6 +487,9 @@ window.schedules=(()=>{
    history.replaceState(null,'',url);detail(id,turn);
   }
  }
+ const verbs={create:'등록',edit:'수정',pause:'일시 정지',resume:'재개',delete:'삭제',run:'지금 실행',
+  list:'예약 목록',history:'실행 이력',result:'실행 결과',log:'실행 로그',cancel:'실행 중지',acknowledge:'결과 미상 확인',continue:'이어서 대화하기'};
+ const receipts={create:'등록했습니다.',edit:'수정했습니다.',pause:'일시 정지했습니다.',resume:'재개했습니다.',delete:'삭제했습니다.',run:'즉시 실행을 접수했습니다.'};
  function proposal(answer,row){
   if(row.state!=='completed'||!writable())return;
   const blocks=answer.querySelectorAll('code.language-schedule');
@@ -479,38 +497,139 @@ window.schedules=(()=>{
   const code=blocks[0];
   let draft;
   try{draft=JSON.parse(code.textContent);}catch{return;}
-  const verbs={create:'등록',edit:'수정',pause:'일시 정지',resume:'재개',delete:'삭제'};
   if(!draft||typeof draft.op!=='string'||!Object.hasOwn(verbs,draft.op))return;
-  const owner=space,op=draft.op,action=verbs[op],close=()=>panel.close();
+  const owner=space,op=draft.op,action=verbs[op],source={space:owner,chatTurn:row.id};
   const card=node('div',null,'scheduleInfo scheduleDraft');
-  card.append(node('strong','예약 '+action+' 제안'),node('small','검토 후 직접 확인해야 적용됩니다.'));
-  if(draft.name)card.append(node('span',String(draft.name)));
-  card.append(btn('예약 검토',()=>{
-   if(owner!==space)return;
-   load('예약 '+action+' 확인',null,()=>api('schedule_list',{space:owner}),({schedules})=>{
-    const changes={};
-    for(const k of ['name','prompt','zone','repeat','day','clock','notify']){
-     if(typeof draft[k]==='string')changes[k]=draft[k];
+  const status=node('small');
+  status.setAttribute('role','status');
+  const here=()=>owner===space&&card.isConnected;
+  function button(title,task,cls){
+   return btn(title,async()=>{
+    if(!here())return;
+    status.textContent='';
+    try{await task();}
+    catch(e){if(here())status.textContent=e.message||connectionMessage;}
+   },cls);
+  }
+  function receipt(r){
+   card.replaceChildren(node('strong',r.name+' · '+receipts[r.op]));
+   if(r.turn){
+    if(r.op!=='run')card.append(node('span','즉시 실행도 접수했습니다.'));
+    card.append(button('실행 결과',()=>detail(r.id,r.turn)));
+   }
+   if(r.op!=='delete')card.append(button('실행 이력',()=>historyPage(r.id)));
+   card.append(status);
+  }
+  async function review(){
+   const plan=await api('schedule_preview',source);
+   if(!here())return;
+   if(plan.receipt){receipt(plan.receipt);return;}
+   const {schedule:s,previous,runNow}=plan;
+   if(plan.op!==op)throw Error('예약 제안이 변경되었습니다.');
+   const saveAndRun=runNow&&op!=='run';
+   const title=({create:'예약 등록',edit:'변경 저장',run:'지금 실행'})[op]||'예약 '+action;
+   const apply=button(title+(saveAndRun?' 후 바로 실행':''),async()=>{
+    const result=await write('schedule_'+op,source);
+    row.scheduleReceipt=result.receipt;
+    if(here())receipt(result.receipt);
+    refresh();
+   },op==='delete'?'danger':'primary');
+   const warning=policyWarning(s.policy);
+   card.replaceChildren(node('strong',s.name),node('small',spaces()[owner]+' · '+cadence(s)+' · '+s.zone),
+    node('div',s.prompt,'scheduleCopy'));
+   if(op==='delete')card.append(node('span','예약과 이력을 목록에서 삭제합니다. 작업 공간 파일은 유지됩니다.','danger'));
+   else{
+    if(op==='pause')card.append(node('span','이후의 정기 실행을 멈춥니다. 접수한 회차는 유지됩니다.'));
+    else card.append(node('small',(s.next_at?'다음 예약 '+time(s.next_at,s.zone):'정기 실행 비활성')+' · 알림 '+notices[s.notify]));
+    if(op==='run')card.append(node('strong','한 번만 실행합니다. 저장된 예약은 변경하지 않습니다.'));
+    else if(saveAndRun)card.append(node('strong','저장과 동시에 한 번 실행합니다.'));
+    if(op!=='create'&&JSON.stringify(previous)!==JSON.stringify(s.policy))card.append(node('small','기존 권한 · '+policyText(previous)));
+    card.append(node('span',(op==='run'?'이번 실행 권한':'저장할 권한')+' · '+policyText(s.policy)));
+    if(warning&&op!=='pause')card.append(node('small',warning,'danger'));
+   }
+   const buttons=group(button('취소',initial));
+   if(op==='edit'||op==='create'){
+    buttons.append(button('직접 수정',()=>edit(op==='edit'?s:{...s,id:null},()=>panel.close(),op==='create'?row.id:null)));
+   }
+   buttons.append(apply);
+   card.append(buttons,status);
+   if(s.policy.credentials.length&&['create','edit','run','resume'].includes(op)){
+    apply.disabled=true;
+    status.textContent='등록된 인증정보 확인 중…';
+    const keys=await registeredKeys(owner);
+    const missing=s.policy.credentials.filter(name=>!keys.some(k=>k.name===name));
+    const blocked=keys.filter(k=>s.policy.credentials.includes(k.name)&&s.policy.network==='domains'&&
+       !s.policy.domains.includes(new URL(k.origin).hostname));
+    if(missing.length)throw Error('등록 또는 연결을 확인해 주세요. '+missing.join(', '));
+    if(blocked.length)throw Error('허용 도메인에 추가해 주세요. '+blocked.map(k=>new URL(k.origin).hostname).join(', '));
+    apply.disabled=false;status.textContent='';
+   }
+  }
+  async function inspect(){
+   const {schedules}=await api('schedule_list',{space:owner});
+   if(!here())return;
+   if(op==='list'){
+    card.replaceChildren(node('strong',spaces()[owner]+' · 예약 목록'));
+    for(const entry of schedules){
+     card.append(button(entry.name+' · '+(entry.enabled?cadence(entry):'정지'),()=>historyPage(entry.id)));
     }
-    if(op==='create'){
-     if(schedules.some(s=>s.id===row.id)){historyPage(row.id);return;}
-     edit({...changes,space:owner},close,row.id);return;
+    if(!schedules.length)card.append(node('span','등록된 예약이 없습니다.'));
+    card.append(button('새로고침',inspect),status);
+    return;
+   }
+   const s=schedules.find(item=>item.id===draft.id);
+   if(!s)throw Error('이 작업 공간에서 예약을 찾을 수 없습니다.');
+   if(op==='history'){
+    const {runs}=await api('schedule_history',{id:s.id});
+    if(!here())return;
+    card.replaceChildren(node('strong',s.name+' · 실행 이력'));
+    if(!runs.length)card.append(node('span','아직 실행한 기록이 없습니다.'));
+    for(const run of runs.slice(0,5)){
+     card.append(button(time(run.due,s.zone)+' · '+labels[run.state],()=>detail(s.id,run.turn)));
     }
-    const target=schedules.find(s=>s.id===draft.id&&s.rev===draft.rev);
-    if(!target){
-     body.append(node('p','대상이 없거나 변경되었습니다. 예약 목록에서 다시 선택하세요.'),btn('예약 목록',()=>open(owner)));return;
-    }
-    if(op==='edit'){edit({...target,...changes},close);return;}
-    const ticket=page;
-    body.append(node('h2',target.name),node('small',target.workspace+' · '+cadence(target)),node('p',target.prompt,'scheduleInfo'),
-     node('p',op==='delete'?'예약과 실행 이력을 목록에서 삭제합니다. 작업 공간 파일은 유지됩니다.':'이 예약을 '+action+'할까요?'),
-     group(btn('취소',close),btn('예약 '+action,async()=>{
-      await write('schedule_'+op,{id:target.id,rev:target.rev});
-      if(ticket!==page)return;
-      if(op==='delete')open(owner);else historyPage(target.id,'변경을 저장했습니다.');
-     },op==='delete'?'danger':'primary')));
-   });
-  }));
+    card.append(button('전체 이력',()=>historyPage(s.id)),status);
+    return;
+   }
+   let turn=draft.turn;
+   if(!turn&&['result','log'].includes(op))turn=(await api('schedule_history',{id:s.id})).runs[0]?.turn;
+   if(!turn)throw Error('확인할 실행 회차가 없습니다.');
+   const {run,due,files}=await api('schedule_result',{id:s.id,turn});
+   if(!here())return;
+   if(op==='result'){
+    card.replaceChildren(node('strong',s.name+' · '+labels[run.state]),node('small',time(due,s.zone)));
+    showResult(card,s,run,files,()=>detail(s.id,turn));
+    if(!run.answer&&!files.length)card.append(node('span','아직 결과가 없습니다.'));
+    card.append(group(button('실행 상세',()=>detail(s.id,turn)),
+      button('실행 로그',()=>log(run,{name:s.name,zone:s.zone,result:()=>detail(s.id,turn)})),
+      button('새로고침',inspect)),status);
+    return;
+   }
+   if(op==='log'){log(run,{name:s.name,zone:s.zone,result:()=>detail(s.id,turn)});return;}
+   if(op==='continue'){
+    const next=await api('schedule_continue',{id:s.id,turn,request:row.id});
+    if(here())await follow(next);
+    return;
+   }
+   if(op==='cancel'&&(!active.has(run.state)||run.state==='unknown')||op==='acknowledge'&&run.state!=='unknown'){
+    throw Error('실행 상태가 바뀌었습니다. 회차를 다시 확인해 주세요.');
+   }
+   card.replaceChildren(node('strong',s.name),node('span',time(due,s.zone)+' · '+labels[run.state]),
+    node('span',op==='cancel'?'이 회차만 중지합니다. 이후 예약은 유지됩니다.':'실제 결과를 확인했다면 다음 예약 실행을 허용합니다.'),
+    group(button('취소',initial),button(action,async()=>{
+     await api(op,{chat:run.chat,id:turn});
+     card.replaceChildren(node('strong',op==='cancel'?'실행 중지를 요청했습니다.':'결과 확인을 기록했습니다.'),button('실행 결과',()=>detail(s.id,turn)),status);
+     refresh();
+    },'danger')),status);
+  }
+  function initial(){
+   const mutation=Object.hasOwn(receipts,op);
+   status.textContent='';
+   card.replaceChildren(node('strong',mutation?'예약 '+action+' 제안':action));
+   if(typeof draft.name==='string')card.append(node('span',draft.name));
+   if(mutation)card.append(node('small','작업과 실행 권한을 확인한 뒤 채팅에서 적용할 수 있습니다.'));
+   card.append(button(mutation?'예약 검토':action,mutation?review:inspect),status);
+  }
+  if(row.scheduleReceipt)receipt(row.scheduleReceipt);else initial();
   code.closest('.codeBlock').replaceWith(card);
  }
  return {open,back,sync,proposal};

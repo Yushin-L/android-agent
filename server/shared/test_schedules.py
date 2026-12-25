@@ -48,6 +48,88 @@ class Schedules(unittest.TestCase):
     def history(self):
         return self.call("schedule_history", id=self.key)["runs"]
 
+    def chat_source(self, draft):
+        source, chat = uid(), uid()
+        self.call("chat", id=chat, space=self.space, title="test")
+        with transaction(self.db) as db:
+            db.execute("""INSERT INTO turns(id,chat,host,origin,prompt,answer,state,stamp)
+                          VALUES(?,?,'web','web','q',?,'completed',?)""",
+                       (source, chat, "검토해 주세요.\n```schedule\n" + json.dumps(draft) + "\n```", self.now))
+        return dict(chatTurn=source, space=self.space)
+
+    def test_chat_create_and_run_once_with_durable_receipt(self):
+        source = self.chat_source(dict(op="create",name="Daily",prompt="report",repeat="daily",clock="10:00",
+                                       policy=dict(network="domains",domains=["api.example.org"],credentials=["fixture"],
+                                                   directories=["news"],files="edit"),runNow=True))
+        preview = self.call("schedule_preview",**source)
+        self.assertEqual(preview["schedule"]["next_at"], self.slot)
+        self.assertTrue(preview["runNow"])
+        self.assertEqual(self.call("schedule_list")["schedules"], [])
+        with self.assertRaises(Error):
+            self.call("schedule_create",role="phone",**source)
+        with self.assertRaises(Error):
+            self.call("schedule_run",**source)
+        with patch("store.time.time", return_value=self.now), transaction(self.db) as db:
+            result = dispatch(db, "phone", dict(action="schedule_create",**source), True)
+        # Client-supplied fields must never replace the reviewed message.
+        self.assertEqual(self.call("schedule_create",policy=dict(files="full"),**source), result)
+        self.assertEqual(self.call("schedule_preview",**source), result)
+        receipt = result["receipt"]
+        self.assertEqual(receipt["id"], source["chatTurn"])
+        self.assertEqual(len(self.call("schedule_history",id=receipt["id"])["runs"]),1)
+        data = self.call("schedule_result",id=receipt["id"],turn=receipt["turn"])
+        self.assertEqual(data["policy"],preview["schedule"]["policy"])
+        self.assertEqual(data["policy"]["files"],"edit")
+        self.assertEqual(data["schedule"]["next_at"],self.slot)
+
+    def test_chat_one_time_override_and_edit(self):
+        initial = self.create(policy=dict(network="internet",credentials=["fixture"],browser=True,minutes=20))
+        source = self.chat_source(dict(op="run",id=self.key,rev=1,policy=dict(minutes=30,files="full")))
+        run = self.call("schedule_run",**source)["receipt"]
+        data = self.call("schedule_result",id=self.key,turn=run["turn"])
+        self.assertEqual(data["policy"]["minutes"],30)
+        self.assertEqual(data["schedule"],initial)
+        with transaction(self.db) as db:
+            guide = schedules.guide(db,self.space,self.now)
+            self.assertIn(run["turn"],guide)
+            self.assertIn("runNow",guide)
+            self.assertIn("fixture",guide)
+        edit = self.chat_source(dict(op="edit",id=self.key,rev=1,policy=dict(calls=50),runNow=True))
+        with self.assertRaises(Error):
+            self.call("schedule_edit",**edit)
+        self.assertEqual(self.call("schedule_history",id=self.key)["schedule"],initial)
+        self.call("cancel",chat=data["run"]["chat"],id=run["turn"])
+        with patch("schedules.queue",side_effect=Error(409,"fixture")),self.assertRaises(Error):
+            self.call("schedule_edit",**edit)
+        self.assertEqual(self.call("schedule_history",id=self.key)["schedule"],initial)
+        updated = self.call("schedule_edit",**edit)["receipt"]
+        data = self.call("schedule_result",id=self.key,turn=updated["turn"])
+        self.assertEqual(data["policy"],dict(initial["policy"],calls=50))
+        self.assertEqual(data["schedule"]["rev"],2)
+        self.assertEqual(data["schedule"]["prompt"],initial["prompt"])
+        self.assertEqual(self.call("schedule_edit",**edit)["receipt"],updated)
+        self.assertEqual(len(self.history()),2)
+
+    def test_chat_requires_matching_space_revision_and_supported_fields(self):
+        self.create()
+        other = uid()
+        self.call("space",id=other,title="other")
+        source = self.chat_source(dict(op="edit",id=self.key,rev=1,policy=dict(minutes=45)))
+        with self.assertRaises(Error):
+            self.call("schedule_preview",chatTurn=source["chatTurn"],space=other)
+        bad = self.chat_source(dict(op="edit",id=self.key,rev=1,policy=dict(domains=["*"],network="domains")))
+        with self.assertRaises(Error):
+            self.call("schedule_preview",**bad)
+        self.call("schedule_preview",**source)
+        for rev, op in enumerate(("pause","resume","delete"),1):
+            request=self.chat_source(dict(op=op,id=self.key,rev=rev))
+            result=self.call("schedule_"+op,**request)
+            self.assertEqual(result["receipt"]["op"],op)
+            if rev==1:
+                with self.assertRaises(Error):
+                    self.call("schedule_edit",**source)
+        self.assertEqual(self.call("schedule_list")["schedules"],[])
+
     def test_permissions_survive_edit_and_restart_per_occurrence(self):
         selected = dict(network="domains", domains=["API.Example.org"], credentials=["sample"],
                         files="edit", directories=["reports"], minutes=30, calls=50)

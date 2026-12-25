@@ -150,7 +150,7 @@ with transaction(db) as conn:
   });
   await phone.goto(url+'?client=android84&schedules=1&scheduleId='+s.id+'&scheduleRun='+run.turn);
   await phone.locator('#scheduleBody').getByText('뉴스 3건').waitFor();
-  await phone.evaluate(()=>{
+  const bridge=()=>phone.evaluate(()=>{
    const channel=new MessageChannel();
    channel.port1.onmessage=async({data})=>{
     const {id,action,fields}=JSON.parse(data);
@@ -159,6 +159,7 @@ with transaction(db) as conn:
    };
    window.postMessage('android-agent-settings',location.origin,[channel.port2]);
   });
+  await bridge();
   const tap=name=>phone.getByRole('button',{name,exact:true}).click();
   await tap('실행 로그');
   await phone.locator('.runMeta').getByText(/fixture/).waitFor();
@@ -194,7 +195,7 @@ with transaction(db) as conn:
   await phone.getByRole('button',{name:'재개',exact:true}).waitFor();
   assert.equal((await api('schedule_list')).schedules[0].enabled,0);
   await tap('재개');await phone.getByRole('button',{name:'일시 정지',exact:true}).waitFor();
-  await phone.close();
+  await phone.goto('about:blank');
   console.log('PASS paired phone deep link, report, synchronized read and native pause/resume bridge');
   if(await body.getByText('새로고침').isVisible())await click('새로고침');
   await click('보고서 열기');
@@ -254,7 +255,7 @@ with transaction(db) as conn:
   page.once('dialog',d=>d.accept());await click('삭제');await body.getByText('표시할 예약이 없습니다.').waitFor();
   await page.click('#scheduleClose');await page.click('#navClose');
   const proposal=randomUUID();
-  const draft={op:'create',policy:{network:'internet',browser:true},name:'뉴스 초안',prompt:'IT 뉴스 HTML',clock:'10:00',repeat:'daily',zone:'Asia/Seoul'};
+  const draft={op:'create',policy:{network:'internet',browser:true,credentials:['fixture'],files:'edit',directories:['reports'],minutes:30,calls:50},name:'뉴스 초안',prompt:'IT 뉴스 HTML',clock:'10:00',repeat:'daily',zone:'Asia/Seoul'};
   const fence=String.fromCharCode(96).repeat(3);
   execFileSync('python3',['-c',`
 import sys
@@ -267,15 +268,91 @@ with transaction(sys.argv[1]) as db:
   const denied=await page.request.post(url+'api',{headers:{Origin:keys.origin},data:{action:'execution_log',chat,id:proposal}});
   assert.equal(denied.status(),404);
   console.log('PASS scheduled logs only, live updates, Android width, expanded receipt preserved, chat log denied');
-  await click('예약 검토');await click('취소');
+  await click('예약 검토');
+  const cards=page.locator('#messages .scheduleDraft');
+  await cards.getByText(/저장할 권한.*fixture.*30분/).waitFor();
+  assert(!await page.locator('#schedulePanel').isVisible());
+  await click('취소');
   assert.equal((await api('schedule_list')).schedules.length,0);
   await click('예약 검토');await click('예약 등록');
-  await page.getByText('예약을 등록했습니다.').waitFor();
+  await cards.getByText('뉴스 초안 · 등록했습니다.').waitFor();
   const created=(await api('schedule_list')).schedules[0];
   assert.equal(created.id,proposal);
-  assert.equal(created.policy.network,'search');
-  assert.equal(created.policy.browser,false);
+  assert.equal(created.policy.network,'internet');
+  assert.equal(created.policy.browser,true);
+  assert.deepEqual(created.policy.credentials,['fixture']);
+  assert(await cards.evaluate(card=>card.scrollWidth<=card.clientWidth));
   console.log('PASS chat proposal, cancel without saving and explicit registration');
+  await page.reload();
+  await cards.getByText('뉴스 초안 · 등록했습니다.').waitFor();
+  async function suggest(data,view=page){
+   const id=randomUUID();
+   execFileSync('python3',['-c',`
+import sys
+from store import transaction
+with transaction(sys.argv[1]) as db:
+ db.execute("INSERT INTO turns(id,chat,host,origin,prompt,answer,state,stamp) VALUES(?,?,'web','web','예약 처리',?,'completed',2)",sys.argv[2:])
+`,keys.db,id,chat,fence+'schedule\n'+JSON.stringify(data)+'\n'+fence]);
+   await view.evaluate(()=>refresh());
+   const card=view.locator('#messages .scheduleDraft').last();
+   await view.waitForFunction(id=>rows.has(id),id);
+   return card;
+  }
+  const press=(card,name)=>card.getByRole('button',{name,exact:true}).click();
+  let c=await suggest({op:'edit',id:proposal,rev:1,policy:{calls:40},runNow:true});
+  await press(c,'예약 검토');
+  await c.getByText(/저장할 권한.*fixture.*40회/).waitFor();
+  await press(c,'변경 저장 후 바로 실행');
+  await c.getByText('즉시 실행도 접수했습니다.').waitFor();
+  const updated=await api('schedule_history',{id:proposal});
+  assert.equal(updated.schedule.policy.calls,40);
+  assert.equal(updated.runs.length,1);
+  const first=updated.runs[0];
+  c=await suggest({op:'cancel',id:proposal,turn:first.turn});
+  await press(c,'실행 중지');
+  await press(c,'실행 중지');
+  await c.getByText('실행 중지를 요청했습니다.').waitFor();
+  assert.equal((await api('schedule_result',{id:proposal,turn:first.turn})).run.state,'cancelled');
+  c=await suggest({op:'run',id:proposal,rev:2,policy:{network:'search',minutes:5}});
+  await press(c,'예약 검토');
+  await c.getByText(/이번 실행 권한.*인증정보 없음.*5분/).waitFor();
+  await press(c,'지금 실행');
+  await c.getByText(/즉시 실행을 접수했습니다/).waitFor();
+  const latest=await api('schedule_history',{id:proposal});
+  assert.equal(latest.runs.length,2);
+  assert.equal(latest.schedule.policy.minutes,30);
+  assert.equal((await api('schedule_result',{id:proposal,turn:latest.runs[0].turn})).policy.minutes,5);
+  c=await suggest({op:'history',id:proposal});
+  await press(c,'실행 이력');
+  await c.getByText('전체 이력').waitFor();
+  c=await suggest({op:'result',id:proposal});
+  await press(c,'실행 결과');
+  await c.getByText('실행 상세').waitFor();
+  c=await suggest({op:'edit',id:proposal,rev:1,policy:{files:'full'}});
+  await press(c,'예약 검토');
+  await c.getByText(/예약이 변경됐습니다/).waitFor();
+  assert(!await page.locator('#schedulePanel').isVisible());
+  console.log('PASS inline permission review, persistent receipts, save and run, cancel, one-off overrides, history and stale proposals');
+  c=await suggest({op:'edit',id:proposal,rev:2,policy:{credentials:['missing']}});
+  await press(c,'예약 검토');
+  await c.getByText(/등록 또는 연결을 확인/).waitFor();
+  assert(await c.getByRole('button',{name:'변경 저장',exact:true}).isDisabled());
+  await phone.goto(url+'?client=android84&schedules=1&chat='+chat);
+  await bridge();
+  await phone.locator('#messages .scheduleDraft').first().waitFor();
+  c=await suggest({op:'edit',id:proposal,rev:2,policy:{network:'search',minutes:15}},phone);
+  await press(c,'예약 검토');
+  await c.getByText(/저장할 권한.*인증정보 없음.*15분/).waitFor();
+  assert(await c.evaluate(card=>card.scrollWidth<=card.clientWidth));
+  await press(c,'변경 저장');
+  await c.getByText('뉴스 초안 · 수정했습니다.').waitFor();
+  const changed=(await api('schedule_history',{id:proposal})).schedule;
+  assert.equal(changed.policy.network,'search');
+  assert.equal(changed.policy.browser,false);
+  assert.deepEqual(changed.policy.credentials,[]);
+  assert.equal(changed.policy.minutes,15);
+  assert.equal(changed.policy.files,'edit');
+  console.log('PASS unregistered alias blocked and Android chat confirmation via native bridge');
   assert.deepEqual(errors,[]);
   console.log('PASS CRUD, manual run, report safety, history handoff, draft, keyboard, 360px dark mobile form');
  }finally{controller.close();await browser?.close();fixture.kill();}

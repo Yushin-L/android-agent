@@ -1,6 +1,6 @@
 # Android app
 
-제품 소스의 빌드 진입점이다. GUI 작업 공간·FreeHand 세션·지속 연결·네이티브 화면을 포함한다. 이 브랜치의 후보는 [0.43.15-freehand / versionCode 108](https://github.com/Yushin-L/android-agent/issues/149)이다. [배포 및 검증 #62](https://github.com/Yushin-L/android-agent/issues/62#issuecomment-7554726723). 공유 웹의 **설정 → 휴대폰 연결**에서 발급받은 6자리 코드를 앱의 **설정 → 서버 연결 → 휴대폰 연결**에 입력한다. [공유 서버 연결 안내](../server/shared/README.md). 피드백과 스킬 저장소는 기존 서버 인증을 함께 사용한다. **설정 → 인증정보**에서 웹과 폰에서 함께 사용할 토큰을 등록한다. 대화에서 `/credential`로 같은 등록 화면을 연다. 기존 폰에만 있는 키는 항목별로 이전하거나 삭제할 수 있다. 캘린더 변경은 아래 절과 [#45](https://github.com/Yushin-L/android-agent/issues/45)를 따르며, 0.11.1 기준 기능·검증 현황은 [기준선 정리 #44](https://github.com/Yushin-L/android-agent/issues/44)를 따른다. 0.43.7부터 사용자 파일·폴더 첨부와 양방향 동기화의 50 MiB 상한을 제거했다. 아래 버전별 절은 당시 변경 기록이다.
+제품 소스의 빌드 진입점이다. GUI 작업 공간·FreeHand 세션·지속 연결·네이티브 화면을 포함한다. 이 브랜치의 후보는 [0.43.16-freehand / versionCode 109](https://github.com/Yushin-L/android-agent/issues/149)이다. [배포 및 검증 #62](https://github.com/Yushin-L/android-agent/issues/62#issuecomment-7554726723). 공유 웹의 **설정 → 휴대폰 연결**에서 발급받은 6자리 코드를 앱의 **설정 → 서버 연결 → 휴대폰 연결**에 입력한다. [공유 서버 연결 안내](../server/shared/README.md). 피드백과 스킬 저장소는 기존 서버 인증을 함께 사용한다. **설정 → 인증정보**에서 웹과 폰에서 함께 사용할 토큰을 등록한다. 대화에서 `/credential`로 같은 등록 화면을 연다. 기존 폰에만 있는 키는 항목별로 이전하거나 삭제할 수 있다. 캘린더 변경은 아래 절과 [#45](https://github.com/Yushin-L/android-agent/issues/45)를 따르며, 0.11.1 기준 기능·검증 현황은 [기준선 정리 #44](https://github.com/Yushin-L/android-agent/issues/44)를 따른다. 0.43.7부터 사용자 파일·폴더 첨부와 양방향 동기화의 50 MiB 상한을 제거했다. 아래 버전별 절은 당시 변경 기록이다.
 진행과 완료 증거: https://github.com/Yushin-L/android-agent/milestone/3
 
 페어링한 서버에 같은 계정을 연결하려면 [휴대폰에서 웹용 ChatGPT 계정 연결](../server/shared/README.md#휴대폰에서-웹용-chatgpt-계정-연결)을 따른다. 앱의 **웹 계정 연결**에서 서버와 확인 번호를 대조하고 별도로 승인한다.
@@ -37,7 +37,7 @@ PYTHONPATH=server/shared python3.11 app/tests/isolated_bionic.py
 - 첫 폰 턴의 진단이 별도 UID, 앱 데이터 디렉터리 열기 차단, 직접 IPv4·IPv6 소켓 생성 차단, 파이프와 파일 작업을 확인한다. 성공 표시는 `PASS_ISOLATED_UID_FILES_NETWORK`다. 진단에 실패하면 셸을 실행하지 않는다.
 - 명령마다 새로운 격리 서비스를 사용한다. 지원하는 문법은 인용, 환경변수, 파이프, 파일 리디렉션, `&&`, `||`, 순차 실행이다. `python3`은 CPython을 사용한다. `curl`은 urllib3로 구현한 일부 옵션을, `git`은 Dulwich CLI를 지원한다. GNU Bash 전체 문법, 네이티브 패키지 설치, Git 훅은 지원하지 않는다.
 - `/work`는 현재 작업 공간의 가상 파일 시스템이다. 파일을 처음 읽을 때 내용을 가져온다. 변경 사항은 명령 종료 시 파일별로 저장한다. 동시에 바뀐 파일은 덮어쓰지 않는다. 중단 시 일부 변경이나 외부 요청이 이미 반영될 수 있다. 결과를 확인한 뒤 다시 실행한다. 이 후보는 메모리 사용량을 고려해 트리 2만 항목, 파일당 64 MiB, 최대 540초를 적용한다. 기존 앱 파일 업로드 제한은 그대로다.
-- 수동 승인과 자동 심사에서 셸 네트워크는 꺼져 있다. 전체 허용에서만 공인 IPv4의 TCP 443 연결을 중계한다. `fh-env NAME SCRIPT`는 활성 공유 폰 턴과 실험용 인증정보 서비스의 `ANDROID_ISOLATED_SHELL=1`이 필요하다. 키의 원문이 그 명령에 노출되며 등록 도메인 밖 전송도 가능하다. 출력 마스킹은 악의적인 스크립트의 유출을 막지 못한다. 시험에는 가짜 키를 사용한다. Calendar OAuth는 기존 도구로 처리한다.
+- 일반 대화의 격리 셸은 작업 공간 경계를 유지하며 공인 IPv4의 TCP 443 연결을 중계한다. 기존 자동 심사와 전체 허용은 같은 기본 동작으로 통합된다. `/permissions`에서 ‘명령 실행 전 확인’을 켜면 셸 명령과 새 외부 작업에 승인을 요청한다. 기존 수동 승인과 기억한 범위는 유지한다. 예약 작업은 개별 실행 권한을 따른다. `fh-env NAME SCRIPT`는 활성 공유 폰 턴과 실험용 인증정보 서비스의 `ANDROID_ISOLATED_SHELL=1`이 필요하다. 키의 원문이 그 명령에 노출되며 등록 도메인 밖 전송도 가능하다. 출력 마스킹은 악의적인 스크립트의 유출을 막지 못한다. 시험에는 가짜 키를 사용한다. Calendar OAuth는 기존 도구로 처리한다.
 - 복귀할 때는 인증정보 서비스의 실험 변수를 제거하고 `M18_ISOLATED` 없이 빌드한다. 이전 APK와 동일한 서명 및 업데이트 버전 규칙을 지킨다.
 
 ## 기존 진단 앱과 업데이트

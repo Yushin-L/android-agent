@@ -26,8 +26,8 @@ else:
 
 GUIDE = """Android isolated shell preview. Use relative paths under /work. Supports pipes,
 redirects, variable expansion, && and ||, python3 -c or scripts, a curl subset and git via Dulwich.
-No arbitrary native executables. Use fh-call for device operations. HTTPS and fh-env NAME SCRIPT
-require full mode. Use only user-authorized services. Select an API key by credentials/list name,
+No arbitrary native executables. Use fh-call for device operations. The app brokers public HTTPS on port 443.
+Use fh-env NAME SCRIPT only when the shared credential broker is enabled. Use only user-authorized services. Select an API key by credentials/list name,
 refer to its bashVariable without printing or saving it. Keep Calendar on network.http/request.
 Do not repeat writes if disconnected or cancelled. Files persist when the worker reports its changes."""
 DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW

@@ -465,9 +465,7 @@ public final class AgentService extends Service implements AppServerConnection.L
                 throw new IOException("ISOLATED_WORKSPACE_MISMATCH");
             boolean network=params.getBoolean("network");
             String name=params.getString("name");
-            if(network&&!policy.mode(owner).equals("full"))throw new IOException("ISOLATED_NETWORK_DISABLED");
-            java.util.function.BooleanSupplier stop=()->destroyed||sessions.toolCancelled(id,turn)||
-                    (network&&!policy.mode(owner).equals("full"));
+            java.util.function.BooleanSupplier stop=()->destroyed||sessions.toolCancelled(id,turn);
             JSONObject env=new JSONObject();
             if(!name.isEmpty()){
                 if(!network||stop.getAsBoolean()||!name.matches("[a-z][a-z0-9._-]{0,63}"))

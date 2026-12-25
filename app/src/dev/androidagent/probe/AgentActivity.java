@@ -514,7 +514,7 @@ public class AgentActivity extends Activity {
         if(suggestions==null||input==null)return;
         suggestions.removeAllViews();String value=input.getText().toString();
         if(value.startsWith("/")){
-            String[] commands={"/new","/resume","/model","/permissions","/compact","/delete","/status","/help"},labels={"새 대화 시작","이전 대화 이어가기","모델·추론 강도 선택","셸 승인 방식 선택","이 기기의 대화 문맥 압축","현재 대화 삭제","대화 상태","명령 목록"};
+            String[] commands={"/new","/resume","/model","/permissions","/compact","/delete","/status","/help"},labels={"새 대화 시작","이전 대화 이어가기","모델·추론 강도 선택","명령 실행 전 확인 설정","이 기기의 대화 문맥 압축","현재 대화 삭제","대화 상태","명령 목록"};
             for(int i=0;i<commands.length;i++){final String command=commands[i];if(command.startsWith(value)&&!command.equals(value)){
                 Button choice=button(suggestions,command+"  ·  "+labels[i],()->{input.setText(command);input.setSelection(command.length());input.requestFocus();});choice.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
             }}
@@ -926,7 +926,7 @@ public class AgentActivity extends Activity {
         Button row=button(body,"",()->{settingsPage=page;render();});row.setTextSize(17);row.setTypeface(regular);row.setTextColor(ink);row.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);row.setPadding(dp(16),dp(16),dp(16),dp(16));row.setMinHeight(dp(80));row.setSingleLine(false);row.setLineSpacing(0,1.2f);
         LinearLayout.LayoutParams space=new LinearLayout.LayoutParams(-1,-2);space.bottomMargin=dp(8);row.setLayoutParams(space);settingsRowText(row,title,summary);return row;
     }
-    private String settingsTitle(){switch(settingsPage){case "account":return "계정";case "background":return "백그라운드와 알림";case "web":case "feedback":case "skills":settingsPage="servers";case "servers":return "서버 연결";case "credentials":return "인증정보";case "about":return "앱 정보와 업데이트";case "permissions":return "쓰레드 승인 방식";default:settingsPage="";return "설정";}}
+    private String settingsTitle(){switch(settingsPage){case "account":return "계정";case "background":return "백그라운드와 알림";case "web":case "feedback":case "skills":settingsPage="servers";case "servers":return "서버 연결";case "credentials":return "인증정보";case "about":return "앱 정보와 업데이트";case "permissions":return "작업 공간 실행 설정";default:settingsPage="";return "설정";}}
     private void settings(){
         String title=settingsTitle();
         Button back=button(body,settingsPage.isEmpty()?(settingsReturn.equals("chat")?"대화로 돌아가기":"쓰레드 목록으로 돌아가기"):"설정으로 돌아가기",this::settingsBack);back.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
@@ -951,7 +951,7 @@ public class AgentActivity extends Activity {
             settingsSection("기기");
             button(body,"홈에 대화 위젯 추가",this::pinWidget);
             button(body,"앱 열기",this::showApps);
-            if(service.policy!=null&&!workspace.isEmpty())try{JSONObject current=service.store.get(workspace);settingsSection("현재 쓰레드 · "+current.optString("name",""));settingsRow("permissions","승인 방식",policyName(service.policy.mode(workspace))+" · 이 쓰레드에만 적용");}catch(Exception ignored){}
+            if(service.policy!=null&&!workspace.isEmpty())try{JSONObject current=service.store.get(workspace);settingsSection("현재 쓰레드 · "+current.optString("name",""));settingsRow("permissions","실행 설정",policyName(service.policy.mode(workspace))+" · 이 쓰레드에만 적용");}catch(Exception ignored){}
         }else if(page.equals("account"))settingsAccount();
         else if(page.equals("background"))settingsBackground();
         else if(page.equals("servers"))settingsServers();
@@ -1074,9 +1074,11 @@ public class AgentActivity extends Activity {
     }
     private void settingsPermissions(){
         if(service.policy!=null){
-body.addView(text("이 쓰레드의 대화에 적용됩니다. /permissions로도 변경할 수 있습니다.",17));body.addView(text("FreeHand의 자동 모드는 작업 공간 샌드박스 안에서 실행합니다. 전체 허용은 일반 셸 승인 확인을 생략합니다. 모든 모드에서 셸을 사용할 수 있습니다.",14));
-            if(!workspace.isEmpty())try{JSONObject current=service.policy.describe(workspace);body.addView(text("현재 쓰레드 · "+policyName(current.getString("mode")),17));button(body,"이 쓰레드 승인 방식",()->choosePolicy(workspace));button(body,"기억한 허용 범위 확인·철회",this::policyScopes);}catch(Exception ignored){}
-            body.addView(text("변경은 다음 턴부터 적용됩니다. 자동 심사·전체 허용에서는 HTTP·Intent의 추가 앱 승인을 생략합니다. Android 권한·백그라운드 화면 열기·피드백 전송 확인은 별도입니다.",14));
+            if(!workspace.isEmpty()){
+                button(body,policyName(service.policy.mode(workspace)),()->choosePolicy(workspace));
+                button(body,"기억한 허용 범위 확인·철회",this::policyScopes);
+            }
+            body.addView(text("설정은 이 작업 공간의 다음 요청부터 적용됩니다. 예약 작업 권한과 Android 시스템 권한은 별도입니다.",14));
         }
     }
     private void settingsAbout(){
@@ -1090,10 +1092,22 @@ body.addView(text("이 쓰레드의 대화에 적용됩니다. /permissions로�
         diagnostics.setVisibility(settingsDiagnostics?View.VISIBLE:View.GONE);
         if(Build.VERSION.SDK_INT>=30)toggle.setStateDescription(settingsDiagnostics?"펼쳐짐":"접힘");toggle.setOnClickListener(v->{settingsDiagnostics=!settingsDiagnostics;diagnostics.setVisibility(settingsDiagnostics?View.VISIBLE:View.GONE);toggle.setText(settingsDiagnostics?"진단 정보 접기":"진단 정보 보기");if(Build.VERSION.SDK_INT>=30)toggle.setStateDescription(settingsDiagnostics?"펼쳐짐":"접힘");});
     }
-    private static String policyName(String mode){return mode.equals("full")?"전체 허용":mode.equals("manual")?"직접 확인":"자동 심사";}
-    private void choosePolicy(String owner){if(owner.isEmpty())return;final String target=owner;
-        String[] labels={"자동 · 작업 공간 샌드박스에서 실행","전체 허용 · 일반 승인 없이 실행","직접 확인 · 필요한 승인을 직접 결정"};
-        new AlertDialog.Builder(this).setTitle("쓰레드 승인 방식").setItems(labels,(d,n)->{String mode=new String[]{"auto_review","full","manual"}[n];service.submit(()->service.setPolicy(target,mode),e->{toast(e==null?"저장했습니다. 다음 턴부터 적용됩니다":"승인 방식 저장 실패");render();});}).setNegativeButton("닫기",null).show();
+    private static String policyName(String mode){return "manual".equals(mode)?"명령 실행 전 확인 켜짐":"명령 실행 전 확인 꺼짐";}
+    private void choosePolicy(String owner){
+        if(owner.isEmpty())return;
+        Switch toggle=new Switch(this);
+        toggle.setText("명령 실행 전 확인");
+        toggle.setPadding(dp(24),dp(12),dp(24),dp(12));
+        toggle.setChecked("manual".equals(service.policy.mode(owner)));
+        new AlertDialog.Builder(this).setTitle("작업 공간 실행 설정")
+            .setMessage("켜면 셸 명령과 새 외부 작업을 실행하기 전에 확인합니다. 격리 셸은 현재 작업 공간의 파일을 외부 HTTPS로 전송할 수 있습니다.")
+            .setView(toggle).setPositiveButton("저장",(dialog,which)->{
+                String mode=toggle.isChecked()?"manual":"automatic";
+                service.submit(()->service.setPolicy(owner,mode),error->{
+                    toast(error==null?"다음 요청부터 적용됩니다":"실행 설정 저장 실패");
+                    render();
+                });
+            }).setNegativeButton("취소",null).show();
     }
     private void policyScopes(){try{final String owner=workspace;JSONArray scopes=service.policy.describe(owner).getJSONArray("scopes");StringBuilder text=new StringBuilder();for(int i=0;i<scopes.length();i++)text.append(scopes.getString(i)).append("\n\n");new AlertDialog.Builder(this).setTitle("이 쓰레드의 허용 범위").setMessage(text.length()==0?"기억한 범위가 없습니다. 실행 요청에서 범위 기억하기를 선택할 수 있습니다.":text.toString()).setPositiveButton("닫기",null).setNegativeButton("모두 철회",(d,n)->service.submit(()->service.revokePolicy(owner),e->{toast(e==null?"허용 범위를 철회했습니다":"철회 실패");render();})).show();}catch(Exception e){toast("허용 범위를 읽지 못했습니다");}}
     private void showWidgetRequests(){try{

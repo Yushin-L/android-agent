@@ -112,7 +112,7 @@ class Conversation:
                 if os.environ.get("FREEHAND_ISOLATED_SHELL") == "1":
                     from isolated import GUIDE
                     agent.prompt = agent.prompt.replace("Use only shared credentials via network.http/request.",
-                        "For authorized API requests use fh-env in full mode or network.http/request.")
+                        "For authorized API requests use network.http/request or fh-env when enabled.")
                 else:
                     from phone_shell import GUIDE
 

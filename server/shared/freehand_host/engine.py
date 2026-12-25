@@ -496,16 +496,11 @@ class HostAgent(Agent):
         session.event("item/started", self.turn, item=item)
         if session.host.android:
             policy = self.request.get("sandboxPolicy")
-            if not policy or policy.get("type") not in ("workspaceWrite", "dangerFullAccess"):
-                raise ValueError("Missing Android shell policy")
-            if policy["type"] == "workspaceWrite" and not android_workspace_matches(
-                session.cwd, policy.get("writableRoots")
-            ):
+            if not policy or policy.get("type") != "workspaceWrite":
+                raise ValueError("Missing Android workspace policy")
+            if not android_workspace_matches(session.cwd, policy.get("writableRoots")):
                 raise ValueError("Workspace mismatch")
-            if (
-                self.request.get("approvalPolicy") != "never"
-                and self.request.get("approvalsReviewer") != "auto_review"
-            ):
+            if self.request.get("approvalPolicy") != "never":
                 decision = session.host.request(
                     "item/commandExecution/requestApproval",
                     session.scope(self.turn, itemId=pid, command=cmd),
@@ -531,7 +526,8 @@ class HostAgent(Agent):
                 code, output = 1, f"Cannot open image: {exc}"
         elif session.host.android and os.environ.get("FREEHAND_ISOLATED_SHELL") == "1":
             from isolated import run
-            code, output = run(self, pid, cmd, timeout, policy["type"] == "dangerFullAccess")
+            network = not self.scheduled and policy.get("networkAccess") is True
+            code, output = run(self, pid, cmd, timeout, network)
         else:
             shared = (self.policy.get("network") in ("domains", "internet") if self.scheduled
                       else session.options.get("permissions") == "shared")

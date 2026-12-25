@@ -112,9 +112,29 @@ with patch.object(engine, "run_command") as legacy, patch.object(isolated, "run"
     session.host.request.return_value={"decision":"accept"}
     assert "[exit 126]" in invoke()
     assert launch.call_args.args[-1] is False
-    agent.request={"approvalPolicy":"never","sandboxPolicy":{"type":"dangerFullAccess"}}
+    policy = agent.request["sandboxPolicy"]
+    policy["networkAccess"] = True
     assert "[exit 126]" in invoke()
     assert launch.call_args.args[-1] is True
+    session.host.request.reset_mock()
+    agent.request["approvalPolicy"] = "never"
+    assert "[exit 126]" in invoke()
+    assert launch.call_args.args[-1] is True
+    session.host.request.assert_not_called()
+    agent.scheduled = True
+    assert "[exit 126]" in invoke()
+    assert launch.call_args.args[-1] is False
+    agent.scheduled = False
+    launch.reset_mock()
+    for rejected in (dict(policy, writableRoots=[str(session.cwd.parent)]), {"type":"dangerFullAccess"}):
+        agent.request["sandboxPolicy"] = rejected
+        try:
+            invoke()
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("Invalid workspace accepted")
+    launch.assert_not_called()
     legacy.assert_not_called()
 """
         subprocess.run(

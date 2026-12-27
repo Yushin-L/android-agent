@@ -27,6 +27,9 @@ public final class AndroidRuntime {
             return new JSONObject(new String(out.toByteArray(),StandardCharsets.UTF_8)).getString("version");
         }catch(Exception e){return "unknown";}
     }
+    static boolean isolatedShell(Context context) {
+        return new File(context.getApplicationInfo().nativeLibraryDir,"libisolated.so").isFile();
+    }
     public Process start() throws Exception {
         Files.createDirectories(home.toPath());Files.createDirectories(workspace.toPath());
         StringBuilder pem=new StringBuilder();
@@ -45,6 +48,7 @@ public final class AndroidRuntime {
         env.put("PYTHONHOME",distribution.getAbsolutePath());
         env.put("FREEHAND_HOME",new File(root,"freehand-home").getAbsolutePath());
         env.put("FREEHAND_PLATFORM","android");
+        if(isolatedShell(context))env.put("FREEHAND_ISOLATED_SHELL","1");
         env.put("SHELL","/system/bin/sh");
         env.put("TMPDIR",context.getCacheDir().getAbsolutePath());env.put("PATH","/system/bin:/system/xbin");
         env.put("LD_LIBRARY_PATH",nativeDir);env.put("LANG","C.UTF-8");

@@ -312,9 +312,10 @@ final class SharedPhone {
     JSONObject credential(DeviceCapabilities.Call call,String action,JSONObject fields)throws Exception{
         JSONObject cfg=config.read();
         if(cfg==null)throw new IOException("SHARED_LINK_REQUIRED");
-        if(call!=null&&(action.equals("credential_list")||fields.optString("credential").equals("shared:google-calendar-personal"))){
+        boolean shell=action.equals("credential_phone_environment");
+        if(call!=null&&(shell||action.equals("credential_list")||fields.optString("credential").equals("shared:google-calendar-personal"))){
             fields.put("space",sharedSpace(cfg,call.workspace));
-            if(action.equals("credential_request")){
+            if(shell||action.equals("credential_request")){
                 // The shared turn and runner are private service state, never model arguments.
                 String mapping=journal.getString("chat:"+call.session,"");
                 for(java.util.Map.Entry<String,?> entry:journal.getAll().entrySet()){

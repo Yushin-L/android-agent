@@ -36,6 +36,19 @@ PY
 cp payload/freehand/{libfreehand,libpython3.14,libcrypto_python,libssl_python,libsqlite3_python}.so build/stage/lib/arm64-v8a/
 cp build/dex/classes.dex build/stage/
 (cd build/stage && zip -q -r ../probe-unsigned.apk classes.dex lib)
+if [ "${M18_ISOLATED:-0}" = 1 ]; then
+  # Keep the packaged interpreter and the host on the same revision.
+  python3 - <<'PYZIP'
+from pathlib import Path
+from zipfile import ZipFile, ZIP_STORED
+with ZipFile("payload/isolated.zip") as guest, ZipFile("build/probe-unsigned.apk", "a") as apk:
+    for source in Path("isolated").glob("*.py"):
+        assert guest.read(str(source)) == source.read_bytes(), source
+    for entry in guest.namelist():
+        assert entry.startswith(("isolated/", "lib/arm64-v8a/lib"))
+        apk.writestr(entry, guest.read(entry), ZIP_STORED)
+PYZIP
+fi
 if [ ! -f artifacts/debug.keystore ]; then
   keytool -genkeypair -keystore artifacts/debug.keystore -storepass android -keypass android -alias probe -dname 'CN=Android Agent Diagnostic' -keyalg RSA -keysize 2048 -validity 3650
 fi

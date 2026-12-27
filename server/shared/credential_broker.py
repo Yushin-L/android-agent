@@ -219,7 +219,21 @@ class Handler(BaseHTTPRequestHandler):
             named=data.get("credential") in (NAME,"shared:"+NAME)
             context=None
             scheduled = self.path == "/scheduled-turn"
-            if self.path == "/internal/bash-environment":
+            phone_shell = self.path == "/shared/credentials" and action == "credential_phone_environment"
+            phone_shell_enabled = os.environ.get("ANDROID_ISOLATED_SHELL") == "1"
+            if phone_shell:
+                check(phone_shell_enabled, "폰 격리 셸이 비활성 상태입니다.", 403)
+                check(set(data)=={"action","harness","name","space","turn","runner"}
+                      and data["harness"]=="freehand" and self.headers.get("Authorization")
+                      and isinstance(data["runner"],str) and data["runner"]
+                      and not self.headers.get("Origin") and not self.headers.get("Cookie"),
+                      "활성 폰 턴 권한이 필요합니다.",403)
+                scope=dict(calendar="phone",space=data["space"],turn=data["turn"],runner=data["runner"])
+                context=authorize(self.headers,scope)
+                check(context.get("phone") is True and context.get("turn")==data["turn"]
+                      and context.get("space")==data["space"] and "schedulePolicy" not in context,
+                      "폰 실행 권한을 확인하세요.",403)
+            elif self.path == "/internal/bash-environment":
                 scheduled = data.pop("scheduled", False) is True
                 check(self.client_address[0]=="127.0.0.1" and set(data)=={"turn","runner","name","space"},
                       "실행 권한이 없습니다.",403)
@@ -250,7 +264,7 @@ class Handler(BaseHTTPRequestHandler):
             if named and cal is None:
                 with closing(self.server.vault.connect()) as db:
                     named=not db.execute("SELECT 1 FROM credentials WHERE name=?",(NAME,)).fetchone()
-            if self.path=="/internal/bash-environment":
+            if phone_shell or self.path=="/internal/bash-environment":
                 result=self.server.vault.bash_environment(data["name"], policy)
             elif named:
                 check(context and context.get("turn") and action=="credential_request","캘린더 요청에는 활성 턴 권한이 필요합니다.",403)
@@ -266,6 +280,9 @@ class Handler(BaseHTTPRequestHandler):
                 result=self.server.vault.handle(action,data)
                 if action=="credential_list" and cal and context:
                     result["credentials"]=[r for r in result["credentials"] if r["name"]!=NAME]+[cal.metadata(context)]
+                if action=="credential_list" and context and context.get("phone") is True:
+                    # Metadata only. Each command must independently prove an active phone turn.
+                    result["phoneShellEnabled"] = phone_shell_enabled
             if policy is not None and action == "credential_list" and self.path != "/internal/bash-environment":
                 result["credentials"] = [r for r in result["credentials"] if r["name"] in policy["credentials"]]
             status = 200

@@ -12,7 +12,7 @@ public class SessionControllerTest {
     for(String feature:Arrays.asList("plugins","remote_plugin","apps","skill_mcp_dependency_install"))check(!p.getJSONObject("config").getBoolean("features."+feature));}
    if(method.equals("thread/start")){
     Set<String> tools=new HashSet<>();JSONArray specs=p.getJSONArray("dynamicTools");for(int i=0;i<specs.length();i++)tools.add(specs.getJSONObject(i).getString("name"));
-    check(tools.contains("device_capabilities")&&tools.contains("device_execute")&&!tools.contains("android_calendar")&&!tools.contains("android_clock")&&!tools.contains("android_clock_status"));check(!p.getString("developerInstructions").contains("calendar.events")&&!p.getString("developerInstructions").contains("android_clock"));check(p.getString("approvalsReviewer").equals("auto_review"));check(p.getJSONArray("environments").length()==1);check(p.getJSONObject("config").getBoolean("features.shell_tool"));check(p.getString("sandbox").equals("workspace-write"));check(p.getString("approvalPolicy").equals("on-request"));return new JSONObject().put("thread",new JSONObject().put("environments",new JSONArray()).put("id","s"+(++next)).put("turns",new JSONArray()));}
+    check(tools.contains("device_capabilities")&&tools.contains("device_execute")&&!tools.contains("android_calendar")&&!tools.contains("android_clock")&&!tools.contains("android_clock_status"));check(!p.getString("developerInstructions").contains("calendar.events")&&!p.getString("developerInstructions").contains("android_clock"));check(p.getString("approvalsReviewer").equals("user"));check(p.getJSONArray("environments").length()==1);check(p.getJSONObject("config").getBoolean("features.shell_tool"));check(p.getString("sandbox").equals("workspace-write"));check(p.getString("approvalPolicy").equals("never"));return new JSONObject().put("thread",new JSONObject().put("environments",new JSONArray()).put("id","s"+(++next)).put("turns",new JSONArray()));}
    String id=p.getString("threadId");
    if(method.equals("thread/resume"))return new JSONObject().put("thread",new JSONObject().put("environments",new JSONArray()).put("id",id).put("turns",new JSONArray().put(new JSONObject().put("items",new JSONArray().put(new JSONObject().put("id","old").put("type","agentMessage").put("text","Codex history"))))));
    if(method.equals("thread/compact/start")){
@@ -74,9 +74,15 @@ public class SessionControllerTest {
   c.notification("item/completed",new JSONObject().put("threadId",b).put("turnId","t-"+b).put("item",new JSONObject().put("id","clock-call").put("type","dynamicToolCall").put("tool","android_clock").put("success",true).put("contentItems",new JSONArray().put(new JSONObject().put("type","inputText").put("text","{\"clockActionId\":\"local-card-id\",\"status\":\"pending\"}")))));
   check(c.items(b).toString().contains("local-card-id"));
   JSONObject reviewEvent=new JSONObject().put("threadId",b).put("turnId","t-"+b).put("reviewId","review-1").put("review",new JSONObject().put("status","inProgress"));c.notification("item/autoApprovalReview/started",reviewEvent);check(c.items(b).toString().contains("autoApprovalReview"));reviewEvent.put("review",new JSONObject().put("status","denied").put("rationale","fixture denial"));c.notification("item/autoApprovalReview/completed",reviewEvent);check(c.items(b).toString().contains("fixture denial"));
-  c.policy(path->"auto_review");c.send(d,"auto review policy");check(w.last.getString("approvalPolicy").equals("on-request"));check(w.last.getString("approvalsReviewer").equals("auto_review"));check(w.last.getJSONObject("sandboxPolicy").getString("type").equals("workspaceWrite"));check(w.last.getJSONArray("environments").getJSONObject(0).getString("environmentId").equals("local"));
-  c.policy(path->"full");c.send(d,"full policy");check(w.last.getString("approvalPolicy").equals("never"));check(w.last.getString("approvalsReviewer").equals("user"));check(w.last.getJSONObject("sandboxPolicy").getString("type").equals("dangerFullAccess"));check(w.last.getJSONArray("environments").length()==1);
-  c.policy(path->"manual");c.send(d,"manual policy");check(w.last.getString("approvalsReviewer").equals("user"));check(w.last.getString("approvalPolicy").equals("on-request"));
+  for(String mode:new String[]{"automatic","manual"}){
+   c.policy(path->mode);c.send(d,mode+" policy");
+   check(w.last.getString("approvalPolicy").equals(mode.equals("manual")?"on-request":"never"));
+   check(w.last.getString("approvalsReviewer").equals("user"));
+   JSONObject sandbox=w.last.getJSONObject("sandboxPolicy");
+   check(sandbox.getString("type").equals("workspaceWrite")&&sandbox.getBoolean("networkAccess"));
+   check(sandbox.getJSONArray("writableRoots").length()==1);
+   check(sandbox.getJSONArray("writableRoots").getString(0).equals(w.last.getJSONArray("environments").getJSONObject(0).getString("cwd")));
+  }
   c.disconnected();check(!c.busy(b));c.load(b);check(c.items(b).getJSONObject(0).getString("text").equals("Codex history"));
   System.out.println("PASS per-session streaming, stale/child isolation, selected-turn interruption, three overlapping conversations, early completion, tool deduplication, Codex hydration");
  }

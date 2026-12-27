@@ -1,5 +1,7 @@
 # Android Agent
 
+[M18 · Android 격리 실행 환경 및 범용 셸 구축](https://github.com/Yushin-L/android-agent/milestone/19) · [단말 검증 #149](https://github.com/Yushin-L/android-agent/issues/149)
+
 [M17 · 예약 작업 실행 권한 및 자동화 고도화](https://github.com/Yushin-L/android-agent/milestone/18) · [권한 설정과 실행 규칙](server/shared/README.md) · [M15 · 작업 공간별 FreeHand 예약 작업](https://github.com/Yushin-L/android-agent/milestone/16)
 
 Android 휴대폰을 에이전트의 실제 작업 환경으로 사용하는 개인용 앱이다. [Codex 실행 파일을 제거한 M11 후보 #107](https://github.com/Yushin-L/android-agent/issues/107)에서 웹 입력은 Ubuntu의 FreeHand가, 폰 입력은 Android 앱 내부의 FreeHand가 실행한다. 공유 대화와 작업 공간을 유지하며 모델 추론은 원격으로 수행한다. [M11 실험 및 검증 기록](https://github.com/Yushin-L/android-agent/milestone/12) · [런타임 구성과 테스트](server/shared/freehand_host/README.md)

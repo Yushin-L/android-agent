@@ -142,11 +142,13 @@ Markdown·텍스트·코드·JSON, PNG/JPEG/WebP, PDF, CSV/TSV, XLSX, DOCX, PPTX
 
 ### 웹 에이전트에서 Bash로 키 사용
 
-웹이나 Android에서 **설정 → 인증정보**에 한 번 등록한 API 키는 모든 작업 공간의 웹 에이전트가 바로 쓸 수 있다. 기존 키도 재등록할 필요가 없다. 변수 이름은 참조 이름을 대문자로 바꾸고 점과 하이픈을 밑줄로 치환한 뒤 `_PAT`를 붙인다. 예를 들어 `github.personal`은 `GITHUB_PERSONAL_PAT`가 된다.
+웹이나 Android에서 **설정 → 인증정보**에 한 번 등록한 API 키는 모든 작업 공간의 웹 에이전트와 연결된 Android 격리 셸에서 선택할 수 있다. 기존 키도 재등록할 필요가 없다. 변수 이름은 참조 이름을 대문자로 바꾸고 점과 하이픈을 밑줄로 치환한 뒤 `_PAT`를 붙인다. 예를 들어 `github.personal`은 `GITHUB_PERSONAL_PAT`가 된다.
 
-Ubuntu FreeHand는 `credential_list`의 `bashVariable`을 확인하고 Bash 도구에서 `fh-env demo python3 upload.py`처럼 호출한다. 키는 정확한 참조 이름으로 선택하므로 `demo.api`와 `demo-api`처럼 환경변수 이름이 같아도 각 명령에는 선택한 키 하나만 전달된다. 토큰 교체·삭제는 다음 명령부터 적용된다. 일반 셸 명령, 수동 터미널과 Android 실행에는 자동 주입하지 않는다. Google 캘린더 OAuth는 기존 인증 요청 도구로 처리한다.
+Ubuntu FreeHand는 `credential_list`의 `bashVariable`을 확인하고 Bash 도구에서 `fh-env demo python3 upload.py`처럼 호출한다. 키는 정확한 참조 이름으로 선택하므로 `demo.api`와 `demo-api`처럼 환경변수 이름이 같아도 각 명령에는 선택한 키 하나만 전달된다. 토큰 교체·삭제는 다음 명령부터 적용된다. 일반 셸 명령과 수동 터미널에는 자동 주입하지 않는다. Google 캘린더 OAuth는 기존 인증 요청 도구로 처리한다.
 
-Bash 명령과 하위 프로그램은 키 원문을 읽고 다른 서버로 보내거나 파일에 쓸 수 있다. 최소 권한의 키를 등록하고 신뢰하는 코드만 실행한다. 명령 출력의 키 원문과 일부 인코딩은 가리지만 변형한 값이나 생성 파일까지 보호하지 않는다. 등록 서버 제한은 `credential_request`를 거치는 호출에 적용된다.
+[Android 격리 셸](https://github.com/Yushin-L/android-agent/issues/147)에서는 연결된 앱의 일반 대화에서 `credentials/list`로 `phoneShellEnabled`와 API 키 항목의 `bashVariable`을 확인한다. `fh-env demo python3 upload.py`로 선택한 `demo`만 해당 명령의 `DEMO_PAT`에 전달한다. 서비스는 매번 폰 연결, 진행 중인 요청, 실행기와 작업 공간을 확인한다. 예약 작업은 기존 서버 실행 권한을 따른다. 운영에서는 `credentials` 컨테이너에 `ANDROID_ISOLATED_SHELL=1`을 지정한다. 변수를 제거하면 폰 셸의 키 전달을 중지한다. 활성화에는 공유 서버와 인증정보 서비스 양쪽에 동일한 기존 인증용 `control-key`가 필요하다.
+
+웹과 폰에서 실행한 명령과 하위 프로그램은 키 원문을 읽고 다른 서버로 보내거나 파일에 쓸 수 있다. 최소 권한의 키를 등록하고 신뢰하는 코드만 실행한다. 명령 출력의 키 원문과 일부 인코딩은 가리지만 변형한 값이나 생성 파일까지 보호하지 않는다. 등록 서버 제한은 `credential_request`를 거치는 호출에 적용된다.
 
 배포에는 `Dockerfile.vault`로 빌드한 컨테이너, 키 파일 `key`(임의의 32바이트)를 가진 k3s Secret `shared-credential-key`, UID 987 전용 디렉터리 `/var/lib/android-agent-shared/credentials`(모드 0700, 위와 같은 SELinux 라벨)가 필요하다. 키는 최초 한 번 생성한다. 일반 업그레이드는 기존 키를 사용한다. 복구에는 `credentials.sqlite`와 같은 버전의 키가 모두 필요하므로 접근 권한을 분리해 백업한다. 두 볼륨은 credentials 컨테이너에만 마운트한다.
 

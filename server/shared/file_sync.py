@@ -6,6 +6,24 @@ import uuid
 import library
 from store import require
 
+HISTORY_LIMIT=32
+
+
+def retired_file(db,space,path):
+    return db.execute("""SELECT id,hash FROM file_versions f WHERE space=? AND path=?
+        AND EXISTS(SELECT 1 FROM sync_retired WHERE file=f.id) ORDER BY version DESC LIMIT 1""",
+        (space,path)).fetchone()
+
+
+def compact_deletions(db,space):
+    # Reuse the immutable file version for both the deleted path and its hash.
+    # Keep directory/skip markers: there is no file version to reconstruct them from.
+    db.execute("""INSERT OR IGNORE INTO sync_retired SELECT f.id FROM sync_nodes n
+        JOIN file_versions f ON f.id=substr(n.token,2) AND n.space=f.space AND n.path=f.path
+        AND n.hash=f.hash WHERE n.space=? AND n.kind='gone'""",(space,))
+    db.execute("""DELETE FROM sync_nodes WHERE space=? AND kind='gone'
+        AND substr(token,2) IN (SELECT file FROM sync_retired)""",(space,))
+
 
 def ubuntu_busy(db, space):
     return db.execute("""SELECT 1 FROM turns t JOIN chats c ON c.id=t.chat
@@ -22,7 +40,8 @@ def node(root,db,space,path,fd,name):
     except FileNotFoundError:info=None
     if info is None:
         return absent(db,space,path)
-    elif stat.S_ISDIR(info.st_mode):
+    retired=retired_file(db,space,path) if not cached else None
+    if stat.S_ISDIR(info.st_mode):
         kind,signature,digest="dir",str((info.st_dev,info.st_ino)),""
         token=cached["token"] if cached and cached["signature"]==signature else str(uuid.uuid4())
     elif stat.S_ISREG(info.st_mode) and info.st_nlink==1:
@@ -31,12 +50,13 @@ def node(root,db,space,path,fd,name):
         if cached and cached["signature"]==signature:
             token,digest=cached["token"],cached["hash"]
         else:
-            deleted=cached["token"][1:] if cached and cached["kind"]=="gone" else None
+            deleted=retired["id"] if retired else cached["token"][1:] if cached and cached["kind"]=="gone" else None
             rev=library.snapshot(root,db,space,path,fd,name,deleted)
             token,digest=rev["id"],rev["hash"]
     else:
         kind,token,signature,digest="skip","skip","",""
     if token and (not cached or (cached["token"],cached["signature"])!=(token,signature)):
+        if retired:db.execute("DELETE FROM sync_retired WHERE file=?",(retired["id"],))
         db.execute("INSERT OR REPLACE INTO sync_nodes VALUES(?,?,?,?,?,?)",(space,path,kind,token,signature,digest))
     return dict(kind=kind,token=token,hash=digest)
 
@@ -53,11 +73,50 @@ def absent(db,space,path):
     cached=db.execute("SELECT kind,token,hash FROM sync_nodes WHERE space=? AND path=?",(space,path)).fetchone()
     if cached and cached["kind"]=="gone":
         return dict(kind="gone",token=cached["token"],hash=cached["hash"])
+    if not cached:
+        retired=retired_file(db,space,path)
+        if retired:return dict(kind="gone",token="-"+retired["id"],hash=retired["hash"])
     rev=db.execute("SELECT id,hash FROM file_versions WHERE space=? AND path=? ORDER BY version DESC LIMIT 1",(space,path)).fetchone()
     token="-"+(cached["token"] if cached else rev[0]) if cached or rev else ""
     digest=cached["hash"] if cached else rev["hash"] if rev else ""
     if token:db.execute("INSERT OR REPLACE INTO sync_nodes VALUES(?,?,'gone',?,'',?)",(space,path,token,digest))
     return dict(kind="gone",token=token,hash=digest)
+
+
+def missing_bases(root,db,data):
+    """Only an offline/local file missing from the live tree needs a deletion fence."""
+    space=library.check_space(db,data)
+    idle_ubuntu(db,space)
+    paths=data.get("paths")
+    require(isinstance(paths,list) and 0<len(paths)<=128,"paths")
+    result={}
+    for path in paths:
+        row=current(root,db,space,path)
+        require(row["kind"]=="gone","동기화 중 파일이 변경되었습니다",409)
+        if row["token"]:result[path]=row
+    return {"nodes":result}
+
+
+def incremental(db,space,version,rows):
+    require(isinstance(version,str) and len(version)<=64,"version")
+    head=db.execute("SELECT seq,version FROM sync_versions WHERE space=? ORDER BY seq DESC LIMIT 1",(space,)).fetchone()
+    if not head or db.execute("SELECT 1 FROM sync_changes WHERE space=? AND seq IS NULL LIMIT 1",(space,)).fetchone():
+        compact_deletions(db,space)
+        token=uuid.uuid4().hex
+        seq=db.execute("INSERT INTO sync_versions(space,version) VALUES(?,?)",(space,token)).lastrowid
+        db.execute("UPDATE sync_changes SET seq=? WHERE space=? AND seq IS NULL",(seq,space))
+        db.execute("""DELETE FROM sync_versions WHERE seq IN
+            (SELECT seq FROM sync_versions WHERE space=? ORDER BY seq DESC LIMIT -1 OFFSET ?)""",(space,HISTORY_LIMIT))
+    else:
+        token=head["version"]
+    if version==token:return {"version":token,"unchanged":True}
+    base=db.execute("SELECT seq FROM sync_versions WHERE space=? AND version=?",(space,version)).fetchone()
+    if not base:return {"version":token,"full":True,"nodes":rows}
+    changed,removed={},[]
+    for (path,) in db.execute("SELECT path FROM sync_changes WHERE space=? AND seq>?",(space,base[0])):
+        if path in rows:changed[path]=rows[path]
+        else:removed.append(path)
+    return {"version":token,"from":version,"nodes":changed,"removed":removed}
 
 
 def manifest(root,db,data):
@@ -76,6 +135,10 @@ def manifest(root,db,data):
                 try:walk(sub,path+"/")
                 finally:os.close(sub)
     with library.folder_fd(root,space,[]) as fd:walk(fd,"")
+    if "version" in data:
+        for (path,) in db.execute("SELECT path FROM sync_nodes WHERE space=? AND kind!='gone'",(space,)).fetchall():
+            if path not in rows:absent(db,space,path)
+        return incremental(db,space,data["version"],rows)
     for (path,) in db.execute("SELECT path FROM sync_nodes WHERE space=? UNION SELECT path FROM file_versions WHERE space=?",(space,space)).fetchall():
         if path not in rows:rows[path]=absent(db,space,path)
     return {"nodes":rows}

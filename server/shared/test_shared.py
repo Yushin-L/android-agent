@@ -464,6 +464,113 @@ class SharedTest(unittest.TestCase):
             self.assertEqual((root/"workspaces"/other/path).read_bytes(),b"other")
             self.assertEqual(library.revision(db,dict(space=self.space,id=first))["size"],1)
             with self.assertRaises(Error):library.revision(db,dict(space=other,id=first))
+    def test_manifest_compression_is_negotiated_and_idle_response_stays_small(self):
+        import gzip,json,threading
+        from http.client import HTTPConnection
+        from http.server import ThreadingHTTPServer
+        from server import Handler
+        server=ThreadingHTTPServer(("127.0.0.1",0),Handler)
+        server.db_path,server.origin=self.path,"https://fixture.test"
+        self.addCleanup(server.server_close)
+        threading.Thread(target=server.serve_forever,daemon=True).start()
+        self.addCleanup(server.shutdown)
+        with transaction(self.path) as db:phone=rotate(db,"phone")
+        tree=self.path.parent/"workspaces"/self.space
+        tree.mkdir(parents=True)
+        for i in range(40):(tree/("fixture-%d"%i)).write_text(str(i))
+        def request(accept,encoding=None,**fields):
+            client=HTTPConnection("127.0.0.1",server.server_port,timeout=5)
+            try:
+                body=json.dumps(dict(action="file_manifest",space=self.space,**fields))
+                client.request("POST","/shared/api",body,{"Accept-Encoding":accept,
+                               "Content-Type":"application/json","Authorization":"Bearer "+phone})
+                response=client.getresponse()
+                raw=response.read()
+                self.assertEqual(response.status,200)
+                self.assertEqual(response.getheader("Content-Encoding"),encoding)
+                self.assertEqual(response.getheader("Vary"),"Accept-Encoding")
+                self.assertEqual(int(response.getheader("Content-Length")),len(raw))
+                return len(raw),json.loads(gzip.decompress(raw) if encoding else raw)
+            finally:client.close()
+        size,legacy=request("identity")
+        self.assertEqual(request("br, gzip;q=0"),(size,legacy))
+        compressed,decoded=request("br, gzip","gzip")
+        self.assertLess(compressed,size)
+        self.assertEqual(decoded,legacy)
+        _,page=request("gzip","gzip",version="")
+        size,reply=request("gzip",version=page["version"])
+        self.assertLess(size,100)
+        self.assertTrue(reply["unchanged"])
+
+    def test_native_catalog_version_ignores_elapsed_time_only(self):
+        def catalog(version=""):
+            return self.api("list","phone",True,harness="freehand",catalogVersion=version)
+        self.api("send",prompt="first")
+        self.api("claim",native=True,runner=self.runner)
+        initial=catalog()
+        version=initial["catalogVersion"]
+        with transaction(self.path) as db:
+            db.execute("UPDATE turns SET runner_seen=runner_seen-90 WHERE id=?",(self.turn,))
+        self.assertEqual(catalog(version),dict(unchanged=True,catalogVersion=version))
+        self.assertIn("runnerAge",self.api("list","phone",True)["chats"][0])
+        self.assertIn("chats",self.api("list",catalogVersion=version))
+        self.api("update",native=True,runner=self.runner,state="completed",answer="done")
+        self.assertNotEqual(catalog(version)["catalogVersion"],version)
+
+    def test_incremental_manifest_and_retired_deletion_recovery(self):
+        import file_sync,library,json
+        root=self.path.parent
+        tree=root/"workspaces"/self.space
+        tree.mkdir(parents=True)
+        for i in range(80):(tree/str(i)).write_text(str(i))
+        def page(version):
+            with transaction(self.path) as db:
+                return file_sync.manifest(root,db,dict(space=self.space,version=version))
+        first=page("")
+        token=first["version"]
+        self.assertTrue(first["full"])
+        self.assertEqual(len(first["nodes"]),80)
+        self.assertEqual(page(token),dict(version=token,unchanged=True))
+        self.assertLess(len(json.dumps(page(token))),100)
+        (tree/"0").write_text("edited")
+        (tree/"1").unlink()
+        (tree/"2").rename(tree/"moved")
+        with transaction(self.path) as db:
+            # Another reader can discover a change before the next phone poll.
+            old=file_sync.manifest(root,db,dict(space=self.space))["nodes"]
+        update=page(token)
+        self.assertEqual(set(update["nodes"]),{"0","moved"})
+        self.assertEqual(set(update["removed"]),{"1","2"})
+        self.assertEqual(page(token),update)
+        initialize(self.path)
+        self.assertTrue(page(update["version"])["unchanged"])
+        with transaction(self.path) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM sync_retired").fetchone()[0],2)
+            self.assertEqual(file_sync.manifest(root,db,dict(space=self.space))["nodes"],old)
+            bases=file_sync.missing_bases(root,db,dict(space=self.space,paths=["1","new"]))
+            self.assertEqual(bases["nodes"],{"1":old["1"]})
+            with self.assertRaises(Error):file_sync.missing_bases(root,db,dict(space=self.space,paths=["../1"]))
+            with self.assertRaises(Error):file_sync.missing_bases(root,db,dict(space=self.space,paths=["0"]))
+            original=first["nodes"]["1"]["token"]
+            self.assertEqual(library.revision(db,dict(space=self.space,id=original))["size"],1)
+        (tree/"1").write_text("1")
+        restored=page(token)
+        self.assertNotEqual(restored["nodes"]["1"]["token"],original)
+        self.assertEqual(restored["removed"],["2"])
+        other=uid()
+        self.api("space",id=other,title="other")
+        with transaction(self.path) as db:
+            self.assertTrue(file_sync.manifest(root,db,dict(space=other,version=token))["full"])
+            self.assertEqual(db.execute("SELECT count(*) FROM sync_retired").fetchone()[0],1)
+        with patch.object(file_sync,"HISTORY_LIMIT",2):
+            (tree/"0").write_text("another")
+            reset=page(token)
+            self.assertTrue(reset["full"])
+            self.assertNotIn("2",reset["nodes"])
+            with transaction(self.path) as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM sync_versions WHERE space=?",(self.space,)).fetchone()[0],2)
+                self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(),[])
+
     def test_file_revisions_and_turn_ownership(self):
         import io, library
         root=self.path.parent

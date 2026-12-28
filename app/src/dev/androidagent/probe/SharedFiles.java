@@ -50,13 +50,16 @@ final class SharedFiles {
         JSONArray versions=SharedPhone.api(cfg,"file_versions",new JSONObject().put("space",space).put("path",path)).getJSONArray("versions");
         return versions.getJSONObject(0);
     }
-    synchronized void sync(JSONObject cfg,String owner)throws Exception{
+    synchronized boolean sync(JSONObject cfg,String owner)throws Exception{
         String space=phone.sharedSpace(cfg,owner);
         Path dir=phone.service.getFilesDir().toPath().resolve("worktree-sync");
         String key=UUID.nameUUIDFromBytes((cfg.getString("origin")+"/"+space+"/"+owner).getBytes(java.nio.charset.StandardCharsets.UTF_8)).toString();
         WorkspaceMirror.Remote remote=new WorkspaceMirror.Remote(){
-            public JSONObject manifest()throws Exception{
-                return SharedPhone.api(cfg,"file_manifest",new JSONObject().put("space",space)).getJSONObject("nodes");
+            public JSONObject manifest(String version)throws Exception{
+                return SharedPhone.api(cfg,"file_manifest",new JSONObject().put("space",space).put("version",version));
+            }
+            public JSONObject missingBases(JSONArray paths)throws Exception{
+                return SharedPhone.api(cfg,"sync_bases",new JSONObject().put("space",space).put("paths",paths)).getJSONObject("nodes");
             }
             public JSONObject upload(String path,String base,Path tmp)throws Exception{return send(cfg,space,path,tmp,null,base);}
             public JSONObject mutate(String action,String path,String base)throws Exception{
@@ -71,7 +74,7 @@ final class SharedFiles {
                 }finally{connection.disconnect();}
             }
         };
-        new WorkspaceMirror(phone.service.files,owner,dir.resolve(key+".json"),remote,digests).sync();
+        return new WorkspaceMirror(phone.service.files,owner,dir.resolve(key+".json"),remote,digests).sync();
     }
     static String inputs(JSONObject cfg,String workspace,WorkspaceFiles files,JSONArray refs)throws Exception{
         StringBuilder paths=new StringBuilder();

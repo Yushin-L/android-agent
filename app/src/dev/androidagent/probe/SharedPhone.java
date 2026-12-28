@@ -28,6 +28,8 @@ final class SharedPhone {
     }
     private final ScheduledExecutorService mirrorWorker=Executors.newSingleThreadScheduledExecutor();
     final WidgetHistory widgetHistory=new WidgetHistory();
+    private long nextMirror,nextWidget;
+    private int idleRounds;
     void refreshWidgetHistory(){
         mirrorWorker.execute(()->{
             try{JSONObject cfg=connected();widgetHistory.refresh(service,cfg,catalogKey(cfg),visibleCatalog(cfg));}
@@ -38,14 +40,28 @@ final class SharedPhone {
         try{
             android.app.ActivityManager.RunningAppProcessInfo proc=new android.app.ActivityManager.RunningAppProcessInfo();
             android.app.ActivityManager.getMyMemoryState(proc);
-            if(!service.backgroundRunning()&&proc.importance>android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND)return;
+            boolean foreground=proc.importance<=android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND;
+            if(!service.backgroundRunning()&&!foreground)return;
+            long now=android.os.SystemClock.elapsedRealtime();
+            boolean mirror=foreground||now>=nextMirror;
+            if(!mirror&&(now<nextWidget||ChatWidget.ids(service).length==0))return;
             JSONObject cfg=config.read();if(cfg==null||service.store==null)return;
             SharedCatalog catalog=visibleCatalog(cfg);
             widgetHistory.refresh(service,cfg,catalogKey(cfg),catalog);
+            nextWidget=now+30000;
+            if(!mirror)return;
+            boolean changed=false;
             for(SharedCatalog.Space space:catalog.spaces.values()){
                 String owner=findWorkspace(cfg,space.id);
-                if(!owner.isEmpty())try{syncIdle(cfg,owner);}catch(Exception retry){/* Retry the workspace independently when reachable. */}
+                if(!owner.isEmpty())try{
+                    synchronized(sharedFiles){
+                        if(!workspaceBusy(owner))changed|=sharedFiles.sync(cfg,owner);
+                    }
+                }catch(Exception retry){/* Retry the workspace independently when reachable. */}
             }
+            // Explicit edits and turn boundaries still synchronize immediately.
+            idleRounds=changed||foreground?0:Math.min(3,idleRounds+1);
+            nextMirror=now+Math.min(300000L,60000L<<idleRounds);
         }catch(Exception unavailable){/* The next pass resumes from the durable base. */}
     }
     private boolean workspaceBusy(String owner)throws Exception{
@@ -114,21 +130,31 @@ final class SharedPhone {
         return "";
     }
     private final Object catalogLock=new Object();
+    private String cachedScope="",catalogVersion="";
+    private SharedCatalog cachedCatalog;
     SharedCatalog visibleCatalog(JSONObject cfg)throws Exception{
         synchronized(catalogLock){return fetchCatalog(cfg);}
     }
     private SharedCatalog fetchCatalog(JSONObject cfg)throws Exception{
-        JSONObject result=api(cfg,"list",new JSONObject());
+        String key=catalogKey(cfg);
+        String previous=key.equals(cachedScope)?catalogVersion:"";
+        JSONObject result=api(cfg,"list",new JSONObject().put("catalogVersion",previous));
+        if(result.optBoolean("unchanged")){
+            if(cachedCatalog==null||previous.isEmpty()||!previous.equals(result.getString("catalogVersion")))
+                throw new IOException("작업 공간 목록 버전 불일치");
+            return cachedCatalog;
+        }
         SharedCatalog catalog=new SharedCatalog(result);
         JSONObject members=new JSONObject();
         for(SharedCatalog.Space space:catalog.spaces.values()){
             for(JSONObject chat:space.chats)members.put(chat.getString("id"),space.id);
         }
-        String key=catalogKey(cfg),value=members.toString();
+        String value=members.toString();
         if(!value.equals(journal.getString(key,""))){
             journal.edit().putString(key,value).apply();
             service.changed();
         }
+        cachedScope=key;catalogVersion=result.optString("catalogVersion","");cachedCatalog=catalog;
         return catalog;
     }
     String catalogKey(JSONObject cfg)throws Exception{
@@ -338,11 +364,15 @@ final class SharedPhone {
             c.setConnectTimeout(6000);c.setReadTimeout(action.equals("credential_request")?60000:15000);c.setInstanceFollowRedirects(false);
             c.setRequestMethod("POST");c.setDoOutput(true);c.setRequestProperty("Content-Type","application/json");
             c.setRequestProperty("Authorization","Bearer "+config.getString("token"));
+            if(action.equals("file_manifest")||action.equals("sync_bases")||action.equals("list"))
+                c.setRequestProperty("Accept-Encoding","gzip");
             byte[] bytes=fields.put("action",action).put("harness","freehand").toString().getBytes(StandardCharsets.UTF_8);
             c.setFixedLengthStreamingMode(bytes.length);
             try(OutputStream out=c.getOutputStream()){out.write(bytes);}
             if(c.getResponseCode()!=200)throw new IOException("공유 서버 응답 "+c.getResponseCode());
-            try(InputStream in=c.getInputStream();ByteArrayOutputStream out=new ByteArrayOutputStream()){
+            try(InputStream in="gzip".equalsIgnoreCase(c.getContentEncoding())?
+                    new java.util.zip.GZIPInputStream(c.getInputStream()):c.getInputStream();
+                    ByteArrayOutputStream out=new ByteArrayOutputStream()){
                 byte[] buffer=new byte[8192];int n;
                 while((n=in.read(buffer))!=-1){out.write(buffer,0,n);if(out.size()>16000000)throw new IOException("공유 기록 크기 초과");}
                 return new JSONObject(out.toString("UTF-8"));
@@ -363,7 +393,7 @@ final class SharedPhone {
             if(now>=nextCatalog){
                 nextCatalog=now+30000;
                 sharedFiles.flush(cfg);
-                try{if(ChatWidget.ids(service).length>0)visibleCatalog(cfg);syncCatalog(cfg);}catch(Exception ignored){/* Inbox remains available while metadata is retried. */}
+                try{syncCatalog(cfg);}catch(Exception ignored){/* Inbox remains available while metadata is retried. */}
             }
             JSONObject inbox=api(cfg,"inbox",new JSONObject().put("intents",true).put("schedules",true));
             JSONArray turns=inbox.getJSONArray("turns");

@@ -2,6 +2,7 @@
 import argparse
 import shutil
 import fcntl
+import gzip
 import json
 import os
 import threading
@@ -40,11 +41,24 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
-    def reply(self, code, content, mime="application/json", cookie=None, filename=None, stream_size=None):
+    def reply(self, code, content, mime="application/json", cookie=None, filename=None, stream_size=None, compress=False):
         route=urlsplit(self.path).path
         if code in (403,409,415,422) and route in ('/shared/browser','/shared/preview','/shared/api','/shared/file','/shared/upload'):
             print("shared request", code, route, getattr(self,'diagnostic_op',''), flush=True)
+        encoded=False
+        if compress and len(content)>=1024:
+            for value in self.headers.get("Accept-Encoding","").lower().split(","):
+                name,_,quality=value.strip().partition(";")
+                if name.strip()!="gzip":continue
+                try:allowed=not quality or 0<float(quality.strip().removeprefix("q="))<=1
+                except ValueError:allowed=False
+                if allowed:
+                    content=gzip.compress(content,compresslevel=4)
+                    encoded=True
+                break
         self.send_response(code)
+        if compress:self.send_header("Vary","Accept-Encoding")
+        if encoded:self.send_header("Content-Encoding","gzip")
         self.send_header("Content-Type",mime)
         self.send_header("Content-Length",str(len(content) if stream_size is None else stream_size))
         self.send_header("Cache-Control","no-store")
@@ -331,7 +345,7 @@ class Handler(BaseHTTPRequestHandler):
                     self.server.device_login.cancel_session(digest(session))
                     response={}
                     cookie=session_cookie("",0)
-                elif action in ("file_manifest","sync_mkdir","sync_remove","file_rename","file_move","file_info","folder_info","remove_folder","removal_info","remove_entries"):
+                elif action in ("file_manifest","sync_bases","sync_mkdir","sync_remove","file_rename","file_move","file_info","folder_info","remove_folder","removal_info","remove_entries"):
                     import file_sync
                     if action in ("folder_info","remove_folder"):
                         response=file_sync.folder_info(self.server.db_path.parent,db,data,action=="remove_folder")
@@ -340,7 +354,7 @@ class Handler(BaseHTTPRequestHandler):
                     elif action=="file_info":
                         response=file_sync.current(self.server.db_path.parent,db,library.check_space(db,data),data.get("path"))
                     else:
-                        response={"file_manifest":file_sync.manifest,"file_rename":file_sync.rename,"file_move":file_sync.move,"sync_mkdir":file_sync.mutate,"sync_remove":file_sync.mutate}[action](self.server.db_path.parent,db,data)
+                        response={"file_manifest":file_sync.manifest,"sync_bases":file_sync.missing_bases,"file_rename":file_sync.rename,"file_move":file_sync.move,"sync_mkdir":file_sync.mutate,"sync_remove":file_sync.mutate}[action](self.server.db_path.parent,db,data)
                 elif action in ("files","file_versions","file_mkdir","remove_file"):
                     method={"files":library.entries,"file_versions":library.versions,"file_mkdir":library.mkdir,"remove_file":library.remove_file}[action]
                     if action in ("file_mkdir","remove_file"):
@@ -354,7 +368,8 @@ class Handler(BaseHTTPRequestHandler):
                     response={"code":code,"expires":expires,"remaining":max(0,expires-int(time.time()))}
                 else:
                     response=dispatch(db,role,data,native=bool(bearer) and role=="phone")
-            self.reply(200,json.dumps(response).encode(),cookie=cookie)
+            self.reply(200,json.dumps(response).encode(),cookie=cookie,
+                       compress=action in ("file_manifest","sync_bases","list"))
         except Error as e:
             self.reply(e.status,json.dumps({"error":str(e)}).encode())
         except OSError:

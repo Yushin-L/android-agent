@@ -8,6 +8,7 @@ from pathlib import Path
 from server import Handler
 from device_login import DeviceLogin
 from github_login import new_session
+import github_cli
 from store import initialize, rotate, transaction
 
 
@@ -85,6 +86,7 @@ if __name__=="__main__":
         server.read_models=lambda: [dict(id="fixture",name="Fixture",default=True,defaultEffort="low",efforts=["low","high"])]
         initialize(server.db_path)
         with transaction(server.db_path) as db:
+            os.environ['FREEHAND_GH_CONFIG_DIR'] = str(github_cli.prepare(server.db_path.parent, db))
             keys={"web":new_session(db),"phone":rotate(db,"phone")}
         if os.getenv("TEST_REPORT_BROWSER"):
             keys["documents"]=f"http://127.0.0.1:{documents.server_port}/document"

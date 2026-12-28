@@ -140,6 +140,16 @@ def ubuntu(cwd, argv, network, *, binding=None, output=None, domains=None, **pip
             args.extend(mounts)
         else:
             args.extend(["--bind", root, root])
+            shared = os.getenv("FREEHAND_GH_CONFIG_DIR")
+            if network and shared:
+                fd = os.open(shared, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW)
+                stack.callback(os.close, fd)
+                fds = (fd,)
+                args.extend(["--bind-fd", str(fd), "/run/gh"])
+                env.update(GH_CONFIG_DIR="/run/gh", GH_NO_UPDATE_NOTIFIER="1", GIT_CONFIG_COUNT="2")
+                for index, host in enumerate(("github.com", "gist.github.com")):
+                    env[f"GIT_CONFIG_KEY_{index}"] = f"credential.https://{host}.helper"
+                    env[f"GIT_CONFIG_VALUE_{index}"] = "!gh auth git-credential"
         args.extend(["--chdir", root])
         if proxy:
             args.extend(

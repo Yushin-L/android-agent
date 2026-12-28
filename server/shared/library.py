@@ -14,10 +14,24 @@ from store import Error, ident, one, require, transaction
 REF = re.compile(r"shared-file:([0-9a-f-]{36})")
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS sync_nodes(space TEXT NOT NULL,path TEXT NOT NULL,kind TEXT NOT NULL,token TEXT NOT NULL,signature TEXT NOT NULL,hash TEXT NOT NULL,PRIMARY KEY(space,path));
+CREATE TABLE IF NOT EXISTS sync_versions(
+ seq INTEGER PRIMARY KEY AUTOINCREMENT,space TEXT NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+ version TEXT NOT NULL, UNIQUE(space,version));
+CREATE INDEX IF NOT EXISTS sync_recent ON sync_versions(space,seq);
+-- Record the last change to a path, including changes observed by file_info
+-- or a legacy client between two incremental scans.
+CREATE TABLE IF NOT EXISTS sync_changes(
+ space TEXT NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,path TEXT NOT NULL,
+ seq INTEGER REFERENCES sync_versions(seq) ON DELETE CASCADE,PRIMARY KEY(space,path));
+CREATE INDEX IF NOT EXISTS sync_change_seq ON sync_changes(seq,space);
+CREATE TRIGGER IF NOT EXISTS sync_changed AFTER INSERT ON sync_nodes
+ WHEN EXISTS(SELECT 1 FROM sync_versions WHERE space=NEW.space)
+ BEGIN INSERT OR REPLACE INTO sync_changes(space,path,seq) VALUES(NEW.space,NEW.path,NULL); END;
 CREATE TABLE IF NOT EXISTS file_versions(
  id TEXT UNIQUE NOT NULL,space TEXT NOT NULL REFERENCES spaces(id),path TEXT NOT NULL,
  version INTEGER NOT NULL,hash TEXT NOT NULL,size INTEGER NOT NULL,source TEXT NOT NULL,
  PRIMARY KEY(space,path,version));
+CREATE TABLE IF NOT EXISTS sync_retired(file TEXT PRIMARY KEY REFERENCES file_versions(id) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS turn_files(turn TEXT REFERENCES turns(id) ON DELETE CASCADE,
  file TEXT REFERENCES file_versions(id),PRIMARY KEY(turn,file));
 """

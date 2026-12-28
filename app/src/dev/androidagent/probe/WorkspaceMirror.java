@@ -10,7 +10,8 @@ import org.json.*;
 /** Three-way reconciliation of public workspace paths. State is private to this server and workspace. */
 final class WorkspaceMirror {
     interface Remote {
-        JSONObject manifest() throws Exception;
+        JSONObject manifest(String version) throws Exception;
+        JSONObject missingBases(JSONArray paths) throws Exception;
         JSONObject upload(String path,String base,Path copy)throws Exception;
         JSONObject mutate(String action,String path,String base)throws Exception;
         void download(String id,Path target)throws Exception;
@@ -27,10 +28,10 @@ final class WorkspaceMirror {
     }
     private final WorkspaceFiles files;
     private final String owner;
-    private final Path stateFile,root;
+    private final Path stateFile,treeFile,root;
     private final Remote remote;
     private final JSONObject state;
-    private boolean dirty;
+    private boolean dirty,changed;
     private final Map<Path,String[]> digests;
     private static final String DIR="dir",GONE="gone",SKIP="skip";
     WorkspaceMirror(WorkspaceFiles files,String owner,Path stateFile,Remote remote)throws Exception{
@@ -39,21 +40,69 @@ final class WorkspaceMirror {
     WorkspaceMirror(WorkspaceFiles files,String owner,Path stateFile,Remote remote,Map<Path,String[]> digests)throws Exception{
         this.digests=digests;this.files=files;this.owner=owner;this.stateFile=stateFile;this.remote=remote;root=files.root(owner);
         Files.createDirectories(stateFile.getParent());
+        treeFile=stateFile.resolveSibling(stateFile.getFileName()+".tree");
         state=Files.exists(stateFile)?new JSONObject(new String(Files.readAllBytes(stateFile),java.nio.charset.StandardCharsets.UTF_8)):new JSONObject();
     }
     private void save(String path,JSONObject value)throws Exception{
         JSONObject old=state.optJSONObject(path);
         if(old!=null&&old.optString("token").equals(value.getString("token")))return;
-        state.put(path,value);dirty=true;
+        state.put(path,value);dirty=changed=true;
     }
-    private void checkpoint()throws IOException{
-        if(!dirty)return;
-        Files.createDirectories(stateFile.getParent());
-        Path tmp=Files.createTempFile(stateFile.getParent(),"mirror-",".tmp");
+    private static void checkpoint(Path target,JSONObject value)throws IOException{
+        Path tmp=Files.createTempFile(target.getParent(),"mirror-",".tmp");
         try{
-            Files.write(tmp,state.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
-            Files.move(tmp,stateFile,StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);
+            Files.write(tmp,value.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            Files.move(tmp,target,StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);
         }finally{Files.deleteIfExists(tmp);}
+    }
+    // The server snapshot and the last successfully applied local bases are
+    // different. A failed download must still be retried on an unchanged reply.
+    private JSONObject serverTree(Set<String> paths)throws Exception{
+        String version="";
+        JSONObject nodes=null;
+        if(Files.exists(treeFile)){
+            try{
+                JSONObject cache=new JSONObject(new String(Files.readAllBytes(treeFile),java.nio.charset.StandardCharsets.UTF_8));
+                nodes=cache.getJSONObject("nodes");
+                version=cache.getString("version");
+            }catch(JSONException invalid){nodes=null;version="";}
+        }
+        JSONObject page=remote.manifest(version);
+        if(!page.has("version"))return page.getJSONObject("nodes"); // older server
+        String next=page.getString("version");
+        if(page.optBoolean("unchanged")){
+            if(nodes==null||version.isEmpty()||!version.equals(next))throw new IOException("동기화 버전 불일치");
+        }else{
+            JSONObject updates=page.getJSONObject("nodes");
+            if(page.optBoolean("full"))nodes=updates;
+            else{
+                if(nodes==null||version.isEmpty()||!version.equals(page.getString("from")))throw new IOException("동기화 기준 불일치");
+                JSONArray removed=page.getJSONArray("removed");
+                for(int i=0;i<removed.length();i++)nodes.remove(removed.getString(i));
+                for(Iterator<String> it=updates.keys();it.hasNext();){
+                    String path=it.next();nodes.put(path,updates.getJSONObject(path));
+                }
+            }
+            checkpoint(treeFile,new JSONObject().put("version",next).put("nodes",nodes));
+            changed=true;
+        }
+        // Deleted paths are absent from snapshots. Resolve only possible
+        // offline conflicts and new uploads, never the whole deletion history.
+        JSONArray missing=new JSONArray();
+        for(String path:paths){
+            if(nodes.has(path))continue;
+            missing.put(path);
+            if(missing.length()==128){addBases(nodes,missing);missing=new JSONArray();}
+        }
+        if(missing.length()>0)addBases(nodes,missing);
+        return nodes;
+    }
+    private void addBases(JSONObject nodes,JSONArray missing)throws Exception{
+        JSONObject bases=remote.missingBases(missing);
+        for(int i=0;i<missing.length();i++){
+            String path=missing.getString(i);
+            if(bases.has(path))nodes.put(path,bases.getJSONObject(path));
+        }
     }
     private static String content(JSONObject node){
         if(node==null)return GONE;
@@ -95,14 +144,20 @@ final class WorkspaceMirror {
         Path copy=root.resolve("충돌-"+UUID.randomUUID().toString().substring(0,8)+"-"+name);
         Files.move(source,copy,StandardCopyOption.ATOMIC_MOVE);
     }
-    void sync()throws Exception{
-        try{reconcile();}finally{checkpoint();}
+    boolean sync()throws Exception{
+        try{reconcile();return changed;}finally{if(dirty)checkpoint(stateFile,state);}
     }
     private void reconcile()throws Exception{
         for(int pass=0;pass<5;pass++){
-            JSONObject nodes=remote.manifest();
             SortedSet<String> paths=new TreeSet<>();collect(root,paths);
-            nodes.keys().forEachRemaining(paths::add);state.keys().forEachRemaining(paths::add);
+            // When both sides deleted the same item, remember the server's
+            // deletion token so an intentional recreation can be uploaded.
+            for(Iterator<String> it=state.keys();it.hasNext();){
+                String path=it.next();
+                if(!GONE.equals(content(state.optJSONObject(path))))paths.add(path);
+            }
+            JSONObject nodes=serverTree(paths);
+            nodes.keys().forEachRemaining(paths::add);
             Set<String> blocked=new HashSet<>();
             List<String> removedDirs=new ArrayList<>();
             boolean retry=false;

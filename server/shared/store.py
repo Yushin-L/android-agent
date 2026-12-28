@@ -289,6 +289,13 @@ def dispatch(db, role, data, native=False):
                 sessions.update(db.execute("SELECT chat,session FROM bindings WHERE host=?", (binding_host,)))
             for c in result["chats"]:
                 if c["id"] in sessions:c["phoneSession"]=sessions[c["id"]]
+            if "catalogVersion" in data:
+                # This app catalog drives widget and mirror selection. Elapsed
+                # runner age changes every second and belongs to the live inbox.
+                for c in result["chats"]:c.pop("runnerAge",None)
+                version=digest(json.dumps(result,sort_keys=True))
+                if data["catalogVersion"]==version:return {"catalogVersion":version,"unchanged":True}
+                result["catalogVersion"]=version
         return result
     if action == "register_phone_chat":
         require(native and role=="phone","폰 연결 필요",403)

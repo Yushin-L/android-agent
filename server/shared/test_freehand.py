@@ -392,14 +392,16 @@ with http.server.HTTPServer(("127.0.0.1",0),Receiver) as server:
         self.turn("deleted",("fh-env demo touch deleted",),"done")
         self.assertFalse((self.workspace/"deleted").exists())
 
-    def test_shell_uses_workspace_gh_config_across_chats(self):
-        for space, marker in ((self.space, "first"), (self.space, "first"), (ident(), "other")):
+    def test_shell_shares_gh_across_chats_and_workspaces(self):
+        from github_cli import prepare
+
+        with transaction(self.db) as db:
+            os.environ["FREEHAND_GH_CONFIG_DIR"] = str(prepare(self.root, db))
+        self.turn("set CLI config", ('echo first > "$GH_CONFIG_DIR/marker"',), "done")
+        for space in (self.space, ident()):
             workspace = self.workspace.parent / space
             if space != self.space:
-                self.call("space", id=space, title=marker)
-            config = workspace / ".config" / "gh"
-            config.mkdir(parents=True, exist_ok=True)
-            (config / "marker").write_text(marker)
+                self.call("space", id=space, title="other")
             self.chat = ident()
             self.call("chat", id=self.chat, space=space, title="fresh chat")
             self.turn(
@@ -407,8 +409,7 @@ with http.server.HTTPServer(("127.0.0.1",0),Receiver) as server:
                 ('mkdir -p nested && cd nested && cat "$GH_CONFIG_DIR/marker" > ../seen',),
                 "done",
             )
-            self.assertEqual((workspace / "seen").read_text(), marker)
-            (workspace / "seen").unlink()
+            self.assertEqual((workspace / "seen").read_text(), "first\n")
 
     def test_shell_outputs_are_direct_and_only_delivered_versions_are_attached(self):
         import library

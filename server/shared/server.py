@@ -12,6 +12,7 @@ from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlsplit
+import github_cli
 import calendar_authority
 import browser_access
 import terminal
@@ -452,6 +453,8 @@ def main():
     lock=(root/"server.lock").open("a")
     fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
     initialize(path)
+    with transaction(path) as db:
+        os.environ['FREEHAND_GH_CONFIG_DIR'] = str(github_cli.prepare(root, db))
     if args.socket:
         if args.socket.exists():
             if not args.socket.is_socket():

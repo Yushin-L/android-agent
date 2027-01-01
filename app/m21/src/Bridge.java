@@ -11,11 +11,13 @@ public final class Bridge extends ContentProvider {
     private static String ticket;
     private static ParcelFileDescriptor pending;
     private static long until;
+    private static ScreenGate pendingGate;
 
-    static synchronized ParcelFileDescriptor arm(String token) throws IOException {
+    static synchronized ParcelFileDescriptor arm(String token,ScreenGate gate) throws IOException {
         if (pending != null) throw new IOException("BUSY");
         ParcelFileDescriptor[] pair = ParcelFileDescriptor.createSocketPair();
         pending = pair[1];
+        pendingGate = gate;
         ticket = token;
         until = SystemClock.elapsedRealtime() + 12000;
         return pair[0];
@@ -26,6 +28,7 @@ public final class Bridge extends ContentProvider {
             try { pending.close(); } catch (IOException ignored) {}
             ticket = null;
             pending = null;
+            pendingGate = null;
         }
     }
 
@@ -38,7 +41,9 @@ public final class Bridge extends ContentProvider {
             // Binder duplicates the fd. Close our copy after the reply has been marshalled.
             ParcelFileDescriptor copy = pending;
             result.putParcelable("channel", copy);
+            result.putBinder("screenStatus",new ScreenStatus(pendingGate,Binder.getCallingPid()));
             pending = null;
+            pendingGate = null;
             ticket = null;
             new Handler(Looper.getMainLooper()).postDelayed(() -> {
                 try { copy.close(); } catch (IOException ignoredClose) {}

@@ -14,7 +14,15 @@ final class DisplayChannel {
     private static final String AUTHORITY = "dev.androidagent.lab.bridge";
     private static final int OWNER_USER = 0;
 
-    static ParcelFileDescriptor connect(String ticket) throws Exception {
+    final ParcelFileDescriptor fd;
+    final IBinder screenStatus;
+
+    private DisplayChannel(ParcelFileDescriptor fd,IBinder screenStatus) {
+        this.fd = fd;
+        this.screenStatus = screenStatus;
+    }
+
+    static DisplayChannel connect(String ticket) throws Exception {
         int uid = android.os.Process.myUid();
         if (uid!=2000 || !ticket.matches("[0-9a-f]{32}")) throw new SecurityException();
         Class<?> api = Class.forName("android.app.IActivityManager");
@@ -33,7 +41,7 @@ final class DisplayChannel {
                     .invoke(provider,caller,AUTHORITY,"connect",ticket,null);
             ParcelFileDescriptor fd = result==null ? null : result.getParcelable("channel",ParcelFileDescriptor.class);
             if (fd==null) throw new IOException();
-            return fd;
+            return new DisplayChannel(fd,result.getBinder("screenStatus"));
         } finally {
             api.getMethod("removeContentProviderExternalAsUser",String.class,IBinder.class,int.class)
                     .invoke(service,AUTHORITY,token,OWNER_USER);

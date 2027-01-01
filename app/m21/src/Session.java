@@ -17,7 +17,8 @@ final class Session implements AutoCloseable {
     private final DataInputStream input;
     private final DataOutputStream output;
     private volatile boolean closed, transportEnded;
-    private Context context;
+    private final Context context;
+    final ScreenGate gate;
     private volatile boolean starting = true;
     private volatile String failure;
     private final java.util.concurrent.CountDownLatch transportDone = new java.util.concurrent.CountDownLatch(1);
@@ -42,8 +43,11 @@ final class Session implements AutoCloseable {
         }
     }
 
-    Session() throws Exception {
-        channel = Bridge.arm(ticket);
+    Session(Context app) throws Exception {
+        context = app.getApplicationContext();
+        gate = ScreenStatus.forApp(context);
+        gate.check().requireActive();
+        channel = Bridge.arm(ticket,gate);
         try {
             Os.setsockoptTimeval(channel.getFileDescriptor(),OsConstants.SOL_SOCKET,OsConstants.SO_RCVTIMEO,
                     StructTimeval.fromMillis(14000));
@@ -52,12 +56,12 @@ final class Session implements AutoCloseable {
         } catch (Exception failure) { close(); throw failure; }
     }
 
-    void start(Context app, int port, DisplayProtocol.Launch launch) throws Exception {
-        context = app;
+    void start(int port, DisplayProtocol.Launch launch) throws Exception {
+        gate.check().requireActive();
         new Thread(() -> {
             try {
                 DeviceKey key = new DeviceKey();
-                link.launch(port,key.key(),key.certificate(),app.getApplicationInfo().sourceDir,ticket);
+                link.launch(port,key.key(),key.certificate(),context.getApplicationInfo().sourceDir,ticket);
             } catch (Exception | LinkageError failed) {
                 if (link.startup()==LocalLink.Startup.CONNECT)
                     failure = new LinkFailure(false,link.stage(),failed).code();
@@ -75,6 +79,8 @@ final class Session implements AutoCloseable {
     }
 
     String reason(Exception error) {
+        ScreenGate.State state = gate.check();
+        if (state!=ScreenGate.State.ACTIVE) return state.name();
         String code = DisplayProtocol.failure(error.getMessage());
         if (!"CHANNEL".equals(code) || !starting) return code;
         if (error instanceof java.io.InterruptedIOException) return "START_TIMEOUT";
@@ -86,6 +92,7 @@ final class Session implements AutoCloseable {
 
     synchronized Frame send(String name, JSONObject args) throws Exception {
         if (closed) throw new IOException("STOPPED");
+        gate.check().requireActive();
         Step step = new Step(name,args);
         if (step.frame != 0 && (current==null || step.frame!=current.number)) throw new IOException("STALE_FRAME");
         current = null;
@@ -94,6 +101,7 @@ final class Session implements AutoCloseable {
         output.flush();
         Frame result = new Frame(input);
         if (closed) throw new IOException("STOPPED");
+        gate.check().requireActive();
         return current = result;
     }
 
@@ -112,6 +120,7 @@ final class Session implements AutoCloseable {
     }
 
     @Override public void close() {
+        gate.close();
         closed = true;
         current = null;
         Bridge.disarm(ticket);

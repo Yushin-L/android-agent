@@ -26,6 +26,7 @@ final class DisplayProtocol {
     }
 
     static String failure(String status) {
+        if (ScreenGate.State.blocked(status)!=null) return status;
         if (status!=null) switch (status) {
             case "DISPLAY": case "CHROME_CONFLICT": case "OWNER": case "LAUNCH":
             case "LAUNCH_DENIED": case "NO_FRAME": case "NO_WINDOW": case "FRAME":

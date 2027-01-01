@@ -92,13 +92,13 @@ public final class ConsoleActivity extends Activity {
         });
         setContentView(root);
         try {
-            target = new Session();
+            target = new Session(getApplicationContext());
             lab.begin(target);
             run(() -> {
-                target.start(getApplicationContext(),port,this::launchChrome);
+                target.start(port,this::launchChrome);
                 Evidence.add(this,Evidence.Event.CHROME_FRAME);
             });
-        } catch (Exception failure) { failed("CHANNEL"); }
+        } catch (Exception failure) { failed(DisplayProtocol.failure(failure.getMessage())); }
     }
 
     private void launchChrome(int id) throws Exception {
@@ -106,6 +106,8 @@ public final class ConsoleActivity extends Activity {
         // unregistered display worker as an Activity caller or fall back to display zero.
         java.util.concurrent.FutureTask<String> open = new java.util.concurrent.FutureTask<>(()-> {
             if (!resumed || isFinishing() || isDestroyed() || ended || lab.active()!=target) return "APP_PAUSED";
+            ScreenGate.State state = target.gate.check();
+            if (state!=ScreenGate.State.ACTIVE) return state.name();
             if (id<=Display.DEFAULT_DISPLAY || Recovery.debugging(this)==0) return "DISPLAY_GONE";
             Display display = getSystemService(android.hardware.display.DisplayManager.class).getDisplay(id);
             if (display==null || !display.isValid() || !"M21 Chrome".equals(display.getName())) return "DISPLAY_GONE";
@@ -116,6 +118,8 @@ public final class ConsoleActivity extends Activity {
                 if (!getSystemService(ActivityManager.class).isActivityStartAllowedOnDisplay(this,id,intent))
                     return "LAUNCH_DENIED";
                 status.setText("전용 화면을 만들었어요. Chrome의 첫 화면을 기다리는 중이에요.");
+                state = target.gate.check();
+                if (state!=ScreenGate.State.ACTIVE) return state.name();
                 startActivity(intent,ActivityOptions.makeBasic().setLaunchDisplayId(id).toBundle());
                 return null;
             } catch (ActivityNotFoundException absent) { return "CHROME_MISSING"; }
@@ -130,6 +134,8 @@ public final class ConsoleActivity extends Activity {
     }
 
     private String message(String code) {
+        ScreenGate.State blocked = ScreenGate.State.blocked(code);
+        if (blocked!=null) return blocked.message;
         if (code.startsWith("LINK_")) return "무선 디버깅의 현재 연결 포트로 3단계 TLS 연결을 확인하세요.";
         if (code.startsWith("START_")) return "전용 화면을 여는 중에 연결이 중단됐어요. 위 오류 이름만 알려 주세요.";
         switch (code) {
@@ -207,6 +213,8 @@ public final class ConsoleActivity extends Activity {
     private void showFrame() {
         pending = false;
         if (ended || target==null || lab.active()!=target || target.current==null) return;
+        ScreenGate.State state = target.gate.check();
+        if (state!=ScreenGate.State.ACTIVE) { failed(state.name()); return; }
         Evidence.frame(this);
         shown = target.current;
         image.setImageBitmap(shown.preview);
@@ -237,7 +245,10 @@ public final class ConsoleActivity extends Activity {
         ui.removeCallbacks(watch);
         if (!inChat && target!=null && lab.active()==target) {
             if (isFinishing()) lab.stop("화면을 닫았어요.");
-            else failed("APP_PAUSED");
+            else {
+                ScreenGate.State state = target.gate.check();
+                failed(state==ScreenGate.State.ACTIVE ? "APP_PAUSED" : state.name());
+            }
         }
         super.onPause();
     }

@@ -49,6 +49,7 @@ public final class Lab extends Application implements DeviceCapabilities.Foregro
         ui.post(new Runnable() {
             @Override public void run() {
                 if (active != candidate) return;
+                if (stopIfBlocked(candidate)) return;
                 if (Recovery.debugging(Lab.this)==0) {
                     Evidence.add(Lab.this,Evidence.Event.REVOKED);
                     stop("무선 디버깅이 꺼져서 중지했어요.");
@@ -57,6 +58,14 @@ public final class Lab extends Application implements DeviceCapabilities.Foregro
                 else ui.postDelayed(this,500);
             }
         });
+    }
+
+    private boolean stopIfBlocked(Session candidate) {
+        ScreenGate.State state = candidate.gate.check();
+        if (state==ScreenGate.State.ACTIVE) return false;
+        Evidence.displayFailure(this,state.name());
+        stop("시험 중단 · " + state.name() + "\n" + state.message);
+        return true;
     }
 
     void stop(String message) {
@@ -125,10 +134,13 @@ public final class Lab extends Application implements DeviceCapabilities.Foregro
             if (step.frame==0) frame = target.send(name,args);
             else if (frame==null || frame.number!=step.frame || shared!=step.frame) throw new IOException("STALE_FRAME");
             shared = 0;
+            target.gate.check().requireActive();
             confirm(target,call,step,frame);
             if (active!=target || !available(call)) throw new IOException("CANCELLED");
             if (step.frame==0) {
-                call.attachApprovedJpeg(Base64.encodeToString(frame.jpeg,Base64.NO_WRAP));
+                String jpeg = Base64.encodeToString(frame.jpeg,Base64.NO_WRAP);
+                target.gate.check().requireActive();
+                call.attachApprovedJpeg(jpeg);
                 Evidence.add(this,Evidence.Event.MODEL_FRAME);
                 Evidence.frame(this);
                 shared = frame.number;
@@ -139,7 +151,7 @@ public final class Lab extends Application implements DeviceCapabilities.Foregro
             Evidence.frame(this);
             return new JSONObject().put("status","input_sent").put("verification","Call observe for the result. Do not retry.");
         } catch (Exception failure) {
-            ui.post(() -> { if (active==target && delegated) stop("작업이 거절되었거나 결과를 확인하지 못해 종료했어요."); });
+            ui.post(() -> { if (active==target && delegated && !stopIfBlocked(target)) stop("작업이 거절되었거나 결과를 확인하지 못해 종료했어요."); });
             throw new IOException(step.frame==0 ? "SCREEN_NOT_SHARED" : "INPUT_NOT_CONFIRMED_DO_NOT_RETRY");
         } finally { busy.set(false); }
     }
@@ -149,7 +161,7 @@ public final class Lab extends Application implements DeviceCapabilities.Foregro
         ui.post(() -> {
             Activity activity = chat;
             if (answer.isDone() || !available(call) || active!=target || activity==null
-                    || !activity.hasWindowFocus() || activity.isFinishing()) { answer.complete(false); return; }
+                    || target.gate.check()!=ScreenGate.State.ACTIVE || !activity.hasWindowFocus() || activity.isFinishing()) { answer.complete(false); return; }
             ownerTurn = call.turn;
             Bitmap preview = frame.preview;
             if ("tap".equals(step.op)) {

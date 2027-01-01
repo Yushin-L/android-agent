@@ -30,7 +30,10 @@ public final class ChromeDisplay {
     private ParcelFileDescriptor client;
     private String stage = "DISPLAY";
 
-    private ChromeDisplay(Context ctx) {
+    private final IBinder screenStatus;
+
+    private ChromeDisplay(Context ctx,IBinder screenStatus) {
+        this.screenStatus = screenStatus;
         context = ctx;
     }
 
@@ -51,11 +54,11 @@ public final class ChromeDisplay {
                 pin[i] = (byte)Integer.parseInt(Signer.SHA256.substring(i*2, i*2+2), 16);
             if (!pm.hasSigningCertificate(LAB, pin, PackageManager.CERT_INPUT_SHA256)) throw new SecurityException();
             startup = "BRIDGE";
-            ParcelFileDescriptor fd = DisplayChannel.connect(args[0]);
+            DisplayChannel channel = DisplayChannel.connect(args[0]);
             startup = "WORKER";
-            ChromeDisplay worker = new ChromeDisplay(ctx);
+            ChromeDisplay worker = new ChromeDisplay(ctx,channel.screenStatus);
             new Thread(() -> {
-                try { worker.serve(fd); }
+                try { worker.serve(channel.fd); }
                 catch (Exception ignored) {}
                 finally {
                     if (worker.display != null) worker.display.release();
@@ -77,7 +80,7 @@ public final class ChromeDisplay {
         client = fd;
         deadline = SystemClock.elapsedRealtime() + 15000;
         new Thread(() -> {
-            while (SystemClock.elapsedRealtime() < deadline && unlocked()) SystemClock.sleep(200);
+            while (SystemClock.elapsedRealtime() < deadline) SystemClock.sleep(200);
             System.exit(1);
         }).start();
         try (DataInputStream in = new DataInputStream(new ParcelFileDescriptor.AutoCloseInputStream(fd));
@@ -87,6 +90,11 @@ public final class ChromeDisplay {
                 stage = "CHROME_MISSING";
                 chromeUid = context.getPackageManager().getApplicationInfo(CHROME,0).uid;
                 start(in,out);
+                // Startup reports its own diagnostic. Keep the expiry timer independent of Binder.
+                new Thread(() -> {
+                    while (ScreenStatus.read(screenStatus)==ScreenGate.State.ACTIVE) SystemClock.sleep(200);
+                    System.exit(1);
+                }, "M21 screen").start();
                 final long limit = SystemClock.elapsedRealtime() + 600000;
                 while (true) {
                     deadline = Math.min(limit,SystemClock.elapsedRealtime()+95000);
@@ -113,6 +121,7 @@ public final class ChromeDisplay {
                     previous = image;
                     ByteArrayOutputStream data = new ByteArrayOutputStream();
                     if (!image.compress(Bitmap.CompressFormat.JPEG, 85, data)) throw new IOException();
+                    requireActive();
                     out.writeUTF("OK");
                     out.writeInt(lease.observed(SystemClock.elapsedRealtime()));
                     out.writeInt(data.size());
@@ -127,14 +136,13 @@ public final class ChromeDisplay {
         }
     }
 
-    private boolean unlocked() {
-        return context.getSystemService(PowerManager.class).isInteractive()
-                && !context.getSystemService(KeyguardManager.class).isDeviceLocked();
+    private void requireActive() throws IOException {
+        ScreenStatus.read(screenStatus).requireActive();
     }
 
     private void start(DataInputStream in, DataOutputStream out) throws Exception {
-        stage = "LOCKED";
-        if (!unlocked()) throw new IOException();
+        stage = "GATE_CLOSED";
+        requireActive();
         stage = "DISPLAY";
         reader = ImageReader.newInstance(Step.W,Step.H,PixelFormat.RGBA_8888,3);
         reader.setOnImageAvailableListener(this::read,new Handler(Looper.getMainLooper()));
@@ -147,6 +155,7 @@ public final class ChromeDisplay {
         stage = "TASKS";
         if (owned()) throw new IOException("CHROME_CONFLICT");
         stage = "LAUNCH";
+        requireActive();
         DisplayProtocol.announce(out,id);
         if (!"LAUNCHED".equals(in.readUTF())) throw new IOException();
         for (int i=0; i<40; ++i) {
@@ -161,7 +170,7 @@ public final class ChromeDisplay {
     }
 
     private boolean owned() throws Exception {
-        if (!unlocked()) throw new IOException("LOCKED");
+        requireActive();
         if (id <= 0 || !display.getDisplay().isValid()) throw new IOException("DISPLAY_GONE");
         android.system.StructPollfd connection = new android.system.StructPollfd();
         connection.fd = client.getFileDescriptor();
@@ -249,6 +258,7 @@ public final class ChromeDisplay {
         if (!owned()) throw new IOException();
         InputEvent.class.getMethod("setDisplayId",int.class).invoke(event,id);
         if ((int)InputEvent.class.getMethod("getDisplayId").invoke(event)!=id) throw new IOException();
+        requireActive();
         // Require both display and receiving UID. No unscoped fallback or replay.
         if (!(boolean)InputManager.class.getMethod("injectInputEvent",InputEvent.class,int.class,int.class)
                 .invoke(context.getSystemService(InputManager.class),event,2,chromeUid)) throw new IOException();

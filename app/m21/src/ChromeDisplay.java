@@ -247,6 +247,14 @@ public final class ChromeDisplay {
     }
 
     private void act(Step step) throws Exception {
+        if ("enter".equals(step.op)) {
+            long now = SystemClock.uptimeMillis();
+            KeyEvent down = new KeyEvent(now,now,KeyEvent.ACTION_DOWN,KeyEvent.KEYCODE_ENTER,0,0,
+                    KeyCharacterMap.VIRTUAL_KEYBOARD,0,0,InputDevice.SOURCE_KEYBOARD);
+            inject(down);
+            inject(KeyEvent.changeAction(down,KeyEvent.ACTION_UP));
+            return;
+        }
         if ("input".equals(step.op)) {
             KeyEvent[] keys = KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD).getEvents(step.text.toCharArray());
             if (keys == null) throw new IOException();

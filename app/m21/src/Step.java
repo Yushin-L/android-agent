@@ -12,7 +12,7 @@ final class Step {
     Step(String operation, JSONObject args) throws IOException {
         op = operation;
         int count = 0;
-        if ("tap".equals(op) || "scroll".equals(op) || "input".equals(op)) {
+        if ("tap".equals(op) || "scroll".equals(op) || "input".equals(op) || "enter".equals(op)) {
             frame = number(args, "frame", 1, Integer.MAX_VALUE);
             count++;
         } else if ("observe".equals(op) || "stop".equals(op)) frame = 0;
@@ -41,6 +41,7 @@ final class Step {
 
     String label() {
         switch (op) {
+            case "enter": return "Chrome에서 Enter 키 한 번 누르기";
             case "tap": return "표시한 위치 누르기 (" + x + ", " + y + ")";
             case "scroll": return "down".equals(text) ? "아래로 스크롤" : "위로 스크롤";
             case "input": return "입력할 글자  “" + text + "”";

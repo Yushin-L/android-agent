@@ -7,6 +7,7 @@ import android.os.Build;
 /** Only fixed labels. Never persist exceptions, network identifiers, ports, prompts or screenshots here. */
 final class Evidence {
     enum Event { PAIR, TLS, DISPLAY_START, CHROME_FRAME, MANUAL_INPUT, MODEL_FRAME, MODEL_INPUT,
+        INPUT_REQUEST, INPUT_PREVIEW, INPUT_APPROVED, INPUT_CANCELLED,
         MODEL_READY, MODEL_UNAVAILABLE, OBSERVE_REQUEST, SCREEN_PREVIEW,
         WIFI_FRAME, CELL_FRAME, UPDATE, BOOT, AUTO_TLS, AUTO_STOP, REVOKED, CHANNEL,
         DISPLAY, CHROME_CONFLICT, LAUNCH, OWNER, FRAME, INPUT_UNCONFIRMED, STALE_FRAME, STOP }

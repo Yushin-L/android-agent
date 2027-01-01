@@ -33,6 +33,22 @@ public final class ForegroundTest {
         DeviceCapabilities.Call cancelled = new DeviceCapabilities.Call("w","s","t","i",()->true);
         cancelled.attachApprovedJpeg("bTIx");
         if (cancelled.withActivity(reply()).toString().contains("image/jpeg")) throw new AssertionError();
+        JSONArray history = new JSONArray().put(new JSONObject().put("type","agentMessage").put("text","터치 성공"));
+        JSONObject requestLog = new JSONObject().put("type","dynamicToolCall").put("status","completed")
+                .put("tool","device_execute").put("success",true);
+        JSONObject argsLog = new JSONObject().put("capability","android.computer").put("operation","observe");
+        history.put(requestLog.put("arguments",argsLog).put("contentItems",new JSONArray()
+                .put(new JSONObject().put("type","inputText").put("text","{\"status\":\"read\",\"frame\":8}"))
+                .put(new JSONObject().put("type","image"))));
+        if (!ChromeProgress.summary("completed",history).contains("입력은 없어요")) throw new AssertionError();
+        JSONObject receipt = new JSONObject().put("type","inputText");
+        history.put(new JSONObject(requestLog.toString()).put("arguments",new JSONObject(argsLog.toString()).put("operation","tap"))
+                .put("contentItems",new JSONArray().put(receipt)));
+        receipt.put("text","{\"status\":\"input_not_sent\"}");
+        if (!ChromeProgress.summary("completed",history).contains("전달한 입력 0회")) throw new AssertionError();
+        receipt.put("text","{\"status\":\"input_sent\"}");
+        if (!ChromeProgress.summary("completed",history).contains("전달한 입력 1회")) throw new AssertionError();
+        System.out.println("PASS approval and input receipts independent of model text");
         System.out.println("PASS direct turn, no nesting, cancellation and single image attachment");
     }
 }

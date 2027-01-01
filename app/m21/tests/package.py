@@ -15,7 +15,7 @@ assert "launchable-activity: name='dev.androidagent.lab.LabActivity'" in badging
 with ZipFile(sys.argv[1]) as apk:
     assert len(apk.namelist()) == len(set(apk.namelist()))
     dex = b"".join(apk.read(name) for name in apk.namelist() if name.endswith(".dex"))
-    for component in ("LabActivity", "LabChat", "LocalLink", "LinkFailure", "DisplayProbe", "PairingConnectionCtx", "Bridge",
+    for component in ("LabActivity", "LabChat", "ChromeProgress", "LocalLink", "LinkFailure", "DisplayProbe", "PairingConnectionCtx", "Bridge",
                       "ChromeDisplay", "DisplayChannel", "DisplayProtocol", "ScreenGate", "ScreenStatus", "ConsoleActivity", "Session", "AgentService", "Recovery$Check"):
         assert ("/" + component + ";").encode() in dex, component
     for forbidden in ("dev.androidagent.probe.files", "/LinkTest;", "/LinkFailureTest;", "/DisplayProtocolTest;", "/ScreenGateTest;", "/TlsTest;", "/StepTest;", "/ForegroundTest;", "/AdbStream;",

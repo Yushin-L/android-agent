@@ -11,6 +11,11 @@ public class StepTest {
     public static void main(String[] args) throws Exception {
         JSONObject tap = new JSONObject().put("x",719).put("y",1279).put("frame",1);
         new Step("tap",tap);
+        Step enter = new Step("enter",new JSONObject().put("frame",5));
+        if (enter.frame!=5 || !enter.label().contains("Enter")) throw new AssertionError();
+        reject(()->new Step("enter",new JSONObject()));
+        reject(()->new Step("enter",new JSONObject().put("frame",0)));
+        reject(()->new Step("enter",new JSONObject().put("frame",5).put("key",3)));
         new Step("scroll",new JSONObject().put("frame",1).put("direction","up"));
         new Step("input",new JSONObject().put("frame",1).put("text","test 123"));
         reject(()->new Step("tap",tap.put("x",720)));

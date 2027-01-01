@@ -123,6 +123,7 @@ public final class Lab extends Application implements DeviceCapabilities.Foregro
                 .put("operations",new JSONArray()
                         .put(NativeContract.operation("observe","Ask to share a fresh frame with the model"))
                         .put(NativeContract.operation("tap","Tap once","frame:integer","x:integer","y:integer"))
+                        .put(NativeContract.operation("enter","Press Enter once in the Chrome address bar","frame:integer"))
                         .put(NativeContract.operation("scroll","Scroll up or down","frame:integer","direction:string"))
                         .put(NativeContract.operation("input","Short non-sensitive ASCII only","frame:integer","text:string"))
                         .put(NativeContract.operation("stop","End this display")));
@@ -149,7 +150,10 @@ public final class Lab extends Application implements DeviceCapabilities.Foregro
                 Evidence.add(this,Evidence.Event.OBSERVE_REQUEST);
                 frame = target.send(name,args);
             }
-            else if (frame==null || frame.number!=step.frame || shared!=step.frame) throw new IOException("STALE_FRAME");
+            else {
+                Evidence.add(this,Evidence.Event.INPUT_REQUEST);
+                if (frame==null || frame.number!=step.frame || shared!=step.frame) throw new IOException("STALE_FRAME");
+            }
             shared = 0;
             target.gate.check().requireActive();
             confirm(target,call,step,frame);
@@ -162,6 +166,7 @@ public final class Lab extends Application implements DeviceCapabilities.Foregro
                 shared = frame.number;
                 return new JSONObject().put("status","read").put("frame",shared);
             }
+            Evidence.add(this,Evidence.Event.INPUT_APPROVED);
             Session.Frame after = target.send(name,args);
             record(target,Evidence.Event.MODEL_INPUT,after.result);
             if (after.result!=Step.FrameResult.OK) {
@@ -197,6 +202,8 @@ public final class Lab extends Application implements DeviceCapabilities.Foregro
             TextView warning = new TextView(activity);
             warning.setPadding(32,8,32,12);
             warning.setText(step.frame==0 ? "원격 모델과 대화 기록에 남을 수 있어요. 개인정보가 보이면 거절하세요."
+                    : "enter".equals(step.op)
+                    ? "주소창에 이동할 주소가 보일 때만 허용하세요. 양식 제출이나 메시지 전송은 거절하세요."
                     : "인증·결제·전송은 거절하고 직접 진행하세요. 다음 화면은 별도 승인 후 공유해요.");
             pane.addView(warning);
             ImageView image = new ImageView(activity);
@@ -206,10 +213,14 @@ public final class Lab extends Application implements DeviceCapabilities.Foregro
                     .setNegativeButton("거절하고 종료",null)
                     .setPositiveButton(step.frame==0?"한 장 보내기":"한 번 허용",(d,w)->answer.complete(true)).create();
             dialog = ask;
-            ask.setOnDismissListener(d -> { answer.complete(false); if (dialog==ask) dialog=null; });
+            ask.setOnDismissListener(d -> {
+                if (answer.complete(false) && step.frame!=0 && active==target)
+                    Evidence.add(this,Evidence.Event.INPUT_CANCELLED);
+                if (dialog==ask) dialog=null;
+            });
             ask.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
             ask.show();
-            if (step.frame==0) Evidence.add(this,Evidence.Event.SCREEN_PREVIEW);
+            Evidence.add(this,step.frame==0 ? Evidence.Event.SCREEN_PREVIEW : Evidence.Event.INPUT_PREVIEW);
             ask.getButton(AlertDialog.BUTTON_POSITIVE).setFilterTouchesWhenObscured(true);
         });
         try {

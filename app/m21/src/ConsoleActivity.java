@@ -141,7 +141,7 @@ public final class ConsoleActivity extends Activity {
         if (code.startsWith("START_")) return "전용 화면을 여는 중에 연결이 중단됐어요. 위 오류 이름만 알려 주세요.";
         switch (code) {
             case "CHROME_CONFLICT": return "다른 화면에서 Chrome이 보입니다. 분할 화면을 끝내고 Chrome을 닫아 주세요.";
-            case "FOREGROUND": case "APP_PAUSED": return "시험 앱이 앞에 보이지 않아 중지했어요.";
+            case "FOREGROUND": case "APP_PAUSED": return "Android Agent가 앞에 보이지 않아 중지했어요.";
             case "CHROME_MISSING": return "설치된 Chrome을 찾을 수 없어요.";
             case "LAUNCH_DENIED": return "Android가 전용 화면에서 Chrome 실행을 허용하지 않았어요.";
             case "NO_WINDOW": return "전용 화면에서 Chrome 창을 확인하지 못했어요.";
@@ -154,7 +154,7 @@ public final class ConsoleActivity extends Activity {
     private void failed(String code) {
         if (ended || isFinishing() || isDestroyed()) return;
         Evidence.displayFailure(this,code);
-        String detail = "시험 중단 · " + code + "\n" + message(code);
+        String detail = "작업 중단 · " + code + "\n" + message(code);
         if (target!=null && lab.active()==target) lab.stop(detail);
         endScreen(detail);
     }
@@ -190,7 +190,7 @@ public final class ConsoleActivity extends Activity {
             if ("input".equals(name)) params.put("text",text);
             new Step(name,params);
             run("observe".equals(name) ? null : Evidence.Event.MANUAL_INPUT,()->target.send(name,params));
-        } catch (Exception invalid) { status.setText("지원하지 않는 입력이에요. 영문과 숫자로 시험하세요."); }
+        } catch (Exception invalid) { status.setText("지원하지 않는 입력이에요. 영문과 숫자를 사용하세요."); }
     }
 
     private interface Action { void run() throws Exception; }

@@ -22,7 +22,7 @@ final class DeviceKey {
         KeyPairGenerator gen = KeyPairGenerator.getInstance("RSA", "AndroidKeyStore");
         gen.initialize(new KeyGenParameterSpec.Builder(NAME, KeyProperties.PURPOSE_SIGN)
                 .setKeySize(2048)
-                .setCertificateSubject(new X500Principal("CN=AndroidAgent-M21"))
+                .setCertificateSubject(new X500Principal("CN="+Signer.PEER))
                 // Conscrypt prepares TLS CertificateVerify before delegating the final
                 // signature to AndroidKeyStore. The key remains sign-only and non-exportable.
                 .setDigests(KeyProperties.DIGEST_NONE, KeyProperties.DIGEST_SHA256,

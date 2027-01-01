@@ -39,8 +39,10 @@ public final class AgentService extends Service implements AppServerConnection.L
     public void runNativeSchedule(String id,java.util.function.Consumer<Boolean> done){if(androidEvents==null){done.accept(false);return;}try{JSONObject row=androidEvents.ledger.internal(id);if(row==null||!row.getString("workspace").equals(store.owner(row.getString("session")))){androidEvents.ledger.finish(id,"cancelled","SESSION_NOT_IN_WORKSPACE");done.accept(false);return;}}catch(Exception e){done.accept(false);return;}androidEvents.runScheduled(id,done);}
     public void stopNativeSchedule(String id){if(androidEvents!=null)androidEvents.stopScheduled(id);}
     public void visible(Activity activity,String workspace,String session,boolean visible){
-        if(getApplication() instanceof DeviceCapabilities.ForegroundBackend)
+        if(activity instanceof LabChat){
             ((DeviceCapabilities.ForegroundBackend)getApplication()).visible(activity,workspace,session,visible);
+            return;
+        }
         if(androidIntents!=null)androidIntents.visible(activity,workspace,session,visible);if(sdkPlatform!=null)sdkPlatform.visible(activity,workspace,session,visible);}
     public void permissionResult(Activity activity,int request){if(sdkPlatform!=null)sdkPlatform.permissionResult(activity,request);}
     public void activityResult(int request,int result,Intent data){if(sdkPlatform!=null)sdkPlatform.activityResult(request,result,data);}
@@ -64,7 +66,7 @@ public final class AgentService extends Service implements AppServerConnection.L
     CredentialVault legacyCredentials;
     private GeneratedImages generatedImages;
     private final DeviceCapabilities capabilities=new DeviceCapabilities();
-    private DeviceCapabilities deviceTools=capabilities;
+    private final DeviceCapabilities chromeTools=new DeviceCapabilities();
     private final Set<String> stopRequests=ConcurrentHashMap.newKeySet();
     public void requestStop(String session,Result callback){stopRequests.add(session);submit(()->stopSession(session),callback);}
     public void stopSession(String session)throws Exception{stopRequests.add(session);if(requests!=null)requests.cancelSession(session);if(androidSdk!=null)androidSdk.cancelSession(session);if(androidEvents!=null)androidEvents.ledger.cancelSession(session);sessions.stop(session);}
@@ -75,7 +77,8 @@ public final class AgentService extends Service implements AppServerConnection.L
             ()->destroyed||stopped||generation!=expectedGeneration||stopRequests.contains(id)||sessions.toolCancelled(id,turn));
         try{
             checkRunning();
-            JSONObject result=deviceTools.invoke(call,params.getString("tool"),params.getJSONObject("arguments"));
+            DeviceCapabilities tools=store.chromeOnly(owner)?chromeTools:capabilities;
+            JSONObject result=tools.invoke(call,params.getString("tool"),params.getJSONObject("arguments"));
             String state=result.optString("status");
             if(state.equals("unknown_outcome"))lifetime.notice(id,"기기 작업 결과 확인이 필요합니다","요청을 다시 보내기 전에 실제 처리 상태를 확인해 주세요.");
             return call.withActivity(toolResult(!state.equals("policy_denied")&&!state.equals("dispatch_failed"),result));
@@ -128,6 +131,7 @@ public final class AgentService extends Service implements AppServerConnection.L
     public boolean backgroundRunning(){return lifetime!=null&&lifetime.running();}
     public void dismissNotice(String id){lifetime.dismiss(id);}
     public void stopBackground(){
+        ((dev.androidagent.lab.Lab)getApplication()).manual();
         AgentLifetime.enabled(this,false);stopped=true;generation++;closeRemote();
         if(connection!=null)connection.close();
         lifetime.stop();remoteDiagnostics.record("service_stopped");if(floating!=null)floating.refresh();stopSelf();changed();
@@ -160,10 +164,9 @@ public final class AgentService extends Service implements AppServerConnection.L
         try{journal=new ExecutionJournal(new java.io.File(getFilesDir(),"execution-journal.json").toPath());journal.recoverInterrupted();}
         catch(Exception e){journal=null;error="실행 기록을 읽지 못했습니다. 기존 기록을 보존했으며 새 실행은 중지됩니다.";}
         if(getApplication() instanceof DeviceCapabilities.ForegroundBackend){
-            // Separate registry. Only the foreground backend can be discovered or invoked.
-            deviceTools=new DeviceCapabilities();
-            deviceTools.guard(this::policyGuard);
-            try{deviceTools.register((DeviceCapabilities.ForegroundBackend)getApplication());}
+            // Never replace the registry used by ordinary, remote or scheduled tasks.
+            chromeTools.guard(this::policyGuard);
+            try{chromeTools.register((DeviceCapabilities.ForegroundBackend)getApplication());}
             catch(IOException impossible){throw new IllegalStateException(impossible);}
         }
         try{
@@ -285,7 +288,7 @@ public final class AgentService extends Service implements AppServerConnection.L
         loginId=value.getString("loginId");loginUrl=candidate;changed();
     }
     public void logout() throws Exception {
-        JSONArray all=store.list();
+        JSONArray all=store.allWorkspaces();
         for(int i=0;i<all.length();i++){JSONArray ids=all.getJSONObject(i).getJSONArray("sessions");for(int j=0;j<ids.length();j++)if(sessions.busy(ids.getJSONObject(j).getString("id")))throw new IOException("ACTIVE_TURNS");}
         webLink.clear();
         rpc().call("account/logout",new JSONObject(),15000);loginUrl="";loginId="";refreshAccount();
@@ -333,7 +336,13 @@ public final class AgentService extends Service implements AppServerConnection.L
     public String newSession(String workspace) throws Exception {
         return sharedPhone.createSession(workspace);
     }
-    String newLocalSession(String workspace) throws Exception {store.get(workspace);String id=sessions.create(files.root(workspace).toString());store.attach(workspace,id);return id;}
+    String newChromeSession(String workspace) throws Exception {
+        if(!store.chromeOnly(workspace))throw new IOException("CHROME_WORKSPACE_REQUIRED");
+        String id=sessions.createChrome(files.root(workspace).toString());
+        store.attach(workspace,id);
+        return id;
+    }
+    String newLocalSession(String workspace) throws Exception {if(store.chromeOnly(workspace))throw new IOException("PRIVATE_CHROME_SESSION");String id=sessions.create(files.root(workspace).toString());store.attach(workspace,id);return id;}
     public synchronized int deleteFiles(String owner,java.util.List<String> paths)throws Exception{
         java.util.List<String> checked=files.deletionPaths(owner,paths);int deleted=0;
         for(String path:checked){try{deleteFile(owner,path);deleted++;}catch(Exception e){if(deleted==0)throw e;throw new IOException("PARTIAL_DELETE:"+deleted+"/"+checked.size(),e);}}return deleted;
@@ -493,6 +502,7 @@ public final class AgentService extends Service implements AppServerConnection.L
             if("android_battery_status".equals(params.optString("tool")))throw new java.io.IOException("TOOL_RETIRED");
             sessions.validateTool(params);String id=params.getString("threadId"),turn=params.getString("turnId"),owner=store.owner(id);
             if(DeviceCapabilities.DISCOVER.equals(params.optString("tool"))||DeviceCapabilities.EXECUTE.equals(params.optString("tool")))return deviceTool(params,owner,id,turn);
+            if(store.chromeOnly(owner))throw new IOException("CHROME_ONLY");
             if(params.optString("tool").endsWith("_app_feedback")){
                 try{
                     String tool=params.getString("tool");JSONObject args=params.getJSONObject("arguments");FeedbackTool.validate(tool,args);FeedbackClient client=new FeedbackClient(this);

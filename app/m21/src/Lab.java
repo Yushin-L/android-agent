@@ -13,7 +13,7 @@ import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.json.*;
 
-/** Only installed in the test package. A visible owner and fresh approvals are mandatory. */
+/** A visible owner and fresh approvals are mandatory. */
 public final class Lab extends Application implements DeviceCapabilities.ForegroundBackend {
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final AtomicBoolean busy = new AtomicBoolean();
@@ -65,7 +65,7 @@ public final class Lab extends Application implements DeviceCapabilities.Foregro
         ScreenGate.State state = candidate.gate.check();
         if (state==ScreenGate.State.ACTIVE) return false;
         Evidence.displayFailure(this,state.name());
-        stop("시험 중단 · " + state.name() + "\n" + state.message);
+        stop("작업 중단 · " + state.name() + "\n" + state.message);
         return true;
     }
 
@@ -89,7 +89,8 @@ public final class Lab extends Application implements DeviceCapabilities.Foregro
     }
 
     @Override public void visible(Object activity, String w, String s, boolean visible) {
-        if (visible && activity instanceof Activity) {
+        if (!(activity instanceof dev.androidagent.probe.LabChat)) return;
+        if (visible) {
             if (ownerTurn!=null && (!w.equals(workspace) || !s.equals(session))) stop("대화가 바뀌어서 종료했어요.");
             chat = (Activity)activity;
             workspace = w;

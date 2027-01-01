@@ -29,7 +29,7 @@ import io.github.muntashirakon.adb.LocalLink;
 public final class LabActivity extends Activity {
     private static final ExecutorService WORK = Executors.newSingleThreadExecutor();
     private final Handler ui = new Handler(Looper.getMainLooper());
-    private LinearLayout column;
+    private LinearLayout column, pairingFields;
     private EditText pairPort, code, connectPort;
     private Button pair, check, forget, stop, display, chrome;
     private android.widget.CheckBox auto;
@@ -49,7 +49,9 @@ public final class LabActivity extends Activity {
         super.onCreate(state);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         ScrollView scroll = new ScrollView(this);
-        scroll.setBackgroundColor(0xfff2f7f4);
+        boolean dark = (getResources().getConfiguration().uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
+                == android.content.res.Configuration.UI_MODE_NIGHT_YES;
+        scroll.setBackgroundColor(dark ? 0xff111a16 : 0xfff2f7f4);
         column = new LinearLayout(this);
         column.setOrientation(LinearLayout.VERTICAL);
         column.setPadding(dp(20), dp(18), dp(20), dp(32));
@@ -62,36 +64,43 @@ public final class LabActivity extends Activity {
             return insets;
         });
         setContentView(scroll);
-        label("Android Agent   /   M21", 15);
-        label("Chrome 가상 화면 시험", 26);
-        label("운영 앱과 별개로 실행돼요. 기존 Chrome 프로필이 사용될 수 있어요. 결제·로그인·개인정보 입력은 피하세요.", 17);
+        if (!Signer.STANDALONE && android.os.Build.VERSION.SDK_INT<36) { finish(); return; }
+        if (Signer.STANDALONE) label("Android Agent   /   M21", 15);
+        label("Chrome 가상 화면", 26);
+        label("설치된 Chrome을 별도 화면에서 직접 조작하거나 FreeHand에 맡길 수 있어요. 기존 프로필이 열릴 수 있으니 민감한 화면은 공유하지 마세요.",17);
         keyStatus = label("", 16);
-        status = label("검사할 항목을 선택하세요.", 17);
-        status.setBackgroundColor(0xffdcefe5);
+        status = label("신뢰하는 Wi-Fi에서만 무선 디버깅을 사용하세요.", 17);
+        status.setBackgroundColor(dark ? 0xff203c30 : 0xffdcefe5);
         status.setPadding(dp(12), dp(12), dp(12), dp(12));
         stop = button("검사 중지", v -> stop("검사를 중지했어요."));
-        button("시험 결과 요약",v->new AlertDialog.Builder(this).setTitle("이 기기의 최근 32단계")
+        button("작업 기록",v->new AlertDialog.Builder(this).setTitle("이 기기의 최근 32단계")
                 .setMessage(Evidence.summary(this)).setPositiveButton("닫기",null)
                 .setNegativeButton("기록 지우기",(d,w)->getSharedPreferences("evidence",0).edit().clear().apply()).show());
-        button("FreeHand 계정 준비",v -> startActivity(new Intent(this,dev.androidagent.probe.LabChat.class)));
-        label("1   가상 화면", 20);
-        label("디버깅 없이 시험 색상을 표시하고 Chrome 실행 가능 여부만 조회해요.", 16);
-        display = button("가상 화면 검사", v -> display());
-        label("2   이 폰과 페어링", 20);
-        label("신뢰하는 Wi-Fi에서만 진행하세요. 설정과 이 앱을 분할 화면으로 열고 개발자 옵션 → 무선 디버깅 → 페어링 코드로 기기 페어링을 선택하세요.", 16);
+        if (Signer.STANDALONE) button("FreeHand 계정 준비",v -> startActivity(new Intent(this,dev.androidagent.probe.LabChat.class)));
         button("개발자 옵션 열기", v -> {
             try { startActivity(new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)); }
             catch (RuntimeException e) { report("설정에서 개발자 옵션을 직접 열어 주세요."); }
         });
-        label("팝업의 IP 주소 끝에 있는 포트와 6자리 코드를 입력하세요. 페어링하면 이 앱의 키로 ADB 시스템 명령을 실행할 권한이 생겨요. 이 앱은 Chrome 시험 전용 프로그램만 시작해요.", 16);
+        LinearLayout root = column;
+        pairingFields = column = new LinearLayout(this);
+        column.setOrientation(LinearLayout.VERTICAL);
+        root.addView(column);
+        label("가상 화면 확인",20);
+        label("디버깅 없이 시험 색상을 표시하고 Chrome 실행 가능 여부만 조회해요.", 16);
+        display = button("가상 화면 검사", v -> display());
+        label("이 폰과 처음 연결하기", 20);
+        if (!Signer.STANDALONE) label("M21 시험판과 키가 달라 처음 한 번은 이 앱에서 페어링해야 해요.",16);
+        label("신뢰하는 Wi-Fi에서만 진행하세요. 설정과 Android Agent를 분할 화면으로 열고 개발자 옵션 → 무선 디버깅 → 페어링 코드로 기기 페어링을 선택하세요.", 16);
+        label("팝업의 IP 주소 끝에 있는 포트와 6자리 코드를 입력하세요. 페어링하면 이 앱의 키로 ADB 시스템 명령을 실행할 권한이 생겨요. 이 앱은 Chrome 가상 화면용 프로그램만 시작해요.", 16);
         pairPort = number("페어링 포트", 5, false);
         code = number("6자리 코드", 6, true);
         pair = button("이 기기와 페어링", v -> new AlertDialog.Builder(this)
-                .setTitle("진단 앱의 키를 이 폰에 등록할까요?")
+                .setTitle("Android Agent의 키를 이 폰에 등록할까요?")
                 .setMessage("이 기기의 무선 디버깅에만 연결하세요. 검사를 마친 뒤 키와 시스템 페어링을 모두 삭제할 수 있어요.")
                 .setNegativeButton("취소", (d, w) -> code.getText().clear())
                 .setPositiveButton("등록", (d, w) -> start(true)).show());
-        label("3   저장된 키로 연결 확인", 20);
+        column = root;
+        label("연결 포트 확인",20);
         label("무선 디버깅 첫 화면의 ‘IP 주소 및 포트’에서 포트만 입력하세요. 페어링 포트와 달라요. 확인 후 즉시 연결을 닫아요.", 16);
         connectPort = number("연결 포트", 5, false);
         check = button("TLS 연결 확인", v -> start(false));
@@ -106,8 +115,8 @@ public final class LabActivity extends Activity {
             }
         });
         column.addView(auto);
-        label("4   실제 Chrome",20);
-        label("Android 16에서 Chrome을 닫고 시작하세요. 주 화면에 Chrome이 나타나면 즉시 중지하세요. 화면을 떠나거나 95초 동안 조작하지 않으면 종료돼요.",16);
+        label("Chrome 시작",20);
+        label("분할 화면을 끝내고 주 화면에서 Chrome을 닫은 뒤 시작하세요. 주 화면에 Chrome이 나타나면 즉시 중지하세요. 화면을 떠나거나 95초 동안 조작하지 않으면 종료돼요.",16);
         chrome = button("가상 화면에서 Chrome 열기",v -> {
             int port = LocalLink.parsePort(connectPort.getText().toString());
             if (port<0 || !Recovery.wifi(this) || Recovery.debugging(this)==0 || android.os.Build.VERSION.SDK_INT<36) {
@@ -119,10 +128,10 @@ public final class LabActivity extends Activity {
                     .setNegativeButton("취소",null).setPositiveButton("시작",(d,w)->
                         startActivity(new Intent(this,ConsoleActivity.class).putExtra("port",port))).show();
         });
-        label("5   연결 해제", 20);
-        label("앱에서 키를 지우고 무선 디버깅의 페어링된 기기에서 AndroidAgent-M21도 삭제하세요.", 16);
+        label("연결 해제",20);
+        label("앱에서 키를 지우고 무선 디버깅의 페어링된 기기에서 "+Signer.PEER+"도 삭제하세요.", 16);
         forget = button("저장된 키 삭제", v -> new AlertDialog.Builder(this)
-                .setTitle("이 기기의 진단 키를 삭제할까요?")
+                .setTitle("이 기기의 페어링 키를 삭제할까요?")
                 .setMessage("다시 연결하려면 새 페어링 코드가 필요해요.")
                 .setNegativeButton("취소", null)
                 .setPositiveButton("삭제", (d, w) -> keys(true)).show());
@@ -133,6 +142,7 @@ public final class LabActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        if (isFinishing()) return;
         Lab app = (Lab)getApplication();
         String last = app.last.isEmpty()?Recovery.prefs(this).getString("report",""):app.last;
         if (!last.isEmpty()) report(last);
@@ -157,7 +167,7 @@ public final class LabActivity extends Activity {
                     hasKey = exists;
                     ready = true;
                     update();
-                    if (erase) report("진단 키를 삭제했어요. 설정에서 AndroidAgent-M21도 삭제하세요.");
+                    if (erase) report("페어링 키를 삭제했어요. 설정에서 "+Signer.PEER+"도 삭제하세요.");
                 });
             } catch (Exception e) {
                 ui.post(() -> report("기기 키 저장소를 확인하지 못했어요."));
@@ -234,7 +244,7 @@ public final class LabActivity extends Activity {
             Evidence.add(this,pairing?Evidence.Event.PAIR:Evidence.Event.TLS);
             if (!pairing && auto.isChecked()) Recovery.prefs(this).edit()
                     .putString("peer",request.peer()).putInt("port",port).apply();
-            report(pairing ? "페어링을 마쳤어요. 3단계에서 연결을 확인하세요."
+            report(pairing ? "페어링을 마쳤어요. 연결 포트를 입력하고 TLS 연결을 확인하세요."
                     : "로컬 ADB의 TLS 연결 응답을 확인하고 연결을 닫았어요.");
         });
     }
@@ -262,7 +272,8 @@ public final class LabActivity extends Activity {
 
     private void update() {
         boolean busy = link != null || probe != null;
-        keyStatus.setText(!ready ? "키 확인 중" : hasKey ? "기기에 진단 키가 있어요." : "저장된 진단 키 없음");
+        keyStatus.setText(!ready ? "키 확인 중" : hasKey ? "기기에 페어링 키가 있어요." : "저장된 페어링 키 없음");
+        pairingFields.setVisibility(hasKey && !Signer.STANDALONE ? View.GONE : View.VISIBLE);
         pair.setEnabled(ready && !busy && !hasKey);
         check.setEnabled(ready && !busy && hasKey);
         forget.setEnabled(check.isEnabled());
@@ -283,7 +294,7 @@ public final class LabActivity extends Activity {
         TextView view = new TextView(this);
         view.setText(value);
         view.setTextSize(size);
-        view.setTextColor(0xff163c31);
+
         view.setLineSpacing(0, 1.22f);
         if (size >= 20) view.setTypeface(Typeface.DEFAULT_BOLD);
         view.setPadding(0, dp(size >= 20 ? 18 : 6), 0, dp(8));

@@ -16,10 +16,10 @@ public final class LinkTest {
             if (LocalLink.marker(untrusted.getBytes("US-ASCII"))!=LocalLink.Startup.WORKER)
                 throw new AssertionError();
         }
-        String apk = "/data/app/~~Ab09==/dev.androidagent.lab-Ab+-09==/base.apk";
+        String apk = "/data/app/~~Ab09==/"+dev.androidagent.lab.Signer.APPLICATION_ID+"-Ab+-09==/base.apk";
         String token = "12345678123456781234567812345678";
         if (!LocalLink.entry(apk,token).endsWith("ChromeDisplay "+token)) throw new AssertionError();
-        for (String path : new String[]{apk+";id", apk+"\n", apk.replace("lab","other"), "/tmp/base.apk"}) {
+        for (String path : new String[]{apk+";id", apk+"\n", apk.replace(dev.androidagent.lab.Signer.APPLICATION_ID,"dev.androidagent.other"), "/tmp/base.apk"}) {
             try { LocalLink.entry(path,token); throw new AssertionError(); } catch (IOException expected) {}
         }
         try { LocalLink.entry(apk,token+";id"); throw new AssertionError(); } catch (IOException expected) {}

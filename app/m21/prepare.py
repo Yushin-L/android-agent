@@ -1,4 +1,4 @@
-"""Prepare pinned dependencies for the standalone M21 diagnostic, never the main APK."""
+"""Prepare pinned dependencies for Chrome virtual displays."""
 import hashlib
 from pathlib import Path
 import shutil
@@ -8,7 +8,7 @@ from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parent
 CACHE = ROOT.parent / "downloads/m21"
-OUT = ROOT / "build"
+OUT = ROOT.parent / "build/chrome" if "--main" in sys.argv else ROOT / "build"
 JIT = "https://jitpack.io/com/github/MuntashirAkon/"
 MAVEN = "https://repo.maven.apache.org/maven2/"
 LICENSE = "https://raw.githubusercontent.com/google/conscrypt/2.5.3/"

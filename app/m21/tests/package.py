@@ -30,6 +30,6 @@ with ZipFile(sys.argv[1]) as apk:
     assert hashlib.sha256(data).hexdigest() == apk.read("assets/freehand-runtime.sha256").decode().strip()
     runtime = ZipFile(io.BytesIO(data))
     assert runtime.read("host/m21_handoff.py") == Path("m21_handoff.py").read_bytes()
-    assert b"from m21_handoff import ChromeAgent as HostAgent" in runtime.read("host/host.py")
+    assert runtime.read("host/host.py") == Path("/host/host.py").read_bytes()
     assert runtime.read("host/engine.py") == Path("/host/engine.py").read_bytes()
 print("PASS isolated package, permissions, launcher, lab worker, FreeHand runtime and ARM64 dependencies")

@@ -28,7 +28,7 @@ public final class TlsTest {
         ctx.init(km.getKeyManagers(), trust.getTrustManagers(), null);
         PrivateKey key = (PrivateKey) keys.getKey("test", password);
         checkPairing(ctx,key,keys.getCertificate("test"));
-        String apk = "/data/app/~~abc==/dev.androidagent.lab-Test==/base.apk";
+        String apk = "/data/app/~~abc==/"+dev.androidagent.lab.Signer.APPLICATION_ID+"-Test==/base.apk";
         String ticket = "12345678123456781234567812345678";
         for (int mode=0; mode<4; mode++) {
             boolean valid = (mode & 1)==0, launch = mode>=2;

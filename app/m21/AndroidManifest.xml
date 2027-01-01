@@ -33,7 +33,7 @@
             </intent-filter>
         </receiver>
         <activity android:name=".LabActivity" android:exported="true"
-            android:windowSoftInputMode="adjustResize" android:launchMode="singleTop" android:theme="@android:style/Theme.Material.Light.NoActionBar">
+            android:windowSoftInputMode="adjustResize" android:launchMode="singleTop">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>

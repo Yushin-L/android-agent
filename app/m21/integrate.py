@@ -1,5 +1,6 @@
 """Assemble the isolated lab from the verified ARM64 release payload and local sources."""
 import hashlib
+from identity import generate
 import io
 import shutil
 import sys
@@ -28,11 +29,7 @@ with ZipFile(base) as apk:
             if entry.filename == "host/engine.py":
                 data = Path("/host/engine.py").read_bytes()
             if entry.filename == "host/host.py":
-                # Keep the pinned host and swap only the agent class in the isolated lab APK.
-                if data.count(b"    HostAgent,\n") != 1:
-                    raise ValueError("Unexpected FreeHand host import")
-                data = data.replace(b"    HostAgent,\n", b"").replace(
-                    b"from accounts import Accounts", b"from m21_handoff import ChromeAgent as HostAgent\nfrom accounts import Accounts")
+                data = Path("/host/host.py").read_bytes()
             new.writestr(entry, data)
         new.writestr("host/m21_handoff.py", Path("m21_handoff.py").read_bytes())
     runtime.with_suffix(".sha256").write_text(hashlib.sha256(runtime.read_bytes()).hexdigest() + "\n")
@@ -47,6 +44,4 @@ p = out / "app/AgentLifetime.java"
 p.write_text(p.read_text().replace("local?NativeInteractionActivity.class:SharedChatActivity.class",
                                   "dev.androidagent.lab.LabActivity.class").replace(
                                       '.setContentTitle("Android Agent")', '.setContentTitle("Android Agent · M21")'))
-pin = hashlib.sha256((out / "lab.der").read_bytes()).hexdigest()
-(out / "vendor/Signer.java").write_text(
-    'package dev.androidagent.lab; final class Signer { static final String SHA256 = "' + pin + '"; }')
+generate(out, Path("AndroidManifest.xml"), out / "lab.der")

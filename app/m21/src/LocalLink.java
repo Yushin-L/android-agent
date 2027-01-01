@@ -1,6 +1,8 @@
 // This package deliberately exposes only fixed operations from the pinned libadb subset.
 package io.github.muntashirakon.adb;
 
+import dev.androidagent.lab.Signer;
+
 import java.io.Closeable;
 import java.io.IOException;
 import java.net.InetSocketAddress;
@@ -77,7 +79,7 @@ public final class LocalLink implements Closeable {
             for (byte b : code) if (b < '0' || b > '9') throw new IllegalArgumentException();
             stage = Stage.SETUP;
             try (PairingConnectionCtx ctx = new PairingConnectionCtx(
-                    LOOPBACK, port, code, key, certificate, "AndroidAgent-M21")) {
+                    LOOPBACK, port, code, key, certificate, Signer.PEER)) {
                 ctx.start();
             }
         } finally {
@@ -93,7 +95,8 @@ public final class LocalLink implements Closeable {
     }
 
     static String entry(String apk, String ticket) throws IOException {
-        if (!apk.matches("/data/app/[a-zA-Z0-9_~=+-]+/dev[.]androidagent[.]lab-[a-zA-Z0-9_~=+-]+/base[.]apk")
+        if (!apk.matches("/data/app/[a-zA-Z0-9_~=+-]+/" + java.util.regex.Pattern.quote(Signer.APPLICATION_ID)
+                + "-[a-zA-Z0-9_~=+-]+/base[.]apk")
                 || !ticket.matches("[a-f0-9]{32}")) throw new IOException("Invalid lab entry");
         return "exec:CLASSPATH=" + apk + " /system/bin/app_process / dev.androidagent.lab.ChromeDisplay " + ticket;
     }

@@ -19,16 +19,39 @@ public final class WorkspaceStore {
         data.getJSONArray("workspaces");
     }
     public synchronized JSONArray list() throws Exception {
+        JSONArray visible=allWorkspaces();
+        for(int i=visible.length()-1;i>=0;i--)
+            if(visible.getJSONObject(i).optBoolean("chromeOnly"))visible.remove(i);
+        return visible;
+    }
+    synchronized JSONArray allWorkspaces() throws Exception {
         return new JSONArray(data.getJSONArray("workspaces").toString());
     }
     public synchronized JSONObject get(String id) throws Exception {
         return new JSONObject(find(id).toString());
     }
     public synchronized String create(String name) throws Exception {
+        return create(name,false);
+    }
+    // One private workspace, one fresh FreeHand session per explicit handoff.
+    // A normal workspace with the same display name is unrelated.
+    public synchronized String chromeWorkspace() throws Exception {
+        JSONArray all=data.getJSONArray("workspaces");
+        for(int i=0;i<all.length();i++){
+            JSONObject w=all.getJSONObject(i);
+            if(w.optBoolean("chromeOnly"))return w.getString("id");
+        }
+        return create("Chrome 가상 화면",true);
+    }
+    public synchronized boolean chromeOnly(String id)throws Exception{
+        return find(id).optBoolean("chromeOnly");
+    }
+    private String create(String name,boolean chromeOnly) throws Exception {
         String title = name.trim();
         if (title.isEmpty() || title.length() > 120) throw new IOException("INVALID_WORKSPACE_NAME");
         String id = UUID.randomUUID().toString();
         mutate(() -> data.getJSONArray("workspaces").put(new JSONObject().put("id", id)
+            .put("chromeOnly",chromeOnly?Boolean.TRUE:null)
             .put("name", title).put("sessions", new JSONArray()).put("activeSession", "")
             .put("createdAt", System.currentTimeMillis())));
         return id;

@@ -23,7 +23,7 @@ Android 휴대폰을 에이전트의 실제 작업 환경으로 쓰는 개인용
 
 ## 주요 작업
 
-[M21 · Android 가상 디스플레이와 FreeHand Computer Use 실험](https://github.com/Yushin-L/android-agent/milestone/22) · [Chrome·FreeHand 통합 시험 APK](app/m21/) · [갤럭시 사용성·보안 검증 #176](https://github.com/Yushin-L/android-agent/issues/176)
+[M21 · Android 가상 디스플레이와 FreeHand Computer Use](https://github.com/Yushin-L/android-agent/milestone/22) · [메인 앱의 Chrome 가상 화면](app/m21/) · [적용 범위 #177](https://github.com/Yushin-L/android-agent/issues/177) · [갤럭시 사용성·보안 검증 #176](https://github.com/Yushin-L/android-agent/issues/176)
 
 [M20 · FreeHand v0.2.2 업데이트와 실행 안정성](https://github.com/Yushin-L/android-agent/milestone/21) · [공용 실행기](server/shared/freehand_host/README.md) · [후보 검증 #168](https://github.com/Yushin-L/android-agent/issues/168) · [운영 전환과 실기기 확인 #169](https://github.com/Yushin-L/android-agent/issues/169)
 

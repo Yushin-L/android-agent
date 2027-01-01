@@ -24,7 +24,7 @@ def test_case(root, case):
     host = Mock(root=root, android=True, fixture="")
     session = Conversation(host, "lab-" + case, root, {
         "dynamicTools": [{"name": name} for name in ("device_capabilities", "device_execute", "other")],
-        "model": "test",
+        "model": "test", "chromeHandoff": True,
     }, [])
     calls, bodies, frames = [], [], []
     actions = [("chrome_tap", {"frame":17,"x":320,"y":65}),
@@ -137,7 +137,18 @@ with tempfile.TemporaryDirectory() as tmp:
     from m21_handoff import ChromeAgent
     from upstream.providers import read_stream
 
-    assert HostAgent is ChromeAgent
+    assert HostAgent is not ChromeAgent
+    for name, android, options in (("ordinary",True,{}), ("web",False,{"chromeHandoff":True})):
+        normal = Conversation(Mock(root=root,android=android),name,root,options,[])
+        normal.begin({"input":[]},False)
+        assert type(normal.active) is HostAgent
+    for name, options in (("scheduled",{"scheduled":True}), ("compact",{})):
+        invalid = Conversation(Mock(root=root,android=True),name,root,dict(options,chromeHandoff=True),[])
+        try:
+            invalid.begin({"input":[]},name=="compact")
+            raise AssertionError("Unexpected Chrome session")
+        except ValueError:
+            pass
     blocked = ("hidden","denied","missing","invalid","cancel")
     single = ("input_denied","result_denied","changed","stale","badpoint","extra","parallel","partial","shell")
     for case in ("approved","navigate",*blocked,*single):

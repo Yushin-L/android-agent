@@ -32,7 +32,7 @@ final class RemoteAgentHost {
     private final Runnable changed=()->scheduleSnapshot();
     RemoteAgentHost(AgentService service,String workspace,String session)throws Exception{
         this.service=service;this.workspace=workspace;this.session=session;remembered=service.remotePairs.read();
-        if(!workspace.equals(service.store.owner(session)))throw new IOException("SESSION_NOT_IN_WORKSPACE");
+        if(service.store.chromeOnly(workspace)||!workspace.equals(service.store.owner(session)))throw new IOException("SESSION_NOT_IN_WORKSPACE");
         boolean dark=(service.getResources().getConfiguration().uiMode&Configuration.UI_MODE_NIGHT_MASK)==Configuration.UI_MODE_NIGHT_YES;
         web=new WebView(service);WebSettings settings=web.getSettings();settings.setJavaScriptEnabled(true);settings.setDomStorageEnabled(false);settings.setAllowFileAccess(false);settings.setAllowContentAccess(false);settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);settings.setJavaScriptCanOpenWindowsAutomatically(false);settings.setSupportMultipleWindows(false);settings.setTextZoom(Math.round(service.getResources().getConfiguration().fontScale*100));settings.setCacheMode(WebSettings.LOAD_NO_CACHE);
         web.setWebViewClient(new WebViewClient(){
@@ -127,7 +127,7 @@ final class RemoteAgentHost {
         inFlight=true;
         agent.submit(()->{
             if(!expected.start(command,SystemClock.elapsedRealtime()))return;
-            if(!operation.equals("create")&&!owner.equals(agent.store.owner(target)))throw new IOException("SESSION_NOT_IN_WORKSPACE");
+            if(!operation.equals("create")&&(agent.store.chromeOnly(owner)||!owner.equals(agent.store.owner(target))))throw new IOException("SESSION_NOT_IN_WORKSPACE");
             if(operation.equals("send")){
                 sharedRequest[0]=agent.sharedPhone.enqueueMapped(target,command.getString("text"),new JSONArray(),connection+id);
                 if(!sharedRequest[0])agent.sendMessage(owner,target,command.getString("text"),new JSONArray());

@@ -11,7 +11,7 @@ import java.io.IOException;
 /** Called only by the signed, user-started display worker. No app ActivityThread is registered
  * for a shell command. Use the provider lifecycle of Android's content command (API 36). */
 final class DisplayChannel {
-    private static final String AUTHORITY = "dev.androidagent.lab.bridge";
+    private static final String AUTHORITY = Signer.APPLICATION_ID + ".bridge";
     private static final int OWNER_USER = 0;
 
     final ParcelFileDescriptor fd;

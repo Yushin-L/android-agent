@@ -2,6 +2,8 @@
 
 웹과 Android의 기본 실행기는 [FreeHand](../server/shared/freehand_host/README.md)다. APK에 공용 실행기를 패키징해 폰에서 직접 실행한다. [M11 전환 기록](https://github.com/Yushin-L/android-agent/milestone/12) · [0.43.17-freehand / versionCode 110 배포 #151](https://github.com/Yushin-L/android-agent/pull/151) · [실기기 후속 검증 #160](https://github.com/Yushin-L/android-agent/issues/160)
 
+**0.44.0-freehand (112)**부터 Android 16 이상에서 **설정 → Android 앱 기능 → 휴대폰 앱 열기 → Chrome 가상 화면**을 연다. 기존 앱의 FreeHand 계정을 사용한다. [M21 사용 방법](m21/) · [적용 범위 #177](https://github.com/Yushin-L/android-agent/issues/177)
+
 [M20](https://github.com/Yushin-L/android-agent/milestone/21)의 **0.43.18-freehand (111)** 후보는 FreeHand v0.2.2 Preview를 포함한다. 공용 실행기를 변경하면 `prepare_freehand.py`로 APK 페이로드도 다시 만든다. [ARM64 후보 시험 #168](https://github.com/Yushin-L/android-agent/issues/168)과 [실기기 수용 #169](https://github.com/Yushin-L/android-agent/issues/169)을 구분한다.
 
 공유 웹의 **설정 → 휴대폰 연결**에서 발급받은 6자리 코드를 앱의 **설정 → 서버 연결 → 휴대폰 연결**에 입력한다. [공유 서버 연결 안내](../server/shared/README.md). 피드백과 스킬 저장소는 기존 서버 인증을 함께 사용한다. **설정 → 인증정보**에서 웹과 폰에서 함께 사용할 토큰을 등록한다. 대화에서 `/credential`로 같은 등록 화면을 연다. 기존 폰에만 있는 키는 항목별로 이전하거나 삭제할 수 있다. 캘린더 변경은 아래 절과 [#45](https://github.com/Yushin-L/android-agent/issues/45)를 따르며, 0.11.1 기준 기능·검증 현황은 [기준선 정리 #44](https://github.com/Yushin-L/android-agent/issues/44)를 따른다. 0.43.7부터 사용자 파일·폴더 첨부와 양방향 동기화의 50 MiB 상한을 제거했다. 아래 버전별 절은 당시 변경 기록이다.
@@ -15,13 +17,22 @@ Linux ARM64와 Docker가 필요하다. [FreeHand 런타임 빌드](../server/sha
 ```sh
 docker build -t android-agent-probe-builder:api35 app
 mkdir -p app/downloads
+python3 app/m21/prepare.py
 python3 app/prepare_freehand.py
 python3 app/prepare_markdown.py
 python3 app/prepare_script.py
 docker run --rm --network none --user "$(id -u):$(id -g)" -v "$PWD/app:/work" android-agent-probe-builder:api35
 ```
 
+Android 인터프리터와 네이티브 라이브러리를 이미 준비했고 호스트 Python 코드만 바뀐 경우에는 위의 `prepare_freehand.py` 단계에서 `--refresh-host`를 사용할 수 있다.
+
 빌드 결과는 `app/artifacts/android-agent-m11-freehand-arm64.apk`다. 빌드 과정에서 로컬 개발 서명키를 만든다.
+
+Chrome 통합 버전의 업데이트 검증은 격리 셸을 포함해 빌드한 뒤 빌더의 `/work`에서 다음과 같이 실행한다. 기존 APK와 서명, 요청 권한, 런처, 기존 네이티브 파일 및 격리 셸이 같고 버전 코드가 올라갔는지 확인한다. 새 APK에 포함된 FreeHand로 화면과 입력 승인 흐름을 모의 실행한다.
+
+```sh
+python3 -B m21/tests/main_package.py artifacts/android-agent-0.43.18-freehand-arm64.apk artifacts/android-agent-m11-freehand-arm64.apk
+```
 
 ## M18 격리 셸
 

@@ -33,10 +33,10 @@ public final class LabChat extends Activity implements ServiceConnection {
             view.setPadding(area.left+36,area.top+40,area.right+36,area.bottom+24);
             return bars;
         });
-        label(root,task?"Chrome  /  FreeHand":"FreeHand 시험 계정",24);
+        label(root,task?"Chrome  /  FreeHand":"FreeHand 계정",24);
         account = label(root,"연결 확인 중",17);
         if (!task) {
-            label(root,"운영 앱과 별도로 로그인해 주세요. 로그인 후 여기로 돌아와 뒤로 가기를 누르세요.",17);
+            label(root,"FreeHand 계정을 연결해 주세요. 로그인 후 여기로 돌아와 뒤로 가기를 누르세요.",17);
             login = button(root,"ChatGPT 로그인",v-> {
                 login.setEnabled(false);
                 service.submit(service::login,error-> {
@@ -68,7 +68,11 @@ public final class LabChat extends Activity implements ServiceConnection {
         button(root,task?"중지하고 직접 조작":"돌아가기",v->finish());
         setContentView(root);
         Intent intent = new Intent(this,AgentService.class).setAction(AgentLifetime.START);
-        startForegroundService(intent);
+        if (dev.androidagent.lab.Signer.STANDALONE) startForegroundService(intent);
+        else if (!AgentLifetime.enabled(this)) {
+            output.setText("에이전트가 꺼져 있어요. 설정에서 다시 켜 주세요.");
+            return;
+        }
         connected = bindService(intent,this,BIND_AUTO_CREATE);
     }
 
@@ -118,9 +122,8 @@ public final class LabChat extends Activity implements ServiceConnection {
         output.setText("새 대화를 준비하고 있어요.");
         AgentService agent = service;
         agent.submit(()-> {
-            workspace = agent.store.create("M21 Chrome");
-            agent.setPolicy(workspace,"manual");
-            session = agent.newLocalSession(workspace);
+            workspace = agent.store.chromeWorkspace();
+            session = agent.newChromeSession(workspace);
         },error-> {
             if (error!=null || !visible || cancelled) { output.setText("대화를 시작하지 못했어요."); return; }
             agent.visible(this,workspace,session,true);
@@ -147,7 +150,7 @@ public final class LabChat extends Activity implements ServiceConnection {
                 if ("agentMessage".equals(item.optString("type"))) result.append("\n\n").append(item.optString("text"));
             }
             if ("failed".equals(state) || "interrupted".equals(state) || "disconnected".equals(state))
-                result.append("\n요청이 중단됐어요. 시험 결과 요약과 실제 화면을 확인하세요.");
+                result.append("\n요청이 중단됐어요. 작업 기록과 실제 화면을 확인하세요.");
             output.setText(result.toString().trim());
         } catch (Exception ignored) { output.setText("응답을 읽지 못했어요."); }
     }
@@ -169,7 +172,7 @@ public final class LabChat extends Activity implements ServiceConnection {
     @Override protected void onDestroy() {
         if (service!=null) {
             service.unobserve(changed);
-            if (isFinishing()) service.stopBackground();
+            if (isFinishing() && dev.androidagent.lab.Signer.STANDALONE) service.stopBackground();
         }
         if (connected) unbindService(this);
         super.onDestroy();

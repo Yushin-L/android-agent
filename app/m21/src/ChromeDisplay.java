@@ -16,7 +16,7 @@ import org.json.JSONObject;
 
 /** Short-lived, foreground-only Android 16 experiment. All commands arrive over one private fd. */
 public final class ChromeDisplay {
-    private static final String LAB = "dev.androidagent.lab", CHROME = "com.android.chrome";
+    private static final String LAB = Signer.APPLICATION_ID, CHROME = "com.android.chrome";
     private static final int DESTROY_CONTENT = 1 << 8, TRUSTED = 1 << 10,
             OWN_FOCUS = 1 << 14, NO_FOCUS_STEAL = 1 << 16;
     private final Step.Lease lease = new Step.Lease();

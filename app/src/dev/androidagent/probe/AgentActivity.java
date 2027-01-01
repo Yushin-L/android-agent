@@ -199,12 +199,17 @@ public class AgentActivity extends Activity {
         if(service.sharedPhone.knownSelection(workspace,session))screen="chat";
         else{workspace="";session="";screen="home";}
     }
+    private void openChromeDisplay(){
+        startActivity(new Intent(this,dev.androidagent.lab.LabActivity.class));
+    }
     private void showApps(){
         saveUi();
         final java.util.List<android.content.pm.ResolveInfo> apps=new java.util.ArrayList<>(getPackageManager().queryIntentActivities(new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER),0));
         apps.removeIf(item->item.activityInfo==null||!item.activityInfo.exported||!item.activityInfo.enabled||!item.activityInfo.applicationInfo.enabled||item.activityInfo.packageName.equals(getPackageName()));
         apps.sort(new android.content.pm.ResolveInfo.DisplayNameComparator(getPackageManager()));
-        LinearLayout content=column();EditText search=new EditText(this);search.setSingleLine(true);search.setHint("앱 검색");search.setContentDescription("앱 검색");search.setTextSize(17);search.setTypeface(regular);content.addView(search);
+        LinearLayout content=column();
+        if(android.os.Build.VERSION.SDK_INT>=36)button(content,"Chrome 가상 화면",this::openChromeDisplay);
+        EditText search=new EditText(this);search.setSingleLine(true);search.setHint("앱 검색");search.setContentDescription("앱 검색");search.setTextSize(17);search.setTypeface(regular);content.addView(search);
         ListView list=new ListView(this);content.addView(list,new LinearLayout.LayoutParams(-1,dp(320)));
         java.util.List<android.content.pm.ResolveInfo> visible=new java.util.ArrayList<>();
         ArrayAdapter<String> adapter=new ArrayAdapter<String>(this,android.R.layout.simple_list_item_1){@Override public View getView(int position,View recycled,android.view.ViewGroup parent){TextView row=(TextView)super.getView(position,recycled,parent);row.setMinHeight(dp(56));row.setSingleLine(false);row.setTextSize(17);row.setTypeface(regular);row.setTextColor(ink);return row;}};list.setAdapter(adapter);
@@ -935,6 +940,8 @@ public class AgentActivity extends Activity {
         final String page=settingsPage;final int position=settingsPositions.getInt(page,0);settingsScroll.setOnScrollChangeListener((v,x,y,oldX,oldY)->settingsPositions.putInt(page,y));
         if(page.isEmpty()){
             settingsAccountRow=settingsRow("account","계정",service.account);
+            if(android.os.Build.VERSION.SDK_INT>=36)
+                settingsRow("chrome","Chrome 가상 화면","직접 조작 · FreeHand에 맡기기").setOnClickListener(v->openChromeDisplay());
             settingsRow("servers","서버 연결","휴대폰 연결 · 스킬 저장소와 피드백");
             settingsBackgroundRow=settingsRow("background","백그라운드와 알림",service.backgroundRunning()?"에이전트 실행 중 · 배터리와 알림 설정":"에이전트 꺼짐 · 배터리와 알림 설정");
             settingsRow("credentials","인증정보","API 토큰 등록 · 교체 · 삭제");

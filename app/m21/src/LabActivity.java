@@ -32,7 +32,8 @@ public final class LabActivity extends Activity {
     private final Runnable timeout = () -> stop("시간이 초과됐어요. 설정을 확인한 뒤 다시 시도하세요.");
     private LinearLayout column;
     private EditText pairPort, code, connectPort;
-    private Button pair, check, forget, stop, display;
+    private Button pair, check, forget, stop, display, chrome;
+    private android.widget.CheckBox auto;
     private TextView status, keyStatus;
     private LocalLink link;
     private DisplayProbe probe;
@@ -56,13 +57,17 @@ public final class LabActivity extends Activity {
         });
         setContentView(scroll);
         label("Android Agent   /   M21", 15);
-        label("기기 연결 진단", 26);
-        label("운영 앱과 별개로 실행돼요. 이 시험은 명령을 실행하거나 다른 앱을 조작하지 않아요.", 17);
+        label("Chrome 가상 화면 시험", 26);
+        label("운영 앱과 별개로 실행돼요. 기존 Chrome 프로필이 사용될 수 있어요. 결제·로그인·개인정보 입력은 피하세요.", 17);
         keyStatus = label("", 16);
         status = label("검사할 항목을 선택하세요.", 17);
         status.setBackgroundColor(0xffdcefe5);
         status.setPadding(dp(12), dp(12), dp(12), dp(12));
         stop = button("검사 중지", v -> stop("검사를 중지했어요."));
+        button("시험 결과 요약",v->new AlertDialog.Builder(this).setTitle("이 기기의 최근 32단계")
+                .setMessage(Evidence.summary(this)).setPositiveButton("닫기",null)
+                .setNegativeButton("기록 지우기",(d,w)->getSharedPreferences("evidence",0).edit().clear().apply()).show());
+        button("FreeHand 계정 준비",v -> startActivity(new Intent(this,dev.androidagent.probe.LabChat.class)));
         label("1   가상 화면", 20);
         label("디버깅 없이 시험 색상을 표시하고 Chrome 실행 가능 여부만 조회해요.", 16);
         display = button("가상 화면 검사", v -> display());
@@ -72,7 +77,7 @@ public final class LabActivity extends Activity {
             try { startActivity(new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)); }
             catch (RuntimeException e) { report("설정에서 개발자 옵션을 직접 열어 주세요."); }
         });
-        label("팝업의 IP 주소 끝에 있는 포트와 6자리 코드를 입력하세요. 페어링하면 이 앱의 키로 ADB 시스템 명령을 실행할 권한이 생겨요. 이 버전은 연결만 확인해요.", 16);
+        label("팝업의 IP 주소 끝에 있는 포트와 6자리 코드를 입력하세요. 페어링하면 이 앱의 키로 ADB 시스템 명령을 실행할 권한이 생겨요. 이 앱은 Chrome 시험 전용 프로그램만 시작해요.", 16);
         pairPort = number("페어링 포트", 5, false);
         code = number("6자리 코드", 6, true);
         pair = button("이 기기와 페어링", v -> new AlertDialog.Builder(this)
@@ -84,17 +89,56 @@ public final class LabActivity extends Activity {
         label("무선 디버깅 첫 화면의 ‘IP 주소 및 포트’에서 포트만 입력하세요. 페어링 포트와 달라요. 확인 후 즉시 연결을 닫아요.", 16);
         connectPort = number("연결 포트", 5, false);
         check = button("TLS 연결 확인", v -> start(false));
-        label("4   연결 해제", 20);
+        auto = new android.widget.CheckBox(this);
+        auto.setText("업데이트·재부팅 뒤 Wi-Fi에서 로컬 연결만 자동 확인");
+        auto.setChecked(Recovery.prefs(this).getBoolean("auto",false));
+        auto.setOnCheckedChangeListener((b,enabled) -> {
+            if (!enabled) Recovery.disable(this);
+            else {
+                Recovery.prefs(this).edit().putBoolean("auto",true).apply();
+                report("TLS 연결 확인을 눌러 기기 응답을 등록하세요.");
+            }
+        });
+        column.addView(auto);
+        label("4   실제 Chrome",20);
+        label("Android 16에서 Chrome을 닫고 시작하세요. 주 화면에 Chrome이 나타나면 즉시 중지하세요. 화면을 떠나거나 95초 동안 조작하지 않으면 종료돼요.",16);
+        chrome = button("가상 화면에서 Chrome 열기",v -> {
+            int port = LocalLink.parsePort(connectPort.getText().toString());
+            if (port<0 || !Recovery.wifi(this) || Recovery.debugging(this)==0 || android.os.Build.VERSION.SDK_INT<36) {
+                report("Android 16 이상, Wi-Fi와 무선 디버깅, 연결 포트를 확인하세요.");
+                return;
+            }
+            new AlertDialog.Builder(this).setTitle("이 폰의 Chrome을 열까요?")
+                    .setMessage("ADB 권한으로 10분 이내의 전용 화면을 열고 example.org에 접속해요. 기존 탭에 영향이 있을 수 있어요. 화면을 모델에 보내기 전에는 별도 확인을 받아요.")
+                    .setNegativeButton("취소",null).setPositiveButton("시작",(d,w)->
+                        startActivity(new Intent(this,ConsoleActivity.class).putExtra("port",port))).show();
+        });
+        label("5   연결 해제", 20);
         label("앱에서 키를 지우고 무선 디버깅의 페어링된 기기에서 AndroidAgent-M21도 삭제하세요.", 16);
         forget = button("저장된 키 삭제", v -> new AlertDialog.Builder(this)
                 .setTitle("이 기기의 진단 키를 삭제할까요?")
                 .setMessage("다시 연결하려면 새 페어링 코드가 필요해요.")
                 .setNegativeButton("취소", null)
                 .setPositiveButton("삭제", (d, w) -> keys(true)).show());
+        int port = Recovery.prefs(this).getInt("port",-1);
+        if (port>0) connectPort.setText(""+port);
         keys(false);
     }
 
+    @Override protected void onResume() {
+        super.onResume();
+        Lab app = (Lab)getApplication();
+        String last = app.last.isEmpty()?Recovery.prefs(this).getString("report",""):app.last;
+        if (!last.isEmpty()) report(last);
+        app.last = "";
+    }
+
     private void keys(boolean erase) {
+        if (erase) {
+            Recovery.disable(this);
+            auto.setChecked(false);
+            connectPort.getText().clear();
+        }
         ready = false;
         update();
         WORK.execute(() -> {
@@ -175,6 +219,9 @@ public final class LabActivity extends Activity {
             ui.removeCallbacks(timeout);
             link = null;
             keys(false);
+            if (ok) Evidence.add(this,pairing?Evidence.Event.PAIR:Evidence.Event.TLS);
+            if (ok && !pairing && auto.isChecked()) Recovery.prefs(this).edit()
+                    .putString("peer",request.peer()).putInt("port",port).apply();
             if (pairing) report(ok ? "페어링을 마쳤어요. 3단계에서 연결을 확인하세요."
                     : "페어링 실패. 설정에서 새 코드와 페어링 포트를 확인하세요.");
             else report(ok ? "로컬 ADB의 TLS 연결 응답을 확인하고 연결을 닫았어요."
@@ -209,6 +256,8 @@ public final class LabActivity extends Activity {
         pair.setEnabled(ready && !busy && !hasKey);
         check.setEnabled(ready && !busy && hasKey);
         forget.setEnabled(check.isEnabled());
+        chrome.setEnabled(check.isEnabled());
+        auto.setEnabled(check.isEnabled());
         display.setEnabled(!busy);
         stop.setVisibility(busy ? View.VISIBLE : View.GONE);
     }

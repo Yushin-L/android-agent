@@ -11,10 +11,19 @@ public final class DeviceCapabilities {
     public static final class Call {
         public final String workspace,session,turn,id;public final BooleanSupplier cancelled;
         final JSONArray credentialActivity;
+        private boolean nested;
+        private JSONObject approvedImage;
+        public void attachApprovedJpeg(String base64)throws JSONException{
+            if(nested||approvedImage!=null)throw new IllegalStateException();
+            approvedImage=new JSONObject().put("type","image").put("mimeType","image/jpeg").put("data",base64);
+        }
         public Call(String workspace,String session,String turn,String id,BooleanSupplier cancelled){this(workspace,session,turn,id,cancelled,new JSONArray());}
         private Call(String workspace,String session,String turn,String id,BooleanSupplier cancelled,JSONArray activity){this.workspace=workspace;this.session=session;this.turn=turn;this.id=id;this.cancelled=cancelled;credentialActivity=activity;}
-        Call nested(String id){return new Call(workspace,session,turn,id,cancelled,credentialActivity);}
+        Call nested(String id){Call child=new Call(workspace,session,turn,id,cancelled,credentialActivity);child.nested=true;return child;}
         JSONObject withActivity(JSONObject reply)throws JSONException{
+            if(approvedImage!=null && reply.optBoolean("success") && !cancelled.getAsBoolean())
+                reply.getJSONArray("contentItems").put(approvedImage);
+            approvedImage=null;
             if(credentialActivity.length()>0)reply.getJSONArray("contentItems").put(new JSONObject().put("type","inputText")
                 .put("text",new JSONObject().put("credentialActivity",credentialActivity).toString()));
             return reply;
@@ -24,6 +33,10 @@ public final class DeviceCapabilities {
         String id();
         JSONObject describe(Call call)throws Exception;
         JSONObject execute(Call call,String operation,JSONObject arguments)throws Exception;
+    }
+    // Optional application-supplied backend limited to direct calls in a visible conversation.
+    public interface ForegroundBackend extends Backend {
+        void visible(Object activity,String workspace,String session,boolean visible);
     }
     public interface Guard {JSONObject check(Call call,String capability,String operation,JSONObject arguments)throws Exception;}
     public interface ContextInfo {JSONObject read(Call call)throws Exception;}
@@ -51,6 +64,7 @@ public final class DeviceCapabilities {
         }
         if(!EXECUTE.equals(tool)||args.length()!=3||!(args.opt("capability") instanceof String)||!(args.opt("operation") instanceof String)||!(args.opt("arguments") instanceof JSONObject))throw new IOException("INVALID_CAPABILITY_ARGUMENTS");
         Backend backend;synchronized(this){backend=backends.get(args.getString("capability"));}if(backend==null)throw new IOException("CAPABILITY_UNAVAILABLE");
+        if(backend instanceof ForegroundBackend && (call.nested||call.turn.isEmpty()))throw new IOException("DIRECT_TURN_REQUIRED");
         JSONObject input=new JSONObject(args.getJSONObject("arguments").toString());
         String operation=args.getString("operation");
         JSONObject outcome=null;

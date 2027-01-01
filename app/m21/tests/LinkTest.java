@@ -11,6 +11,13 @@ import java.util.concurrent.TimeUnit;
 
 public final class LinkTest {
     public static void main(String[] args) throws Exception {
+        String apk = "/data/app/~~Ab09==/dev.androidagent.lab-Ab+-09==/base.apk";
+        String token = "12345678123456781234567812345678";
+        if (!LocalLink.entry(apk,token).endsWith("ChromeDisplay "+token)) throw new AssertionError();
+        for (String path : new String[]{apk+";id", apk+"\n", apk.replace("lab","other"), "/tmp/base.apk"}) {
+            try { LocalLink.entry(path,token); throw new AssertionError(); } catch (IOException expected) {}
+        }
+        try { LocalLink.entry(apk,token+";id"); throw new AssertionError(); } catch (IOException expected) {}
         for (String input : new String[]{"", "999", "1023", "5555", "-1", "65536", "999999999999",
                 "127.0.0.1:12345", " 12345", "01234", "1234\n", "１２３４５"}) {
             if (LocalLink.parsePort(input) >= 0) throw new AssertionError(input);

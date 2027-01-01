@@ -1,4 +1,4 @@
-// This package deliberately exposes only two operations from the pinned libadb subset.
+// This package deliberately exposes only fixed operations from the pinned libadb subset.
 package io.github.muntashirakon.adb;
 
 import java.io.Closeable;
@@ -15,6 +15,8 @@ public final class LocalLink implements Closeable {
     private static final ThreadLocal<LocalLink> PAIRING = new ThreadLocal<>();
     private Socket active;
     private boolean closed;
+    private String peer;
+    public String peer() { return peer; }
 
     public static int parsePort(String text) {
         if (!text.matches("[1-9][0-9]{3,4}")) return -1;
@@ -59,6 +61,20 @@ public final class LocalLink implements Closeable {
 
     // Confirm the TLS handshake and device banner, then disconnect. No OPEN or AUTH fallback.
     public void check(int port, PrivateKey key, Certificate certificate) throws Exception {
+        exchange(port, key, certificate, null);
+    }
+
+    static String entry(String apk, String ticket) throws IOException {
+        if (!apk.matches("/data/app/[a-zA-Z0-9_~=+-]+/dev[.]androidagent[.]lab-[a-zA-Z0-9_~=+-]+/base[.]apk")
+                || !ticket.matches("[a-f0-9]{32}")) throw new IOException("Invalid lab entry");
+        return "exec:CLASSPATH=" + apk + " /system/bin/app_process / dev.androidagent.lab.ChromeDisplay " + ticket;
+    }
+
+    public void launch(int port, PrivateKey key, Certificate certificate, String apk, String ticket) throws Exception {
+        exchange(port, key, certificate, entry(apk, ticket));
+    }
+
+    private void exchange(int port, PrivateKey key, Certificate certificate, String destination) throws Exception {
         try (Socket socket = connect(port)) {
             socket.getOutputStream().write(AdbProtocol.generateConnect(35));
             AdbProtocol.Message request = AdbProtocol.Message.parse(
@@ -77,6 +93,22 @@ public final class LocalLink implements Closeable {
                         || !new String(response.payload, 0, 8, java.nio.charset.StandardCharsets.US_ASCII)
                                 .equals("device::"))
                     throw new IOException("No connection confirmation");
+                peer = java.util.Base64.getEncoder().encodeToString(java.security.MessageDigest
+                        .getInstance("SHA-256").digest(tls.getSession().getPeerCertificates()[0].getPublicKey().getEncoded()));
+                if (destination == null) return;
+                tls.getOutputStream().write(AdbProtocol.generateOpen(1, destination));
+                AdbProtocol.Message accepted = AdbProtocol.Message.parse(
+                        tls.getInputStream(), AdbProtocol.A_VERSION_SKIP_CHECKSUM, 4096);
+                if (accepted.command != AdbProtocol.A_OKAY || accepted.arg1 != 1 || accepted.arg0 == 0)
+                    throw new IOException("Helper unavailable");
+                // No stdin. The only data channel is a one-use Binder socket pair.
+                tls.setSoTimeout(0);
+                while (true) {
+                    AdbProtocol.Message next = AdbProtocol.Message.parse(
+                            tls.getInputStream(), AdbProtocol.A_VERSION_SKIP_CHECKSUM, 65536);
+                    if (next.command != AdbProtocol.A_WRTE || next.arg0 != accepted.arg0 || next.arg1 != 1) return;
+                    tls.getOutputStream().write(AdbProtocol.generateReady(1, accepted.arg0));
+                }
             }
         } finally {
             close();

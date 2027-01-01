@@ -38,7 +38,10 @@ public final class AgentService extends Service implements AppServerConnection.L
     private AndroidData androidData;
     public void runNativeSchedule(String id,java.util.function.Consumer<Boolean> done){if(androidEvents==null){done.accept(false);return;}try{JSONObject row=androidEvents.ledger.internal(id);if(row==null||!row.getString("workspace").equals(store.owner(row.getString("session")))){androidEvents.ledger.finish(id,"cancelled","SESSION_NOT_IN_WORKSPACE");done.accept(false);return;}}catch(Exception e){done.accept(false);return;}androidEvents.runScheduled(id,done);}
     public void stopNativeSchedule(String id){if(androidEvents!=null)androidEvents.stopScheduled(id);}
-    public void visible(Activity activity,String workspace,String session,boolean visible){if(androidIntents!=null)androidIntents.visible(activity,workspace,session,visible);if(sdkPlatform!=null)sdkPlatform.visible(activity,workspace,session,visible);}
+    public void visible(Activity activity,String workspace,String session,boolean visible){
+        if(getApplication() instanceof DeviceCapabilities.ForegroundBackend)
+            ((DeviceCapabilities.ForegroundBackend)getApplication()).visible(activity,workspace,session,visible);
+        if(androidIntents!=null)androidIntents.visible(activity,workspace,session,visible);if(sdkPlatform!=null)sdkPlatform.visible(activity,workspace,session,visible);}
     public void permissionResult(Activity activity,int request){if(sdkPlatform!=null)sdkPlatform.permissionResult(activity,request);}
     public void activityResult(int request,int result,Intent data){if(sdkPlatform!=null)sdkPlatform.activityResult(request,result,data);}
     public void setPolicy(String owner,String mode)throws Exception{store.get(owner);policy.set(owner,mode);requests.invalidate();changed();}
@@ -61,6 +64,7 @@ public final class AgentService extends Service implements AppServerConnection.L
     CredentialVault legacyCredentials;
     private GeneratedImages generatedImages;
     private final DeviceCapabilities capabilities=new DeviceCapabilities();
+    private DeviceCapabilities deviceTools=capabilities;
     private final Set<String> stopRequests=ConcurrentHashMap.newKeySet();
     public void requestStop(String session,Result callback){stopRequests.add(session);submit(()->stopSession(session),callback);}
     public void stopSession(String session)throws Exception{stopRequests.add(session);if(requests!=null)requests.cancelSession(session);if(androidSdk!=null)androidSdk.cancelSession(session);if(androidEvents!=null)androidEvents.ledger.cancelSession(session);sessions.stop(session);}
@@ -71,7 +75,7 @@ public final class AgentService extends Service implements AppServerConnection.L
             ()->destroyed||stopped||generation!=expectedGeneration||stopRequests.contains(id)||sessions.toolCancelled(id,turn));
         try{
             checkRunning();
-            JSONObject result=capabilities.invoke(call,params.getString("tool"),params.getJSONObject("arguments"));
+            JSONObject result=deviceTools.invoke(call,params.getString("tool"),params.getJSONObject("arguments"));
             String state=result.optString("status");
             if(state.equals("unknown_outcome"))lifetime.notice(id,"기기 작업 결과 확인이 필요합니다","요청을 다시 보내기 전에 실제 처리 상태를 확인해 주세요.");
             return call.withActivity(toolResult(!state.equals("policy_denied")&&!state.equals("dispatch_failed"),result));
@@ -155,6 +159,13 @@ public final class AgentService extends Service implements AppServerConnection.L
         sessions=new SessionController((method,params)->rpc().call(method,params,45000),runtime.workspace.getAbsolutePath(),this::changed);
         try{journal=new ExecutionJournal(new java.io.File(getFilesDir(),"execution-journal.json").toPath());journal.recoverInterrupted();}
         catch(Exception e){journal=null;error="실행 기록을 읽지 못했습니다. 기존 기록을 보존했으며 새 실행은 중지됩니다.";}
+        if(getApplication() instanceof DeviceCapabilities.ForegroundBackend){
+            // Separate registry. Only the foreground backend can be discovered or invoked.
+            deviceTools=new DeviceCapabilities();
+            deviceTools.guard(this::policyGuard);
+            try{deviceTools.register((DeviceCapabilities.ForegroundBackend)getApplication());}
+            catch(IOException impossible){throw new IllegalStateException(impossible);}
+        }
         try{
             policy=new PermissionPolicy(new java.io.File(getFilesDir(),"permission-policy.json").toPath(),store.list());
             androidIntents=new AndroidIntents(this);

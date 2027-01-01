@@ -609,7 +609,10 @@ class HostAgent(Agent):
             )
             ok = result.get("success", False)
             content = result.get("contentItems", [])
-            item["contentItems"] = content
+            item["contentItems"] = [
+                {k: v for k, v in part.items() if k != "data"} if part.get("type") == "image" else part
+                for part in content
+            ]
             item["success"] = ok
         self._check_cancel()
         session.item(self.turn, dict(item, status="completed" if ok else "failed"))

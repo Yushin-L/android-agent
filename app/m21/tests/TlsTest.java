@@ -27,13 +27,17 @@ public final class TlsTest {
         SSLContext ctx = SSLContext.getInstance("TLSv1.3");
         ctx.init(km.getKeyManagers(), trust.getTrustManagers(), null);
         PrivateKey key = (PrivateKey) keys.getKey("test", password);
-        for (boolean valid : new boolean[]{true, false}) {
+        String apk = "/data/app/~~abc==/dev.androidagent.lab-Test==/base.apk";
+        String ticket = "12345678123456781234567812345678";
+        for (int mode=0; mode<4; mode++) {
+            boolean valid = (mode & 1)==0, launch = mode>=2;
             try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"));
                  LocalLink link = new LocalLink()) {
                 server.setSoTimeout(4000);
                 FutureTask<Boolean> result = new FutureTask<>(() -> {
                     try {
-                        link.check(server.getLocalPort(), key, keys.getCertificate("test"));
+                        if (launch) link.launch(server.getLocalPort(),key,keys.getCertificate("test"),apk,ticket);
+                        else link.check(server.getLocalPort(), key, keys.getCertificate("test"));
                         return true;
                     } catch (IOException failed) { return false; }
                 });
@@ -52,13 +56,24 @@ public final class TlsTest {
                         tls.getOutputStream().write(AdbProtocol.generateMessage(AdbProtocol.A_CNXN,
                                 AdbProtocol.A_VERSION_SKIP_CHECKSUM, 4096,
                                 (valid ? "device::features=test" : "host::features=test").getBytes("US-ASCII")));
+                        if (valid && launch) {
+                            AdbProtocol.Message open = AdbProtocol.Message.parse(tls.getInputStream(),
+                                    AdbProtocol.A_VERSION_SKIP_CHECKSUM,4096);
+                            if (open.command!=AdbProtocol.A_OPEN || open.arg0!=1 ||
+                                    !new String(open.payload,"US-ASCII").equals(LocalLink.entry(apk,ticket)+"\0"))
+                                throw new AssertionError();
+                            tls.getOutputStream().write(AdbProtocol.generateReady(2,1));
+                            tls.getOutputStream().write(AdbProtocol.generateWrite(2,1,new byte[]{42},0,1));
+                            expect(tls,AdbProtocol.A_OKAY);
+                            tls.getOutputStream().write(AdbProtocol.generateClose(2,1));
+                        }
                         if (tls.getInputStream().read() != -1 || result.get(4, TimeUnit.SECONDS) != valid)
                             throw new AssertionError("Unexpected TLS result or additional command");
                     }
                 }
             }
         }
-        System.out.println("PASS TLS 1.3 client authentication, device banner, invalid banner, no command");
+        System.out.println("PASS TLS 1.3 client authentication, device banner, invalid banner, check without command, fixed lab launch only");
     }
     private static void expect(Socket socket, int command) throws IOException {
         if (AdbProtocol.Message.parse(socket.getInputStream(), AdbProtocol.A_VERSION_SKIP_CHECKSUM,

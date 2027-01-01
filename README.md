@@ -1,12 +1,45 @@
 # Android Agent
 
+Android 휴대폰을 에이전트의 실제 작업 환경으로 쓰는 개인용 앱이다. 웹에서 보낸 메시지는 Ubuntu의 **FreeHand**가, 폰에서 보낸 메시지는 Android 앱 안의 **FreeHand**가 처리한다. 모델 추론은 원격에서 수행한다.
+
+[Android 앱 빌드](app/README.md) · [공유 서버와 휴대폰 연결](server/shared/README.md) · [FreeHand 실행기와 테스트](server/shared/freehand_host/README.md) · [작업 규칙](AGENTS.md)
+
+## 구조와 경계
+
+- 하나의 작업 공간에 여러 대화를 만든다. `/new`로 새 대화를 시작하거나 `/resume`으로 기존 대화를 열어도 같은 작업 폴더를 사용한다.
+- 웹과 폰은 대화와 파일 버전을 공유한다. 공유 서버는 사용자 원문, 응답, 승인과 도구 실행 기록을 보관한다. 각 호스트는 공유 대화에 연결된 자체 세션과 편집 가능한 `transcript.json`을 관리한다.
+- 기기를 바꾸면 다음 실행에 필요한 대화 기록을 이어받는다. 과거 도구 호출을 다시 실행하지 않는다. 도구의 실제 실행 결과와 모델의 설명을 구분한다.
+- PC와 폰의 채팅·파일 목록은 [공용 웹 화면](server/shared/web/)을 사용한다. 폰의 페어링, 기기 설정과 네이티브 동작은 [Android 앱](app/)이 담당한다.
+
+## FreeHand 전환과 후속 검증
+
+`main`은 FreeHand 운영 소스다. [기본 실행기 전환 #101](https://github.com/Yushin-L/android-agent/pull/101)과 [Codex 실행 파일 제거 #108](https://github.com/Yushin-L/android-agent/pull/108) 이후 사용자는 수 주간 사용하면서 문제가 없었고 사용감도 좋았다고 평가했다. [M11](https://github.com/Yushin-L/android-agent/milestone/12)에서 FreeHand 채택을 확정했다. [Codex 기반 앱 0.42.2](https://github.com/Yushin-L/android-agent/issues/97)는 비교 기준으로 남긴다.
+
+| 후속 마일스톤 | 남은 확인 |
+|---|---|
+| [M12 · Android 도구](https://github.com/Yushin-L/android-agent/milestone/13) | [실기기에서 작업 파일 재개와 도구 결과 대조 #160](https://github.com/Yushin-L/android-agent/issues/160) |
+| [M13 · 실행 복구](https://github.com/Yushin-L/android-agent/milestone/14) | [웹 → 폰 → 웹 인계, 재시작과 버전 복귀 #161](https://github.com/Yushin-L/android-agent/issues/161) |
+| [M14 · 계정과 운영](https://github.com/Yushin-L/android-agent/milestone/15) | [호스트별 계정 갱신과 모델 목록 #162](https://github.com/Yushin-L/android-agent/issues/162) · [Ubuntu 작업 품질과 비용 #163](https://github.com/Yushin-L/android-agent/issues/163) |
+
+## 주요 작업
+
 [M19 · 공유 브라우저와 작업 공간 간 양방향 파일 처리](https://github.com/Yushin-L/android-agent/milestone/20) · [다운로드 선택과 외부 사이트 첨부](server/browser/README.md#작업-공간과-파일-주고받기) · [동기화와 문서 캐시](server/shared/README.md#파일-변경-감지와-문서-캐시)
 
 [M18 · Android 격리 실행 환경 및 범용 셸 구축](https://github.com/Yushin-L/android-agent/milestone/19) · [단말 검증 #149](https://github.com/Yushin-L/android-agent/issues/149)
 
 [M17 · 예약 작업 실행 권한 및 자동화 고도화](https://github.com/Yushin-L/android-agent/milestone/18) · [권한 설정과 실행 규칙](server/shared/README.md) · [M15 · 작업 공간별 FreeHand 예약 작업](https://github.com/Yushin-L/android-agent/milestone/16)
 
-Android 휴대폰을 에이전트의 실제 작업 환경으로 사용하는 개인용 앱이다. [Codex 실행 파일을 제거한 M11 후보 #107](https://github.com/Yushin-L/android-agent/issues/107)에서 웹 입력은 Ubuntu의 FreeHand가, 폰 입력은 Android 앱 내부의 FreeHand가 실행한다. 공유 대화와 작업 공간을 유지하며 모델 추론은 원격으로 수행한다. [M11 실험 및 검증 기록](https://github.com/Yushin-L/android-agent/milestone/12) · [런타임 구성과 테스트](server/shared/freehand_host/README.md)
+## 개발과 운영
+
+- Android 10 이상 ARM64를 대상으로 빌드한다. [0.43.17-freehand 배포 기록 #151](https://github.com/Yushin-L/android-agent/pull/151)과 [기기별 확인 범위 #22](https://github.com/Yushin-L/android-agent/issues/22)를 구분한다. 업데이트 설치에는 기존 서명키가 필요하다.
+- [공유 브라우저](server/browser/README.md)에서는 사용자와 FreeHand가 대화별로 조작권을 주고받는다. [M10](https://github.com/Yushin-L/android-agent/milestone/11)에서 사용 흐름을 추적한다.
+- [비공개 스킬 서버](server/skills/README.md)와 [피드백 서버](server/feedback/README.md)는 공통 인증을 사용한다. 사용자 피드백 대화는 비공개 DB에서 관리한다.
+- 요구사항, 설계 결정과 검증 결과는 [GitHub 마일스톤](https://github.com/Yushin-L/android-agent/milestones)과 연결된 이슈에 기록한다. 병합, 운영 배포와 실기기 검증은 각각 구분한다.
+
+`deploy/`, `docs/`, `docx/`, `reference/`, `experiments/`, `experiemtns/`는 로컬 자료로 보존하고 Git에서 제외한다. 기존 docs 9개는 기록 이슈 #1–#9에 이관했다. 새 계획을 docs에 쌓지 않는다. 인증정보·장치 토큰·서명키·DB·APK는 커밋하지 않는다.
+
+<details>
+<summary>Codex 기반 앱 0.42.2까지의 배포 기록과 당시 검증 범위</summary>
 
 아래는 이전 버전의 배포 기록이다. **0.42.2 / versionCode 89**에서는 같은 작업 공간의 대화를 독립적으로 실행하고 각각 중지할 수 있다. [0.42.2 배포 및 검증 #62](https://github.com/Yushin-L/android-agent/issues/62#issuecomment-7554726723).
 
@@ -72,7 +105,7 @@ Android 휴대폰을 에이전트의 실제 작업 환경으로 사용하는 개
 
 0.17.0에서 제거한 과거 알람·타이머 연결은 [#36](https://github.com/Yushin-L/android-agent/issues/36), 0.13.0의 캘린더 연결은 위 #45를 따른다. Notion OAuth/remote MCP, 홈 런처, 예약 작업, 자동 개발 실행·푸시 알림·자동 업데이트 설치는 아직 구현하지 않았다. Notion PAT 기반 REST API는 위 공유 스킬로 제공하며 실제 계정 검증은 별도다.
 
-## 구조와 경계
+## Codex 기반 앱의 구조와 경계
 
 - GUI 쓰레드는 `workspaces/<GUI UUID>/` 작업 폴더와 여러 Codex 대화 세션을 포함한다. GUI UUID와 Codex thread ID는 서로 다르다.
 - Codex는 대화 원본·맥락·실행 이력을, 앱은 GUI 매핑·화면 상태·실행 상태를 관리한다.
@@ -83,7 +116,7 @@ Android 휴대폰을 에이전트의 실제 작업 환경으로 사용하는 개
 - HTML은 읽기용 미리보기다. JavaScript 실행이나 임의 HTML 앱 실행 환경이 아니다.
 - 피드백 내용은 공개 GitHub에 올리지 않는다. 앱에서 조회를 요청하면 서버 기록을 읽으며 개발 에이전트 자동 실행·실시간 알림은 없다.
 
-## 검증 상태
+## 0.11.1 기준 검증 상태
 
 Samsung SM-S931N / Android 16에서 Codex 기동·ChatGPT 인증 재사용·모델 응답·배터리 도구 왕복·후속 대화를 확인했다([#8](https://github.com/Yushin-L/android-agent/issues/8)). 제품 UI는 후속 사용자 사용 결과를 거쳐 0.11.1 기준 수용되었다. 실제 사용자 피드백 접수도 확인했다.
 
@@ -91,9 +124,7 @@ Samsung SM-S931N / Android 16에서 Codex 기동·ChatGPT 인증 재사용·모�
 
 남은 확인: Android 화면 꺼짐·OS 종료·재부팅·삼성 전원 정책, 파일 picker/저장/삭제 실패 조합, WebView와 링크, 큰 글씨·TalkBack·회전, 타 기기 및 16KB 페이지 호환성. 일반적인 UI 수용이나 서버 테스트를 이 항목들의 검증 완료로 해석하지 않는다.
 
-## 마일스톤과 다음 단계
-
-공유 웹의 파일 아이콘 옆 지구본에서 대화별 Chromium 탭을 열고 사용자와 Ubuntu Codex가 조작권을 주고받는다. [웹 대화별 공유 브라우저 M10](https://github.com/Yushin-L/android-agent/milestone/11) · [ARM64 실행 환경과 검증 방법](server/browser/README.md).
+## 초기 마일스톤
 
 | 마일스톤 | 0.11.1 기준 상태 |
 |---|---|
@@ -105,14 +136,6 @@ Samsung SM-S931N / Android 16에서 Codex 기동·ChatGPT 인증 재사용·모�
 | [M5 · 홈 통합과 배포 범위](https://github.com/Yushin-L/android-agent/milestone/6) | 홈·지원 범위·배포/운영 정책 후속 |
 | [M6 · PC·웹 연결과 폰 에이전트 원격 활용](https://github.com/Yushin-L/android-agent/milestone/7) | 실기기 TURN 연결 확인 (#58), 선택 대화 원격 실행 구현 (#59), 실기기 실행 확인 대기 |
 
-현재 배포의 구현·검증은 [Android 실행 기반 #53](https://github.com/Yushin-L/android-agent/issues/53)과 하위 이슈에서 관리한다. 이전 기능은 [스킬 기반 인증정보 #24](https://github.com/Yushin-L/android-agent/issues/24)와 [스킬 저장소 #51](https://github.com/Yushin-L/android-agent/issues/51)에서 관리한다. [실행 안정성 M4](https://github.com/Yushin-L/android-agent/milestone/5)와 [배포·인증정보 운영 #22](https://github.com/Yushin-L/android-agent/issues/22)의 실기기·운영 확인은 남아 있다. [PC·웹 연결 조사 #52](https://github.com/Yushin-L/android-agent/issues/52)는 M6의 조사 기록이며, 연결 검증은 [#58](https://github.com/Yushin-L/android-agent/issues/58), 원격 대화 구현은 [#59](https://github.com/Yushin-L/android-agent/issues/59)에서 관리한다.
+당시 배포의 구현·검증은 [Android 실행 기반 #53](https://github.com/Yushin-L/android-agent/issues/53)과 하위 이슈에서 관리한다. 이전 기능은 [스킬 기반 인증정보 #24](https://github.com/Yushin-L/android-agent/issues/24)와 [스킬 저장소 #51](https://github.com/Yushin-L/android-agent/issues/51)에서 관리한다. [실행 안정성 M4](https://github.com/Yushin-L/android-agent/milestone/5)와 [배포·인증정보 운영 #22](https://github.com/Yushin-L/android-agent/issues/22)의 실기기·운영 확인은 남아 있다. [PC·웹 연결 조사 #52](https://github.com/Yushin-L/android-agent/issues/52)는 M6의 조사 기록이며, 연결 검증은 [#58](https://github.com/Yushin-L/android-agent/issues/58), 원격 대화 구현은 [#59](https://github.com/Yushin-L/android-agent/issues/59)에서 관리한다.
 
-## 개발과 운영
-
-- [앱 소스·빌드·버전별 구현 기록](app/README.md): `app/`. Android 10+ ARM64 빌드, targetSdk35, 런타임 `@mmmbuto/codex-cli-termux 0.160.0-termux.2`. 빌드 조건은 모든 기기 지원 약속이 아니다.
-- [비공개 스킬 서버·통합 인증·관리 CLI](server/skills/README.md): `server/skills/`. 피드백과 공통 인증·안정적인 소유자 ID, 별도 패키지 DB, 버전·검색·백업/복원.
-- [비공개 피드백 서버·관리 CLI](server/feedback/README.md): `server/feedback/`. SQLite, HTTPS, 장치별 인증. 자동 백업·데이터 삭제 정책·인증서 갱신은 후속 과제다.
-- APK는 HTTP 다운로드를 유지하며 원격 대화는 IP 인증서 기반 HTTPS를 사용한다. 기존 개발 서명키를 유지해야 업데이트 설치가 가능하다. 피드백 API는 별도 전용 인증서를 사용하는 HTTPS다.
-- [작업 규칙](AGENTS.md). 요구사항·설계·검증의 원본은 GitHub 마일스톤/이슈, 사용자 피드백 대화는 비공개 DB에서 관리한다.
-
-`deploy/`, `docs/`, `docx/`, `reference/`, `experiments/`, `experiemtns/`는 로컬 자료로 보존하고 Git에서 제외한다. 기존 docs 9개는 기록 이슈 #1–#9에 이관했다. 새 계획을 docs에 쌓지 않는다. 인증정보·장치 토큰·서명키·DB·APK는 커밋하지 않는다.
+</details>

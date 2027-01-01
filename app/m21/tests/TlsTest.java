@@ -27,6 +27,7 @@ public final class TlsTest {
         SSLContext ctx = SSLContext.getInstance("TLSv1.3");
         ctx.init(km.getKeyManagers(), trust.getTrustManagers(), null);
         PrivateKey key = (PrivateKey) keys.getKey("test", password);
+        checkPairing(ctx,key,keys.getCertificate("test"));
         String apk = "/data/app/~~abc==/dev.androidagent.lab-Test==/base.apk";
         String ticket = "12345678123456781234567812345678";
         for (int mode=0; mode<4; mode++) {
@@ -75,6 +76,44 @@ public final class TlsTest {
         }
         System.out.println("PASS TLS 1.3 client authentication, device banner, invalid banner, check without command, fixed lab launch only");
     }
+    private static void checkPairing(SSLContext ctx,PrivateKey key,java.security.cert.Certificate cert)
+            throws Exception {
+        java.lang.reflect.Method getManager = SslUtils.class.getDeclaredMethod("getKeyManager",KeyPair.class);
+        getManager.setAccessible(true);
+        javax.net.ssl.X509ExtendedKeyManager manager = (javax.net.ssl.X509ExtendedKeyManager)
+                getManager.invoke(null,new KeyPair(key,cert));
+        String[] types = {"EC","RSA"};
+        String engine = manager.chooseEngineClientAlias(types,null,ctx.createSSLEngine());
+        if (engine==null || !engine.equals(manager.chooseClientAlias(types,null,null))
+                || manager.getPrivateKey(engine)!=key
+                || manager.chooseEngineClientAlias(new String[]{"EC"},null,ctx.createSSLEngine())!=null)
+            throw new AssertionError("client identity selection");
+
+        // Exercise the real pairing entry point, not the separate ADB connect probe.
+        // JSSE lacks Android's export API. It must stop exactly there, before sending a code.
+        try (ServerSocket server = new ServerSocket(0,1,InetAddress.getByName("127.0.0.1"));
+             LocalLink link = new LocalLink()) {
+            server.setSoTimeout(5000);
+            byte[] digits = "001234".getBytes("US-ASCII");
+            FutureTask<LocalLink.Stage> worker = new FutureTask<>(()-> {
+                try { link.pair(server.getLocalPort(),digits,key,cert); throw new AssertionError(); }
+                catch (javax.net.ssl.SSLException expected) { return link.stage(); }
+            });
+            new Thread(worker).start();
+            try (Socket raw = server.accept(); SSLSocket tls = (SSLSocket)ctx.getSocketFactory()
+                    .createSocket(raw,"127.0.0.1",raw.getPort(),true)) {
+                tls.setUseClientMode(false);
+                tls.setNeedClientAuth(true);
+                tls.setSoTimeout(5000);
+                tls.startHandshake();
+                if (!cert.equals(tls.getSession().getPeerCertificates()[0])
+                        || worker.get(5,TimeUnit.SECONDS)!=LocalLink.Stage.EXPORT
+                        || !java.util.Arrays.equals(digits,new byte[6])) throw new AssertionError();
+            }
+        }
+        System.out.println("PASS RSA identity via engine and socket, pairing mutual TLS, stops at missing Android exporter");
+    }
+
     private static void expect(Socket socket, int command) throws IOException {
         if (AdbProtocol.Message.parse(socket.getInputStream(), AdbProtocol.A_VERSION_SKIP_CHECKSUM,
                 4096).command != command) throw new AssertionError();

@@ -29,7 +29,6 @@ import io.github.muntashirakon.adb.LocalLink;
 public final class LabActivity extends Activity {
     private static final ExecutorService WORK = Executors.newSingleThreadExecutor();
     private final Handler ui = new Handler(Looper.getMainLooper());
-    private final Runnable timeout = () -> stop("시간이 초과됐어요. 설정을 확인한 뒤 다시 시도하세요.");
     private LinearLayout column;
     private EditText pairPort, code, connectPort;
     private Button pair, check, forget, stop, display, chrome;
@@ -37,7 +36,14 @@ public final class LabActivity extends Activity {
     private TextView status, keyStatus;
     private LocalLink link;
     private DisplayProbe probe;
-    private boolean hasKey, ready;
+    private boolean hasKey, ready, pairingNow;
+
+    private final Runnable timeout = () -> {
+        if (link==null) return;
+        LinkFailure failure = new LinkFailure(pairingNow,link.stage(),new java.net.SocketTimeoutException());
+        Evidence.add(this,failure);
+        stop(failure.message());
+    };
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -183,6 +189,7 @@ public final class LabActivity extends Activity {
         byte[] digits = new byte[pairing ? 6 : 0];
         for (int i = 0; i < digits.length; ++i) digits[i] = (byte) code.getText().charAt(i);
         code.getText().clear();
+        pairingNow = pairing;
         LocalLink request = link = new LocalLink();
         report(pairing ? "기기와 페어링 중이에요." : "TLS 응답을 확인하고 있어요.");
         update();
@@ -193,7 +200,7 @@ public final class LabActivity extends Activity {
     private void runProbe(LocalLink request, boolean pairing, int port, byte[] digits) {
         DeviceKey key = null;
         boolean created = false;
-        boolean success = false;
+        LinkFailure problem = null;
         try (LocalLink ignored = request) {
             key = new DeviceKey();
             if (pairing) {
@@ -205,27 +212,30 @@ public final class LabActivity extends Activity {
             } else {
                 throw new IllegalStateException();
             }
-            success = true;
         } catch (Exception | LinkageError failed) {
+            problem = new LinkFailure(pairing,request.stage(),failed);
             if (created) {
                 try { key.erase(); } catch (Exception ignored) { /* refresh actual key state */ }
             }
         } finally {
             Arrays.fill(digits, (byte) 0);
         }
-        final boolean ok = success;
+        final LinkFailure failure = problem;
         ui.post(() -> {
             if (link != request) return;
             ui.removeCallbacks(timeout);
             link = null;
             keys(false);
-            if (ok) Evidence.add(this,pairing?Evidence.Event.PAIR:Evidence.Event.TLS);
-            if (ok && !pairing && auto.isChecked()) Recovery.prefs(this).edit()
+            if (failure!=null) {
+                Evidence.add(this,failure);
+                report(failure.message());
+                return;
+            }
+            Evidence.add(this,pairing?Evidence.Event.PAIR:Evidence.Event.TLS);
+            if (!pairing && auto.isChecked()) Recovery.prefs(this).edit()
                     .putString("peer",request.peer()).putInt("port",port).apply();
-            if (pairing) report(ok ? "페어링을 마쳤어요. 3단계에서 연결을 확인하세요."
-                    : "페어링 실패. 설정에서 새 코드와 페어링 포트를 확인하세요.");
-            else report(ok ? "로컬 ADB의 TLS 연결 응답을 확인하고 연결을 닫았어요."
-                    : "연결 실패. Wi-Fi와 무선 디버깅, 연결 포트와 페어링 유효 여부를 확인하세요.");
+            report(pairing ? "페어링을 마쳤어요. 3단계에서 연결을 확인하세요."
+                    : "로컬 ADB의 TLS 연결 응답을 확인하고 연결을 닫았어요.");
         });
     }
 

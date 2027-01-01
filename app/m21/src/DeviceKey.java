@@ -23,7 +23,11 @@ final class DeviceKey {
         gen.initialize(new KeyGenParameterSpec.Builder(NAME, KeyProperties.PURPOSE_SIGN)
                 .setKeySize(2048)
                 .setCertificateSubject(new X500Principal("CN=AndroidAgent-M21"))
-                .setDigests(KeyProperties.DIGEST_SHA256, KeyProperties.DIGEST_SHA384, KeyProperties.DIGEST_SHA512)
+                // Conscrypt prepares TLS CertificateVerify before delegating the final
+                // signature to AndroidKeyStore. The key remains sign-only and non-exportable.
+                .setDigests(KeyProperties.DIGEST_NONE, KeyProperties.DIGEST_SHA256,
+                        KeyProperties.DIGEST_SHA384, KeyProperties.DIGEST_SHA512)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
                 .setSignaturePaddings(KeyProperties.SIGNATURE_PADDING_RSA_PSS,
                         KeyProperties.SIGNATURE_PADDING_RSA_PKCS1)
                 .build());

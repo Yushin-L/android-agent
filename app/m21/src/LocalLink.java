@@ -13,6 +13,15 @@ import javax.net.ssl.SSLSocket;
 public final class LocalLink implements Closeable {
     private static final String LOOPBACK = "127.0.0.1";
     private static final ThreadLocal<LocalLink> PAIRING = new ThreadLocal<>();
+    // Only these fixed identifiers may leave this layer. Never expose an exception message.
+    public enum Stage { KEY, SETUP, PORT, HANDSHAKE, EXPORT, EXCHANGE, CONFIRM, PROTOCOL, TRUST }
+    private volatile Stage stage = Stage.KEY;
+    public Stage stage() { return stage; }
+    static void pairingStage(Stage stage) {
+        LocalLink owner = PAIRING.get();
+        if (owner != null) owner.stage = stage;
+    }
+
     private Socket active;
     private boolean closed;
     private String peer;
@@ -26,6 +35,7 @@ public final class LocalLink implements Closeable {
 
     private Socket connect(int port) throws IOException {
         if (parsePort(String.valueOf(port)) < 0) throw new IOException("Invalid port");
+        stage = Stage.PORT;
         Socket socket;
         synchronized (this) {
             if (closed || active != null) throw new IOException("Expired request");
@@ -40,7 +50,9 @@ public final class LocalLink implements Closeable {
     static Socket pairSocket(String host, int port) throws IOException {
         LocalLink owner = PAIRING.get();
         if (!LOOPBACK.equals(host) || owner == null) throw new IOException("Not a local pairing");
-        return owner.connect(port);
+        Socket socket = owner.connect(port);
+        owner.stage = Stage.HANDSHAKE;
+        return socket;
     }
 
     public void pair(int port, byte[] code, PrivateKey key, Certificate certificate) throws Exception {
@@ -48,6 +60,7 @@ public final class LocalLink implements Closeable {
         try {
             if (code.length != 6) throw new IllegalArgumentException();
             for (byte b : code) if (b < '0' || b > '9') throw new IllegalArgumentException();
+            stage = Stage.SETUP;
             try (PairingConnectionCtx ctx = new PairingConnectionCtx(
                     LOOPBACK, port, code, key, certificate, "AndroidAgent-M21")) {
                 ctx.start();
@@ -76,17 +89,20 @@ public final class LocalLink implements Closeable {
 
     private void exchange(int port, PrivateKey key, Certificate certificate, String destination) throws Exception {
         try (Socket socket = connect(port)) {
+            stage = Stage.PROTOCOL;
             socket.getOutputStream().write(AdbProtocol.generateConnect(35));
             AdbProtocol.Message request = AdbProtocol.Message.parse(
                     socket.getInputStream(), AdbProtocol.A_VERSION_SKIP_CHECKSUM, 0);
             if (request.command != AdbProtocol.A_STLS || request.dataLength != 0
                     || request.arg0 != AdbProtocol.A_STLS_VERSION) throw new IOException("TLS required");
             socket.getOutputStream().write(AdbProtocol.generateStls());
+            stage = Stage.HANDSHAKE;
             try (SSLSocket tls = (SSLSocket) SslUtils.getSslContext(new KeyPair(key, certificate))
                     .getSocketFactory().createSocket(socket, LOOPBACK, port, true)) {
                 tls.setSoTimeout(6000);
                 tls.setEnabledProtocols(new String[]{"TLSv1.3"});
                 tls.startHandshake();
+                stage = Stage.TRUST;
                 AdbProtocol.Message response = AdbProtocol.Message.parse(
                         tls.getInputStream(), AdbProtocol.A_VERSION_SKIP_CHECKSUM, 65536);
                 if (response.command != AdbProtocol.A_CNXN || response.dataLength < 8

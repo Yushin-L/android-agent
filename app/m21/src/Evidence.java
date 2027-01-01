@@ -10,13 +10,16 @@ final class Evidence {
         WIFI_FRAME, CELL_FRAME, UPDATE, BOOT, AUTO_TLS, AUTO_STOP, REVOKED, CHANNEL,
         DISPLAY, CHROME_CONFLICT, LAUNCH, OWNER, FRAME, INPUT_UNCONFIRMED, STALE_FRAME, STOP }
 
-    static synchronized void add(Context context,Event event) {
+    static void add(Context context,Event event) { append(context,event.name()); }
+    static void add(Context context,LinkFailure failure) { append(context,failure.code()); }
+
+    private static synchronized void append(Context context,String label) {
         SharedPreferences p = context.getSharedPreferences("evidence",0);
         String[] events = p.getString("steps","").split(" · ");
         StringBuilder summary = new StringBuilder();
         for (int i=Math.max(0,events.length-31); i<events.length; i++)
             if (!events[i].isEmpty()) summary.append(events[i]).append(" · ");
-        p.edit().putString("steps",summary.append(event.name()).toString()).apply();
+        p.edit().putString("steps",summary.append(label).toString()).apply();
     }
 
     static void frame(Context context) {

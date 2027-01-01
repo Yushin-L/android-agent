@@ -47,6 +47,13 @@ def fetch(offline):
             dest.write_bytes(data)
 
 
+def inject_before(source, marker, statement):
+    """Fail the build if a pinned vendor hook no longer matches."""
+    if source.count(marker) != 1:
+        raise ValueError(f"Missing or ambiguous vendor hook: {marker}")
+    return source.replace(marker, statement + "\n        " + marker)
+
+
 def prepare():
     for sub in ("deps", "lib/arm64-v8a", "assets/licenses", "vendor"):
         (OUT / sub).mkdir(parents=True, exist_ok=True)
@@ -72,11 +79,26 @@ def prepare():
                 # This single-use socket belongs to the cancellable loopback probe.
                 code = code.replace("new Socket(mHost, mPort)", "LocalLink.pairSocket(mHost, mPort)")
                 code = code.replace("Log.d(TAG, theirPeerInfo.toString());", "")
+                code = code.replace('Log.d(TAG, "Handshake succeeded.");', "")
+                code = inject_before(code, "sslSocket.startHandshake();",
+                                     'sslSocket.setSoTimeout(6000);\n        sslSocket.setEnabledProtocols(new String[]{"TLSv1.3"});')
+                for marker, stage in (("byte[] keyMaterial = exportKeyingMaterial(", "EXPORT"),
+                                      ("PairingAuthCtx pairingAuthCtx = PairingAuthCtx.createAlice(", "EXCHANGE"),
+                                      ("// Encrypt PeerInfo", "CONFIRM")):
+                    code = inject_before(code, marker, f"LocalLink.pairingStage(LocalLink.Stage.{stage});")
                 for field in ("mInputStream", "mOutputStream", "mPairingAuthCtx"):
                     op = "destroy" if field == "mPairingAuthCtx" else "close"
                     call = f"{field}.{op}();"
                     code = code.replace(call, f"if ({field} != null) {call}")
             if name == "SslUtils":
+                # Conscrypt can select the client certificate through either JSSE API.
+                code = inject_before(code, "    @Override\n            public String[] getServerAliases(",
+                                     """    @Override
+            public String chooseEngineClientAlias(String[] types, Principal[] issuers,
+                                                  javax.net.ssl.SSLEngine engine) {
+                return chooseClientAlias(types, issuers, null);
+            }
+""")
                 # The cached context otherwise retains the previous key after unpairing.
                 code = code.replace("private static SSLContext sslContext;", "")
                 code = code.replace("if (sslContext != null) {\n            return sslContext;\n        }",

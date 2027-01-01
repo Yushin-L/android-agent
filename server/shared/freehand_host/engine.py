@@ -14,7 +14,7 @@ from urllib.parse import unquote
 
 from upstream.compaction import SummaryRequest
 from upstream.providers import Responses
-from upstream.agent import Agent, Cancelled, image_part, truncate_middle, write_json
+from upstream.agent import VERSION, Agent, Cancelled, image_part, truncate_middle, write_json
 from catalog import API, credentials
 from commands import android_workspace_matches, run_command, bash_environment
 from wire import Peer
@@ -249,7 +249,7 @@ class HostAgent(Agent):
                 {
                     "protocolVersion": "2024-11-05",
                     "capabilities": {},
-                    "clientInfo": {"name": "FreeHand", "version": "0.1.5"},
+                    "clientInfo": {"name": "FreeHand", "version": VERSION},
                 },
             )
             peer.send({"method": "notifications/initialized"})

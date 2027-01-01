@@ -94,13 +94,13 @@ class Responses(BaseHTTPRequestHandler):
         events = []
         if isinstance(action, str):
             events.append(dict(type="response.output_text.delta", item_id=key, delta=action))
-        events.extend(
-            [
-                dict(type="response.output_item.done", item=item),
-                dict(type="response.completed", response=dict(id=ident(), status="completed",
-                     usage=getattr(self.server, "usage", {}))),
-            ]
-        )
+        if isinstance(action, list):
+            for index, output in action:
+                events.append(dict(type="response.output_item.done", output_index=index, item=output))
+        else:
+            events.append(dict(type="response.output_item.done", item=item))
+        events.append(dict(type="response.completed", response=dict(id=ident(), status="completed",
+                           usage=getattr(self.server, "usage", {}))))
         try:
             for event in events:
                 self.wfile.write(("data: " + json.dumps(event) + "\n\n").encode())
@@ -528,6 +528,37 @@ with http.server.HTTPServer(("127.0.0.1",0),Receiver) as server:
             bindings = db.execute("SELECT session FROM bindings WHERE chat=?", (self.chat,)).fetchall()
         self.assertEqual([b[0] for b in bindings], [sid, sid])
 
+    def test_rejected_auto_summary_restores_history_and_followup(self):
+        from freehand_host.upstream.agent import Agent, ModelError
+
+        home = self.root / "compaction"
+        agent = Agent(home)
+        agent.start()
+        agent.cfg.update(auth="api_key", max_turns=4,
+                         compaction=dict(enabled=True, threshold_tokens=2000, keep_recent_tokens=200))
+        agent.items = [agent.provider.user([dict(type="input_text", text=text)])
+                       for text in ("OLIVE " * 4000, "next question " * 120)]
+        agent.save_transcript()
+        agent.save_meta()
+        agent.queue_message("follow-up")
+        summary = dict(type="message", role="assistant", content=[dict(type="output_text", text="summary")])
+        with patch.object(agent, "call_model", side_effect=[
+            dict(status="completed", output=[summary], usage={"input_tokens": 100}),
+            ModelError(400, "invalid type in messages.1.content"),
+        ]) as model:
+            status, detail = agent.run_turn(interactive=True)
+            self.assertEqual(status, "error")
+            self.assertIn("Restored the original", detail)
+            self.assertEqual(model.call_count, 2)
+        restored = Agent(home)
+        self.assertTrue(restored.start())
+        self.assertEqual([item["content"][0]["text"] for item in restored.items],
+                         ["OLIVE " * 4000, "next question " * 120, "follow-up"])
+        restored.cfg.update(agent.cfg)
+        with patch.object(restored, "call_model") as model:
+            self.assertFalse(restored.compact_context(force=True))
+            model.assert_not_called()
+
     def test_compact_preserves_original_and_guidance(self):
         original = "prior draft sentence " * 300
         self.turn(original, "accepted wording: ELM")
@@ -539,6 +570,52 @@ with http.server.HTTPServer(("127.0.0.1",0),Receiver) as server:
         self.assertIn(summary, str(self.server.requests[-1][2]["input"]))
         self.assertNotIn(original, str(self.server.requests[-1][2]["input"]))
         self.assertEqual(self.call("read", chat=self.chat)["turns"][0]["prompt"], original)
+
+    def test_repeated_output_and_crash_during_next_tool(self):
+        # Simulate an SSE replay, then stop the actual host while a second tool is pending.
+        def command(key, text):
+            return dict(type="function_call", name="bash", id=key, call_id=key,
+                        arguments=json.dumps(dict(command=text, description="fixture")))
+
+        first = command("first", "printf A >> count.txt && printf saved-A")
+        second = command("second", "fh-call pending '{}'")
+        self.server.steps.extend([[(0, first), (0, first), (1, second)], "recovered"])
+        options = dict(cwd=str(self.workspace), dynamicTools=[dict(name="pending")])
+        rpc = Rpc(self.workspace)
+        self.addCleanup(rpc.close)
+        rpc.init()
+        sid = rpc.call("thread/start", options)["thread"]["id"]
+        params = dict(threadId=sid, model="fixture", input=[dict(type="text", text="start")])
+        rpc.call("turn/start", params)
+        while True:
+            event = rpc.read()
+            self.assertNotEqual(event.get("method"), "turn/completed", event)
+            if event.get("method") == "item/tool/call":
+                break
+        rpc.process.kill()
+        rpc.process.wait(timeout=5)
+        session = self.root / "fh" / "sessions" / sid
+        items = json.loads((session / "transcript.json").read_text())["items"]
+        self.assertEqual([i["call_id"] for i in items if i["type"] == "function_call"], ["first", "second"])
+        self.assertEqual([i["call_id"] for i in items if i["type"] == "function_call_output"], ["first"])
+
+        resumed = Rpc(self.workspace)
+        self.addCleanup(resumed.close)
+        resumed.init()
+        resumed.call("thread/resume", dict(options, threadId=sid))
+        self.assertEqual(len(self.server.requests), 1)
+        resumed.call("turn/start", dict(params, input=[dict(type="text", text="check results")]))
+        while True:
+            event = resumed.read()
+            self.assertNotEqual(event.get("method"), "item/tool/call")
+            if event.get("method") == "turn/completed":
+                self.assertEqual(event["params"]["turn"]["status"], "completed")
+                break
+        results = {i["call_id"]: i["output"] for i in self.server.requests[1][2]["input"]
+                   if i.get("type") == "function_call_output"}
+        self.assertIn("saved-A", results["first"])
+        self.assertIn("no result", results["second"])
+        self.assertEqual((self.workspace / "count.txt").read_text(), "A")
 
     def test_concurrency_steering_and_interrupt(self):
         def session():
@@ -591,6 +668,9 @@ with http.server.HTTPServer(("127.0.0.1",0),Receiver) as server:
         try:
             one.call("turn/interrupt", dict(threadId=sid, turnId=tid))
             self.assertEqual(completed(one)["status"], "interrupted")
+            journal = self.root / "fh" / "sessions" / sid / "log" / "journal.jsonl"
+            self.assertEqual(sum(json.loads(row)["kind"] == "interrupt"
+                                 for row in journal.read_text().splitlines()), 1)
         finally:
             release.set()
 

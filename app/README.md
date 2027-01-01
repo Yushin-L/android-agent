@@ -2,6 +2,8 @@
 
 웹과 Android의 기본 실행기는 [FreeHand](../server/shared/freehand_host/README.md)다. APK에 공용 실행기를 패키징해 폰에서 직접 실행한다. [M11 전환 기록](https://github.com/Yushin-L/android-agent/milestone/12) · [0.43.17-freehand / versionCode 110 배포 #151](https://github.com/Yushin-L/android-agent/pull/151) · [실기기 후속 검증 #160](https://github.com/Yushin-L/android-agent/issues/160)
 
+[M20](https://github.com/Yushin-L/android-agent/milestone/21)의 **0.43.18-freehand (111)** 후보는 FreeHand v0.2.2 Preview를 포함한다. 공용 실행기를 변경하면 `prepare_freehand.py`로 APK 페이로드도 다시 만든다. [ARM64 후보 시험 #168](https://github.com/Yushin-L/android-agent/issues/168)과 [실기기 수용 #169](https://github.com/Yushin-L/android-agent/issues/169)을 구분한다.
+
 공유 웹의 **설정 → 휴대폰 연결**에서 발급받은 6자리 코드를 앱의 **설정 → 서버 연결 → 휴대폰 연결**에 입력한다. [공유 서버 연결 안내](../server/shared/README.md). 피드백과 스킬 저장소는 기존 서버 인증을 함께 사용한다. **설정 → 인증정보**에서 웹과 폰에서 함께 사용할 토큰을 등록한다. 대화에서 `/credential`로 같은 등록 화면을 연다. 기존 폰에만 있는 키는 항목별로 이전하거나 삭제할 수 있다. 캘린더 변경은 아래 절과 [#45](https://github.com/Yushin-L/android-agent/issues/45)를 따르며, 0.11.1 기준 기능·검증 현황은 [기준선 정리 #44](https://github.com/Yushin-L/android-agent/issues/44)를 따른다. 0.43.7부터 사용자 파일·폴더 첨부와 양방향 동기화의 50 MiB 상한을 제거했다. 아래 버전별 절은 당시 변경 기록이다.
 
 페어링한 서버에 같은 계정을 연결하려면 [휴대폰에서 웹용 ChatGPT 계정 연결](../server/shared/README.md#휴대폰에서-웹용-chatgpt-계정-연결)을 따른다. 앱의 **웹 계정 연결**에서 서버와 확인 번호를 대조하고 별도로 승인한다.

@@ -184,6 +184,6 @@ html.quickComposer{background:transparent;color-scheme:normal}
 #browserDownloads button,#attachmentReview button{min-height:44px;padding-inline:12px;color:var(--accent)}
 #downloadRows button{display:block;text-align:start;width:100%;overflow-wrap:anywhere;border-top:1px solid var(--line)}
 #downloadRows button:disabled{color:inherit;opacity:.68}
-#attachmentReview{padding:.65rem .9rem;border-bottom:1px solid var(--line);background:var(--side);overflow:auto;max-height:45%;font-size:.88rem}
+#attachmentReview{position:absolute;z-index:3;inset:auto .6rem .6rem;box-shadow:0 3px 16px #0002;border:1px solid var(--line);border-radius:12px;padding:.65rem .9rem;background:var(--side);overflow:auto;max-height:45%;font-size:.88rem}
 #attachmentReview bdi{display:block;overflow-wrap:anywhere}
 #attachmentReview #approveAttachment{background:var(--accent);color:var(--paper)}

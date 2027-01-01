@@ -117,7 +117,11 @@ async function main(){
   assert.deepEqual(actual,[second.name,second.size,7,9]);
   await page.evaluate(([chat,id])=>window.attachToBrowser(chat,id,1),[k.chat,saved.fileId]);
   await page.locator('#attachmentReview').waitFor();
-  await remote.evaluate(()=>document.querySelector('input').replaceWith(document.querySelector('input').cloneNode()));
+  await remote.evaluate(()=>{
+   const empty=document.createElement('input');empty.type='file';
+   document.querySelector('input').replaceWith(empty);
+  });
+  assert.equal(await count(),0);
   const refused=page.waitForResponse(r=>r.url()===base+'browser' && r.request().postDataJSON()?.op==='approveUpload');
   await page.click('#approveAttachment');
   assert.equal((await refused).status(),409);

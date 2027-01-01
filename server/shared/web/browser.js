@@ -250,7 +250,13 @@
    if(batch && s.pendingInputs===batch)s.pendingInputs=null;
    if(s!==session||s.paused||s.displaced)return;
    // Explicit tab targets survive a queued viewport resize. Coordinate inputs stay bound to their observed tab and lease.
-   if(!['open','resume','resize','openFile','select','closeTab','new'].includes(op)&&(tab!==s.tab||lease!==s.lease))return;
+   const fileOperation=['upload','download','approveUpload','declineUpload'].includes(op);
+   if(fileOperation){
+    // File and review IDs survive layout changes. Never retarget another tab.
+    if(tab!==s.tab || (fields.requestId && fields.requestId!==s.review)){
+     status('탭이나 첨부 요청이 바뀌었습니다. 다시 확인하세요.');return;
+    }
+   }else if(!['open','resume','resize','openFile','select','closeTab','new'].includes(op)&&(tab!==s.tab||lease!==s.lease))return;
    if(['select','closeTab'].includes(op)&&!s.tabs?.some(t=>t.id===fields.target))return;
    try{
     if(op==='hover'){

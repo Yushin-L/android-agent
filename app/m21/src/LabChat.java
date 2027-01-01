@@ -50,12 +50,13 @@ public final class LabChat extends Activity implements ServiceConnection {
             });
             login.setEnabled(false);
         } else {
+            label(root,"요청을 보내면 Chrome 미리보기가 열려요. 승인한 한 장을 질문과 함께 모델에 보내요.",16);
             prompt = new EditText(this);
             prompt.setSaveEnabled(false);
             prompt.setMaxLines(4);
-            prompt.setText("먼저 화면을 관찰하고 페이지 제목을 알려 줘. 링크 하나를 눌러 새 화면도 확인해 줘.");
+            prompt.setText("지금 Chrome에 보이는 페이지 제목과 내용을 알려 줘.");
             root.addView(prompt);
-            send = button(root,"한 번 요청하기",v->submit());
+            send = button(root,"화면 확인 후 요청하기",v->submit());
             send.setEnabled(false);
         }
         ScrollView scroll = new ScrollView(this);
@@ -103,7 +104,14 @@ public final class LabChat extends Activity implements ServiceConnection {
     private void submit() {
         String text = prompt.getText().toString().trim();
         if (text.isEmpty() || submitted || service==null) return;
+        if (!visible || cancelled || !((Lab)getApplication()).canHandoff()) {
+            output.setText("Chrome 가상 화면이 종료됐어요. 직접 조작으로 돌아가 새 화면을 열어 주세요.");
+            return;
+        }
         submitted = true;
+        prompt.clearFocus();
+        getSystemService(android.view.inputmethod.InputMethodManager.class)
+                .hideSoftInputFromWindow(prompt.getWindowToken(),0);
         send.setEnabled(false);
         prompt.setEnabled(false);
         output.setText("새 대화를 준비하고 있어요.");
@@ -117,11 +125,7 @@ public final class LabChat extends Activity implements ServiceConnection {
             agent.visible(this,workspace,session,true);
             agent.submit(()-> {
                 if (cancelled) return;
-                String instruction = "Use only fh-call device_capabilities and fh-call device_execute for android.computer. "
-                        + "Observe first, then use the returned frame number for one action. Observe again after each action. "
-                        + "Do not retry refusals or handle secrets, payments, sign-in or final submission. "
-                        + "Return control to the user when done.\n"+text;
-                agent.sendSharedMessage(workspace,session,instruction,new JSONArray(),new JSONArray(),"");
+                agent.sendSharedMessage(workspace,session,"Chrome 가상 화면 요청\n"+text,new JSONArray(),new JSONArray(),"");
             },err-> { if (err!=null) output.setText("요청 결과를 확인할 수 없어요. 직접 화면을 확인하세요."); });
         });
     }
@@ -133,15 +137,30 @@ public final class LabChat extends Activity implements ServiceConnection {
         send.setEnabled(!submitted && service.account.contains("연결됨"));
         if (session.isEmpty()) return;
         try {
-            StringBuilder result = new StringBuilder(service.sessions.status(session));
+            String state = service.sessions.status(session);
+            StringBuilder result = new StringBuilder();
+            boolean approved = false;
             JSONArray items = service.sessions.items(session);
             for (int i=0; i<items.length(); i++) {
                 JSONObject item = items.getJSONObject(i);
                 if ("agentMessage".equals(item.optString("type"))) result.append("\n\n").append(item.optString("text"));
-                if ("dynamicToolCall".equals(item.optString("type"))) result.append("\n").append(item.optString("tool"))
-                        .append(" · ").append(item.optString("status"));
+                if (!"dynamicToolCall".equals(item.optString("type"))) continue;
+                JSONObject args = item.optJSONObject("arguments");
+                if (args==null || !"device_execute".equals(item.optString("tool"))) continue;
+                boolean observe = "observe".equals(args.optString("operation"));
+                boolean ok = "completed".equals(item.optString("status")) && item.optBoolean("success");
+                if (observe && ok) {
+                    approved = true;
+                    result.append("\n승인한 화면을 모델 입력에 첨부했어요.");
+                } else if ("inProgress".equals(item.optString("status"))) {
+                    result.append(observe ? "\n공유할 화면을 확인하고 있어요." : "\n입력 승인을 기다리고 있어요.");
+                }
             }
-            output.setText(result);
+            if ("failed".equals(state) || "interrupted".equals(state) || "disconnected".equals(state)) {
+                result.append(approved ? "\n요청이 중단됐어요. 조작 결과를 직접 확인하세요."
+                        : "\n화면 공유를 확인하지 못해 요청을 중단했어요. 시험 결과 요약을 확인하세요.");
+            }
+            output.setText(result.length()==0 ? "Chrome 가상 화면과 연결하고 있어요." : result.toString().trim());
         } catch (Exception ignored) { output.setText("응답을 읽지 못했어요."); }
     }
 

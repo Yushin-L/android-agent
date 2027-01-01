@@ -83,7 +83,7 @@ public final class ConsoleActivity extends Activity {
         handoff = button(bottom,"FreeHand에 맡기기",v -> {
             if (pending || shown==null) return;
             new AlertDialog.Builder(this).setTitle("한 대화의 한 요청에만 허용")
-                    .setMessage("대화에서 ‘android.computer로 Chrome 화면을 확인해 줘’라고 요청하세요. 화면 전송과 각 입력은 직접 승인해야 해요. 인증·결제·전송은 거절하세요.")
+                    .setMessage("현재 화면에 대해 물어보거나 원하는 작업을 적어 주세요. 첫 화면 전송과 이후 화면 공유·입력은 각각 직접 승인해야 해요. 인증·결제·전송은 거절하세요.")
                     .setPositiveButton("대화 열기",(d,w)-> {
                         inChat = lab.delegated = true;
                         startActivity(new Intent(this,LabChat.class).putExtra("task",true));

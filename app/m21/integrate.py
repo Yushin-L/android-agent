@@ -27,7 +27,14 @@ with ZipFile(base) as apk:
             data = old.read(entry)
             if entry.filename == "host/engine.py":
                 data = Path("/host/engine.py").read_bytes()
+            if entry.filename == "host/host.py":
+                # Keep the pinned host and swap only the agent class in the isolated lab APK.
+                if data.count(b"    HostAgent,\n") != 1:
+                    raise ValueError("Unexpected FreeHand host import")
+                data = data.replace(b"    HostAgent,\n", b"").replace(
+                    b"from accounts import Accounts", b"from m21_handoff import ChromeAgent as HostAgent\nfrom accounts import Accounts")
             new.writestr(entry, data)
+        new.writestr("host/m21_handoff.py", Path("m21_handoff.py").read_bytes())
     runtime.with_suffix(".sha256").write_text(hashlib.sha256(runtime.read_bytes()).hexdigest() + "\n")
 
 shutil.copytree("../res", out / "res")

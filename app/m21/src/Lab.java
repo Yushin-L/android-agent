@@ -102,6 +102,11 @@ public final class Lab extends Application implements DeviceCapabilities.Foregro
 
     @Override public String id() { return "android.computer"; }
 
+    public boolean canHandoff() {
+        Session target = active;
+        return delegated && target!=null && target.gate.check()==ScreenGate.State.ACTIVE;
+    }
+
     private boolean available(DeviceCapabilities.Call call) {
         return delegated && chat!=null && active!=null && !call.turn.isEmpty()
                 && call.workspace.equals(workspace) && call.session.equals(session)
@@ -109,7 +114,9 @@ public final class Lab extends Application implements DeviceCapabilities.Foregro
     }
 
     @Override public JSONObject describe(DeviceCapabilities.Call call) throws Exception {
-        return new JSONObject().put("status",available(call)?"ready":"requires_visible_lab_session")
+        boolean ready = available(call);
+        Evidence.add(this,ready ? Evidence.Event.MODEL_READY : Evidence.Event.MODEL_UNAVAILABLE);
+        return new JSONObject().put("status",ready?"ready":"requires_visible_lab_session")
                 .put("scope","Chrome only, 720x1280. Each image and action needs separate local approval. "
                         + "Observe after every input. Never request credentials, payments, authentication or final submission. "
                         + "Hand these to the user. Never replay an uncertain action.")
@@ -138,7 +145,10 @@ public final class Lab extends Application implements DeviceCapabilities.Foregro
                 return new JSONObject().put("status","stopping");
             }
             Session.Frame frame = target.current;
-            if (step.frame==0) frame = target.send(name,args);
+            if (step.frame==0) {
+                Evidence.add(this,Evidence.Event.OBSERVE_REQUEST);
+                frame = target.send(name,args);
+            }
             else if (frame==null || frame.number!=step.frame || shared!=step.frame) throw new IOException("STALE_FRAME");
             shared = 0;
             target.gate.check().requireActive();
@@ -199,6 +209,7 @@ public final class Lab extends Application implements DeviceCapabilities.Foregro
             ask.setOnDismissListener(d -> { answer.complete(false); if (dialog==ask) dialog=null; });
             ask.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
             ask.show();
+            if (step.frame==0) Evidence.add(this,Evidence.Event.SCREEN_PREVIEW);
             ask.getButton(AlertDialog.BUTTON_POSITIVE).setFilterTouchesWhenObscured(true);
         });
         try {

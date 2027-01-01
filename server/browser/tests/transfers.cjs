@@ -66,9 +66,10 @@ async function main(){
     if(entry)return entry;
     await new Promise(ok=>setTimeout(ok,50));
    }
-   throw Error('download readiness timeout');
+   throw Error('download readiness or filename mismatch: '+JSON.stringify((await json('downloads')).downloads));
   };
   const first=await generate('first.txt',8);
+  // The full Chrome build falls back to "download" for non-ASCII names in the C locale.
   const second=await generate('큰 자료.bin',8*1024*1024+1);
   let finish;
   const pending=new Promise(ok=>{finish=ok;});
@@ -114,6 +115,14 @@ async function main(){
    return [f.name,f.size,data[0],data.at(-1)];
   });
   assert.deepEqual(actual,[second.name,second.size,7,9]);
+  await page.evaluate(([chat,id])=>window.attachToBrowser(chat,id,1),[k.chat,saved.fileId]);
+  await page.locator('#attachmentReview').waitFor();
+  await remote.evaluate(()=>document.querySelector('input').replaceWith(document.querySelector('input').cloneNode()));
+  const refused=page.waitForResponse(r=>r.url()===base+'browser' && r.request().postDataJSON()?.op==='approveUpload');
+  await page.click('#approveAttachment');
+  assert.equal((await refused).status(),409);
+  assert.equal(await count(),0);
+  console.log('PASS stale file input rejected before transfer');
   console.log('PASS openFile, cross-tab denial, origin mismatch, agent proposal, rejection, owner-only attachment');
  } finally{mcp?.kill();proc.kill();server?.close();await clientBrowser?.close();await browser?.close();}
 }

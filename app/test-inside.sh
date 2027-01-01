@@ -10,6 +10,7 @@ javac --release 8 -encoding UTF-8 -cp /toolchain/json.jar:downloads/markdown/*:d
 java -cp build/tests:/toolchain/json.jar:downloads/markdown/*:downloads/script/* WorkspaceStoreTest
 java -cp build/tests:/toolchain/json.jar:downloads/markdown/*:downloads/script/* AppServerConnectionTest
 java -cp build/tests:/toolchain/json.jar:downloads/markdown/*:downloads/script/* SessionControllerTest
+java -cp build/tests:/toolchain/json.jar:downloads/markdown/*:downloads/script/* dev.androidagent.probe.ChromeSessionTest
 java -cp build/tests:/toolchain/json.jar:downloads/markdown/*:downloads/script/* dev.androidagent.probe.SharedTranscriptTest
 java -cp build/tests:/toolchain/json.jar dev.androidagent.probe.WorkspaceMirrorTest
 java -cp build/tests:/toolchain/json.jar dev.androidagent.probe.SharedCatalogTest

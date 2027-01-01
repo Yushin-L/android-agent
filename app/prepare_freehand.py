@@ -28,6 +28,28 @@ def verify(path, digest):
         raise ValueError(f"SHA-256 mismatch for {path.name}")
 
 
+def add_host(z, host):
+    for f in sorted(host.rglob("*")):
+        if f.is_file() and "__pycache__" not in f.parts and f.suffix != ".pyc":
+            z.write(f, "host/" + str(f.relative_to(host)))
+    z.write(BASE / "m21/m21_handoff.py", "host/m21_handoff.py")
+
+
+def refresh_host(host):
+    """Keep an already prepared Android interpreter, replacing the complete host tree."""
+    dest = BASE / "assets/freehand-runtime.zip"
+    verify(dest, dest.with_suffix(".sha256").read_text().strip())
+    with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
+        new = Path(tmp) / dest.name
+        with zipfile.ZipFile(dest) as old, zipfile.ZipFile(new,"w",zipfile.ZIP_DEFLATED) as z:
+            for name in old.namelist():
+                if not name.startswith("host/"):
+                    z.writestr(name,old.read(name))
+            add_host(z,host)
+        new.replace(dest)
+    dest.with_suffix(".sha256").write_text(hashlib.sha256(dest.read_bytes()).hexdigest() + "\n")
+
+
 def stage(archive, ndk, host):
     verify(archive, HASHES[PYTHON])
     verify(ndk, HASHES[NDK])
@@ -58,9 +80,7 @@ def stage(archive, ndk, host):
                     "tkinter",
                 }.intersection(Path(name).parts):
                     z.writestr("lib/" + name, tar.extractfile(entry).read())
-            for f in sorted(host.rglob("*")):
-                if f.is_file() and "__pycache__" not in f.parts and f.suffix != ".pyc":
-                    z.write(f, "host/" + str(f.relative_to(host)))
+            add_host(z, host)
         if platform.machine() in ("aarch64", "arm64"):
             # Native AArch64 GCC/ld only emit the small launcher. All startup objects and libc
             # symbols come from the pinned Android NDK, with no dependency on the build host ABI.
@@ -134,5 +154,10 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser()
     p.add_argument("--python", type=Path, default=BASE / "downloads" / PYTHON)
     p.add_argument("--ndk", type=Path, default=BASE / "downloads" / NDK)
+    p.add_argument("--refresh-host", action="store_true")
     args = p.parse_args()
-    stage(args.python, args.ndk, BASE.parent / "server/shared/freehand_host")
+    host = BASE.parent / "server/shared/freehand_host"
+    if args.refresh_host:
+        refresh_host(host)
+    else:
+        stage(args.python, args.ndk, host)

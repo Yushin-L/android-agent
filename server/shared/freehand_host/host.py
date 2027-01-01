@@ -70,7 +70,13 @@ class Conversation:
             turn = {"id": unique(), "status": "inProgress", "items": []}
             if content:
                 turn["items"].append({"type": "userMessage", "id": unique(), "content": content})
-            agent = HostAgent(self, turn, params)
+            agent_type = HostAgent
+            if self.host.android and self.options.get("chromeHandoff") is True:
+                if self.options.get("scheduled") or compact or self.turns:
+                    raise ValueError("Chrome requires a fresh interactive session")
+                from m21_handoff import ChromeAgent
+                agent_type = ChromeAgent
+            agent = agent_type(self, turn, params)
             self.active = agent
             self.turns.append(turn)
             self.save()

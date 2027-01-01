@@ -59,8 +59,12 @@ public final class SessionController {
         JSONArray tools=WorkspaceFiles.specs();JSONArray device=DeviceCapabilities.specs();for(int i=0;i<device.length();i++)tools.put(device.get(i));tools.put(FeedbackTool.spec());JSONArray feedback=FeedbackTool.readSpecs();for(int i=0;i<feedback.length();i++)tools.put(feedback.get(i));
         return tools;
     }
-    public String create(String path) throws Exception {
-        JSONObject p=parameters(path).put("ephemeral",false).put("dynamicTools",tools());
+    public String create(String path) throws Exception {return create(path,false);}
+    String createChrome(String path) throws Exception {return create(path,true);}
+    private String create(String path,boolean chrome) throws Exception {
+        JSONObject p=parameters(path).put("ephemeral",false).put("dynamicTools",chrome?DeviceCapabilities.specs():tools());
+        if(chrome)p.put("chromeHandoff",true).put("approvalPolicy","on-request")
+                .put("developerInstructions","Only the visible approved Chrome session is available.");
         JSONObject thread=transport.call("thread/start",p).getJSONObject("thread");
         String id=thread.getString("id");directory(id,path);
         synchronized(this) {Session s=session(id);hydrate(s,thread);s.loaded=true;}

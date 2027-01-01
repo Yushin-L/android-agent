@@ -1,0 +1,11 @@
+M21 Android Agent lab
+libadb-android 3.1.1, Muntashir Al-Islam, Apache-2.0 (see cons-license)
+https://github.com/MuntashirAkon/libadb-android/tree/3.1.1
+Only the pairing and packet types are built. The local build binds pairing to a cancellable
+loopback socket, omits peer logging, guards partial cleanup and disables TLS context caching.
+It selects the same RSA client identity for TLS engines and sockets, requires TLS 1.3
+for pairing, applies a socket timeout and reports only fixed operation stages.
+spake2-android 2.2.1, Copyright 2021 Muntashir Al-Islam, LGPL-3.0
+https://github.com/MuntashirAkon/spake2-java/tree/2.2.1
+Conscrypt Android 2.5.3, Apache-2.0 (cons-license, cons-notice)
+Bouncy Castle bcprov-jdk15to18 1.81 (bc-license)

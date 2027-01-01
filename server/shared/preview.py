@@ -1,4 +1,5 @@
 import json
+from collections import OrderedDict
 import subprocess
 import tempfile
 import threading
@@ -11,10 +12,51 @@ TEXT={".md",".markdown",".txt",".json",".xml",".yaml",".yml",".toml",".log",".in
 slots=threading.BoundedSemaphore(2)
 
 
+CACHE_BYTES = 32 * 1024 * 1024
+CACHE_ENTRIES = 128
+_cache = OrderedDict()
+_lock = threading.Lock()
+_pending = {}
+
+
 def preview(blob,path,page):
+    return json.loads(preview_bytes(blob,path,page))
+
+
+def preview_bytes(blob,path,page):
+    # Both endpoints authorize the immutable blob first. Never cache user paths,
+    # mutable HTML assets, permissions or conversion failures.
     ext=Path(path).suffix.lower()
     require(ext in DOCUMENTS|TEXT,"이 형식은 다운로드해서 열 수 있습니다",415)
     require(type(page) is int and 1<=page<=100000,"페이지 오류")
+    key=(blob,ext,page)
+    with _lock:
+        if key in _cache:
+            _cache.move_to_end(key)
+            return _cache[key]
+        event=_pending.get(key)
+        if event is None:
+            _pending[key]=threading.Event()
+    if event is not None:
+        if event.wait(56):
+            with _lock:
+                if key in _cache:
+                    return _cache[key]
+        raise Error(429,"미리보기를 다시 요청하세요.")
+    try:
+        data=_convert(blob,ext,page)
+        with _lock:
+            if len(data)<=CACHE_BYTES:
+                _cache[key]=data
+                while len(_cache)>CACHE_ENTRIES or sum(map(len,_cache.values()))>CACHE_BYTES:
+                    _cache.popitem(last=False)
+        return data
+    finally:
+        with _lock:
+            _pending.pop(key).set()
+
+
+def _convert(blob,ext,page):
     require(slots.acquire(timeout=1),"문서를 여는 중입니다. 잠시 후 다시 시도하세요",429)
     try:
         command=["bwrap","--unshare-all","--die-with-parent","--new-session","--clearenv",
@@ -30,7 +72,7 @@ def preview(blob,path,page):
             subprocess.run(command,stdout=result,stderr=subprocess.DEVNULL,timeout=55,check=True)
             require(result.tell()<=24*1024*1024,"미리보기가 너무 큽니다",413)
             result.seek(0)
-            return json.load(result)
+            return result.read()
     except (OSError,ValueError,subprocess.SubprocessError):
         raise Error(422,"미리보기를 열 수 없습니다. 암호, 파일 형식 또는 문서 크기를 확인하세요.") from None
     finally:

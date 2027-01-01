@@ -1,6 +1,7 @@
 """Authority boundary between a signed web session, a web turn, and the tab service."""
-import base64
-import io
+import shutil
+import tempfile
+from http.client import HTTPException
 import json
 import os
 import sqlite3
@@ -15,21 +16,31 @@ from store import Error, digest, ident, require, transaction
 
 TOKEN = Path('/run/browser-control/token')
 FRAME_INTERVAL = 1 / 60
-OPS = {'openFile','inputs','tabs','copySelection','open','frame','release','watch','park','resume','resize','hover','down','pointerMove','up','take','back','forward','reload','select','new','closeTab','navigate','click','drag','move','key','text','scroll','download','region'}
+OPS = {'downloads','upload','approveUpload','declineUpload','openFile','inputs','tabs','copySelection','open','frame','release','watch','park','resume','resize','hover','down','pointerMove','up','take','back','forward','reload','select','new','closeTab','navigate','click','drag','move','key','text','scroll','download','region'}
 MCP_OBSERVATIONS = {'read_page','find'}
 FIELDS = {'query','role','limit','ref','max_chars','cancel','button','connection','events','lease','tab','target','url','mode','x','y','toX','toY','dy','text','key','clip','width','height','frameId','after'}
 
 
-def remote(payload):
+def remote(payload,receive=None):
     try:
         token = TOKEN.read_text().strip()
         url = os.environ.get('BROWSER_CONTROLLER','http://web-browser.android-agent-browser.svc.cluster.local:8791')
         request = Request(url, json.dumps(payload).encode(), {'Content-Type':'application/json','Authorization':'Bearer '+token})
-        with urlopen(request, timeout=1 if payload["op"]=="protect" else 12) as response:
+        with urlopen(request, timeout=1 if payload["op"]=="protect" else 90 if payload['op'] in ('download','approveUpload') else 12) as response:
+            if payload['op']=='download':
+                require(response.headers.get_content_type()=='application/octet-stream',
+                        '브라우저 파일 전송을 지원하는 버전이 필요합니다.',503)
+                line=response.readline(262145)
+                require(line.endswith(b'\n') and len(line)<=262144,'다운로드 정보 오류',502)
+                result=json.loads(line)
+                size=result['size']
+                require(type(size) is int and size>=0 and int(response.headers.get('Content-Length',-1))==size+len(line),
+                        '다운로드 크기 오류',502)
+                return receive(result,response)
             return json.load(response)
     except HTTPError as exc:
         raise Error(exc.code, json.load(exc).get('error','브라우저 요청 실패')) from exc
-    except (OSError, URLError, ValueError) as exc:
+    except (OSError, URLError, ValueError, HTTPException) as exc:
         raise Error(503,'브라우저에 연결할 수 없습니다.') from exc
 
 
@@ -65,21 +76,46 @@ def authorize(db, handler, data, internal):
 
 def handle(handler,data,internal):
     op=data.get('op')
-    require(op in (OPS-{'openFile','inputs','copySelection','open','release','watch','park','resume','resize','hover','down','pointerMove','up','take'}|{'claim'}|MCP_OBSERVATIONS if internal else OPS),'브라우저 작업 오류')
+    require(op in (OPS-{'approveUpload','declineUpload','inputs','copySelection','open','release','watch','park','resume','resize','hover','down','pointerMove','up','take'}|{'claim'}|MCP_OBSERVATIONS if internal else OPS),'브라우저 작업 오류')
     path=handler.server.db_path
     with read_access(path) as db:
         chat,space,authority=authorize(db,handler,data,internal)
         payload = {k:v for k,v in data.items() if k in FIELDS}
-        if op == 'openFile':
-            version = library.revision(db, {'space':space, 'id':data.get('id')})
-            payload['document'] = {'id':version['id'], 'name':Path(version['path']).name, 'path':version['path'], 'size':version['size']}
+        if op in ('openFile','upload') and internal:
+            from schedules import run_policy
+            require(run_policy(db,authority['turn']) is None,'예약 작업에서는 작업 공간 문서 열기와 첨부를 사용할 수 없습니다.',403)
+        if op in ('approveUpload','declineUpload'):
+            payload['requestId']=ident(data,'requestId')
+        if op=='download' and 'downloadId' in data:
+            payload['downloadId']=ident(data,'downloadId')
+    if op in ('openFile','upload'):
+        if 'id' in data:
+            with read_access(path) as db:
+                version=library.revision(db, {'space':space,'id':data['id']})
+        else:
+            with transaction(path) as db:
+                authorize(db,handler,data,internal)
+                version=library.current_file(path.parent,db,space,data.get('path'))
+        payload['document']={k:version[k] for k in ('id','path','size','version')}
+        payload['document']['name']=Path(version['path']).name
+        if op=='upload':
+            field=data.get('field',1)
+            require(type(field) is int and 1<=field<=100,'파일 입력란 번호 오류')
+            payload['field']=field
+            if internal:
+                require(isinstance(data.get('expectedOrigin'),str),'대상 사이트가 필요합니다.')
+                payload['expectedOrigin']=data['expectedOrigin']
+    if op=='download':
+        def receive(result,stream):
+            return save_download(handler,data,internal,space,authority,result,stream)
+        return remote(dict(payload,op=op,chat=chat,**authority),receive)
     if internal and op=='text' and 'expectedOrigin' in data:
         # A controller without the guarded operation must reject it, never type blindly.
         op='authText'
         payload['expectedOrigin']=data['expectedOrigin']
     result=remote(dict(payload, op=op, chat=chat, **authority))
     # Recheck session, deletion and cancellation before returning pixels or saving a file.
-    with (transaction(path) if op=="download" else read_access(path)) as db:
+    with read_access(path) as db:
         authorize(db,handler,data,internal)
         # Older persisted tabs have only a version ID and basename.
         legacy = [t for t in result.get('tabs', ()) if t.get('legacyFile')]
@@ -89,39 +125,38 @@ def handle(handler,data,internal):
             paths = dict(db.execute(f'SELECT id,path FROM file_versions WHERE space=? AND id IN ({marks})', [space,*ids]))
             for tab in legacy:
                 tab['filePath'] = paths.get(tab.pop('legacyFile'), tab.get('title'))
-        if op=='download':
-            blob=base64.b64decode(result.pop('bytes'),validate=True)
-            name=result.pop('filename')
-            library.parts(name)
-            require('/' not in name,'파일 이름 오류')
-            key=library.ingest(path.parent,io.BytesIO(blob),len(blob))
-            relative='브라우저 다운로드/'+key[:16]+'/'+name
-            if internal:
-                from schedules import run_policy
-                policy=run_policy(db,authority['turn'])
-                if policy is not None:
-                    from schedule_files import allowed
-                    allowed(relative,policy)
-            # The browser writes an immutable download, including during its own turn.
-            *parents,leaf=library.parts(relative)
-            with library.folder_fd(path.parent,space,parents,True) as fd:
-                try:
-                    out=os.open(leaf,os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW|os.O_WRONLY,0o600,dir_fd=fd)
-                except FileExistsError:
-                    pass
-                else:
-                    try:
-                        with os.fdopen(out,'wb') as f: f.write(blob)
-                    except BaseException:
-                        os.unlink(leaf,dir_fd=fd)
-                        raise
-                version=library.snapshot(path.parent,db,space,relative,fd,leaf)
-                require(version['hash']==key,'같은 이름의 파일이 수정되어 저장할 수 없습니다.',409)
-            if internal:
-                db.execute('INSERT OR IGNORE INTO turn_files VALUES(?,?)',(authority['turn'],version['id']))
-            result['path']=relative
     return result
 
+
+def save_download(handler,data,internal,space,authority,result,stream):
+    path=handler.server.db_path
+    root=path.parent
+    name=result.pop('filename')
+    require(len(library.parts(name))==1,'파일 이름 오류')
+    require('downloadId' not in data or result.get('downloadId')==data['downloadId'],'다운로드가 변경되었습니다.',409)
+    size=result['size']
+    require(size*2<=shutil.disk_usage(root).free,'저장 공간이 부족합니다.',507)
+    # No DB lock during network reads, hashing or staging the editable copy.
+    with tempfile.TemporaryDirectory(dir=library.objects(root)) as tmp:
+        staged=Path(tmp)/'working'
+        with staged.open('xb') as out, library.stage_blob(root,stream,size,out) as (blob,key):
+            out.flush()
+            staged.chmod(0o600)
+            relative='브라우저 다운로드/'+key[:16]+'/'+name
+            with transaction(path) as db:
+                _,current,_=authorize(db,handler,data,internal)
+                require(current==space,'작업 공간이 변경되었습니다.',409)
+                if internal:
+                    from schedules import run_policy
+                    policy=run_policy(db,authority['turn'])
+                    if policy is not None:
+                        from schedule_files import allowed
+                        allowed(relative,policy)
+                library.commit_blob(root,blob,key)
+                version=library.publish_download(root,db,space,relative,staged,key,size)
+                if internal:
+                    db.execute('INSERT OR IGNORE INTO turn_files VALUES(?,?)',(authority['turn'],version['id']))
+    return dict(result,path=relative,fileId=version['id'])
 
 
 def stream_frames(handler, data):

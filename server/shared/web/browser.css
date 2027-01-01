@@ -178,3 +178,12 @@ html.quickComposer{background:transparent;color-scheme:normal}
  #progress.compacting .workPulse i:first-child{animation:compactTop 1.6s ease-in-out infinite}
  #progress.compacting .workPulse i:last-child{animation:compactBottom 1.6s ease-in-out infinite}
 }
+#browserDownloads{width:min(28rem,92vw);max-height:76dvh;overflow:auto}
+#browserDownloads header,#attachmentReview>div{display:flex;align-items:center;justify-content:space-between;gap:.7rem}
+#browserDownloads h2{font-size:1.08rem;margin:0}
+#browserDownloads button,#attachmentReview button{min-height:44px;padding-inline:12px;color:var(--accent)}
+#downloadRows button{display:block;text-align:start;width:100%;overflow-wrap:anywhere;border-top:1px solid var(--line)}
+#downloadRows button:disabled{color:inherit;opacity:.68}
+#attachmentReview{padding:.65rem .9rem;border-bottom:1px solid var(--line);background:var(--side);overflow:auto;max-height:45%;font-size:.88rem}
+#attachmentReview bdi{display:block;overflow-wrap:anywhere}
+#attachmentReview #approveAttachment{background:var(--accent);color:var(--paper)}

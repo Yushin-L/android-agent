@@ -34,6 +34,10 @@ def idle_ubuntu(db, space):
     require(not ubuntu_busy(db,space),"Ubuntu 작업이 끝나면 파일 동기화를 다시 시도합니다",409)
 
 
+def file_signature(info):
+    return str((info.st_dev,info.st_ino,info.st_mtime_ns,info.st_ctime_ns,info.st_size))
+
+
 def node(root,db,space,path,fd,name):
     cached=db.execute("SELECT * FROM sync_nodes WHERE space=? AND path=?",(space,path)).fetchone()
     try:info=os.stat(name,dir_fd=fd,follow_symlinks=False)
@@ -46,7 +50,7 @@ def node(root,db,space,path,fd,name):
         token=cached["token"] if cached and cached["signature"]==signature else str(uuid.uuid4())
     elif stat.S_ISREG(info.st_mode) and info.st_nlink==1:
         kind="file"
-        signature=str((info.st_dev,info.st_ino,info.st_mtime_ns,info.st_ctime_ns,info.st_size))
+        signature=file_signature(info)
         if cached and cached["signature"]==signature:
             token,digest=cached["token"],cached["hash"]
         else:
@@ -119,11 +123,12 @@ def incremental(db,space,version,rows):
     return {"version":token,"from":version,"nodes":changed,"removed":removed}
 
 
-def manifest(root,db,data):
+def manifest(root,db,data,observe=None):
     space=library.check_space(db,data)
     idle_ubuntu(db,space)
     rows={}
     def walk(fd,parent):
+        if observe:observe(fd,parent)
         for name in os.listdir(fd):
             if name.startswith("."):continue
             path=parent+name

@@ -5,6 +5,7 @@ const {ElementRefs,readPage} = require('./page-tools.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 
+const {Transfers}=require('./transfers.cjs');
 const MINUTE = 60_000;
 function memoryPressure(dir='/sys/fs/cgroup') {
   try {
@@ -112,7 +113,7 @@ class Room {
     this.activity = new WeakMap();
     this.lastVisible = new WeakMap();
     this.crashes = new WeakMap();
-    this.downloads = new Map();
+    this.files = new Transfers(()=>this.changed());
     // One human desktop and screencast. Each chat can independently own a
     // running turn, including when there is no viewer attached to that chat.
     this.current = null;
@@ -162,7 +163,7 @@ class Room {
         const mode=this.current?.mode;
         const result = await dispatch();
         const plainInput=['down','pointerMove','up','scroll','text','key'].includes(request.op);
-        if ((!plainInput || mode!==this.current?.mode) && !['frame','tabs','read_page','find','prune','hover'].includes(request.op)) this.changed();
+        if ((!plainInput || mode!==this.current?.mode) && !['frame','tabs','read_page','find','prune','hover','downloads'].includes(request.op)) this.changed();
         return {...result,revision:this.version};
       },chat);
     }
@@ -248,6 +249,7 @@ class Room {
   unload(tab) {
     const page=this.pages.get(tab.id);
     if (!page) return;
+    this.files.clearPage(tab.id);
     this.pages.delete(tab.id);
     if (this.cast?.page===page) this.stopCast();
     page.close().catch(()=>{});
@@ -358,6 +360,7 @@ class Room {
     page.on('close', () => this.enqueue(() => {
       if (this.pages.get(tab.id)!==page || !tab.opener || !this.context.browser()?.isConnected()) return;
       this.pages.delete(tab.id);
+      this.files.drop(tab.id).catch(()=>{});
       const group=this.chats[chat];
       if (!group) return;
       group.tabs=group.tabs.filter(t=>t!==tab);
@@ -366,17 +369,16 @@ class Room {
       this.persist();this.changed();
     },chat).catch(()=>{}));
     page.on('download', async download => {
+      if (this.pages.get(tab.id)!==page) return;
       transfers.add(download);
-      try {
-        if (await download.failure() || this.pages.get(tab.id)!==page) return;
-      } catch { return; }
+      try { await this.files.track(tab.id,download); }
       finally { transfers.delete(download); }
-      const previous = this.downloads.get(tab.id);
-      if (previous) previous.delete().catch(()=>{});
-      this.downloads.set(tab.id, download);
     });
     page.on('framenavigated', frame => {
-      if (frame === page.mainFrame() && this.pages.get(tab.id)===page) this.selectedControl(chat,tab)?.refs.clear();
+      if (frame === page.mainFrame() && this.pages.get(tab.id)===page) {
+        this.selectedControl(chat,tab)?.refs.clear();
+        this.files.clearPage(tab.id);
+      }
       if (frame !== page.mainFrame() || !(frame.url().startsWith('https:') || frame.url()==='about:blank')) return;
       if (this.cast?.page===page) this.cast.history=null;
       if(this.pages.get(tab.id)!==page)return;
@@ -386,10 +388,8 @@ class Room {
     });
   }
   async drop(tab) {
-    const download = this.downloads.get(tab.id);
-    this.downloads.delete(tab.id);
     this.unload(tab);
-    if (download) await download.delete().catch(()=>{});
+    await this.files.drop(tab.id);
   }
   async endPointer(group) {
     if (!this.pressed) return;
@@ -539,7 +539,7 @@ class Room {
     if (r.op === 'release' && !r.turn) { this.detachViewer(); return {}; }
     if (!['open','resume','frame','tabs','watch','resize'].includes(r.op)) {
       check(r.tab === group.selected, '활성 탭이 변경되었습니다.');
-      if (!r.turn) this.endControl(current,true);
+      if (!r.turn && r.op!=='downloads') this.endControl(current,true);
     }
     if (!r.turn && ['open','resume','resize'].includes(r.op) && r.width!==undefined) {
       check(Number.isInteger(r.width)&&Number.isInteger(r.height)&&r.width>=160&&r.width<=2560&&r.height>=120&&r.height<=2160,'화면 크기 오류',400);
@@ -547,7 +547,7 @@ class Room {
     }
     let retiredFile=false;
     if (r.op === 'openFile') {
-      check(r.viewer && !r.turn && this.readDocument && r.document?.id && r.document.name,'문서 열기 권한 필요',403);
+      check((r.viewer || r.turn) && this.readDocument && r.document?.id && r.document.name,'문서 열기 권한 필요',403);
       const existing = group.tabs.find(t => t.document?.id===r.document.id && t.url.split('#')[0]===documentURL(t));
       const selected=group.tabs.find(t=>t.id===group.selected);
       if (existing) {
@@ -712,14 +712,13 @@ class Room {
         if (r.turn) extra.elements = await readPage(page,4500).then(result=>result.text).catch(()=> '');
         break;
       }
-      case 'download': {
-        const download = this.downloads.get(tab.id);
-        check(download,'이 탭에서 완료된 다운로드가 없습니다.',404);
-        const file = await download.path();
-        check(file && fs.statSync(file).size<=8*1024*1024,'8 MB 이하의 다운로드를 저장할 수 있습니다.',413);
-        extra = {filename:path.basename(download.suggestedFilename()),bytes:fs.readFileSync(file).toString('base64')};
-        break;
-      }
+      case 'downloads': extra.downloads=this.files.list(tab.id);break;
+      case 'download': Object.assign(extra,await this.files.open(tab.id,r.downloadId));break;
+      case 'upload':
+        extra.review=await this.files.propose(tab.id,page,r);
+        extra.status='awaiting_owner_confirmation';break;
+      case 'approveUpload': case 'declineUpload':
+        extra.attached=await this.files.decide(tab.id,page,r,this.readDocument);break;
       default: check(false,'지원하지 않는 작업입니다.',400);
     }
     if (['read_page','find'].includes(r.op)) return {...extra,lease:current.lease,tab:tab.id};
@@ -728,8 +727,11 @@ class Room {
       if(this.cast?.page===page)this.cast.nextTitle=Date.now()+1000;
       tab.title=(await page.title().catch(()=>'' )).slice(0,160);
     }
+    const downloads=this.files.downloads.get(tab.id);
+    const pending=this.files.uploads.get(tab.id);
     return {...extra,retiredFile,revision:this.version,lease:current.lease,mode:current.mode,tab:tab.id,url:describe(tab).url,width,height,region:current.region,pointer:current.pointer,
-      tabs:group.tabs.map(describe),download:this.downloads.get(tab.id)?.suggestedFilename()};
+      tabs:group.tabs.map(describe),download:downloads?.length===1 && downloads[0].state==='ready' ? downloads[0].name : undefined,
+      downloadCount:downloads?.length,uploadReview:pending?.review};
   }
 }
 module.exports = {Room, check, memoryPressure};

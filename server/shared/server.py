@@ -18,7 +18,7 @@ import browser_access
 import terminal
 import library
 import schedules
-from preview import preview
+from preview import preview_bytes
 
 from store import exchange_phone_code, issue_phone_code, Error, authenticate, dispatch, purge_expired_chats, initialize, digest, require, transaction
 from github_login import CALLBACK, FLOW_SECONDS, SESSION_SECONDS, GithubLogin, web_authenticated
@@ -159,8 +159,8 @@ class Handler(BaseHTTPRequestHandler):
                 from browser_documents import send_video
                 send_video(self, library.objects(root)/row["hash"], row["path"])
             elif mode=="preview":
-                result=preview(library.objects(root)/row["hash"],row["path"],int(data.get("page",1)))
-                self.reply(200,json.dumps(result,ensure_ascii=False).encode())
+                result=preview_bytes(library.objects(root)/row["hash"],row["path"],int(data.get("page",1)))
+                self.reply(200,result)
             else:
                 with (library.objects(root)/row["hash"]).open("rb") as src:
                     if mode=="report":
@@ -302,6 +302,11 @@ class Handler(BaseHTTPRequestHandler):
                         response={"role":None}
                     else:response=dispatch(db,role,{"action":"list"},native=native)
                 self.reply(200,json.dumps(response).encode())
+                return
+            if action=="file_manifest" and "version" in data:
+                import workspace_watch
+                response=workspace_watch.manifest(self.server.db_path,data,self.credentials,browser_access.read_access)
+                self.reply(200,json.dumps(response).encode(),compress=True)
                 return
             if action=="file_search" or (action=="files" and "expanded" in data):
                 with transaction(self.server.db_path) as db:

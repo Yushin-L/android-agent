@@ -129,7 +129,7 @@ BROWSER_ACTIONS = {
     "tabs":"탭 목록 확인", "frame":"화면 캡처", "navigate":"페이지 열기", "new":"새 탭 열기",
     "select":"탭 전환", "closeTab":"탭 닫기", "move":"포인터 이동", "click":"클릭",
     "drag":"드래그", "scroll":"스크롤", "text":"텍스트 입력", "key":"키 입력",
-    "download":"다운로드 저장", "read_page":"페이지 읽기", "find":"요소 찾기",
+    "downloads":"다운로드 목록", "download":"다운로드 저장", "upload":"외부 첨부 검토 요청", "openFile":"작업 공간 문서 열기", "read_page":"페이지 읽기", "find":"요소 찾기",
 }
 BROWSER_ROLES = {"searchbox":"검색창", "textbox":"입력란", "combobox":"입력 상자", "button":"버튼",
                  "link":"링크", "checkbox":"체크박스", "heading":"제목", "tab":"탭", "option":"선택 항목"}

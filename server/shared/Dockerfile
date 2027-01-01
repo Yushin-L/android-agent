@@ -18,7 +18,7 @@ RUN set -eu; \
     mkdir -p /usr/local/share/doc/gh; mv /usr/local/LICENSE /usr/local/share/doc/gh/; \
     rm /tmp/gh.tar.gz
 WORKDIR /opt/shared
-COPY schedule_chat.py schedule_files.py schedules.py skill_repository.py calendar_authority.py browser_access.py browser_documents.py browser_tool.py activity.py library.py file_sync.py preview_worker.py preview.py github_cli.py github_login.py phone_tool.py device_login.py server.py store.py terminal.py ubuntu.py ./
+COPY schedule_chat.py schedule_files.py schedules.py skill_repository.py calendar_authority.py browser_access.py browser_documents.py browser_tool.py activity.py library.py file_sync.py workspace_watch.py preview_worker.py preview.py github_cli.py github_login.py phone_tool.py device_login.py server.py store.py terminal.py ubuntu.py ./
 COPY freehand_host ./freehand_host
 COPY web ./web
 ENV HOME=/state/home FREEHAND_HOME=/state/home/.freehand PYTHONDONTWRITEBYTECODE=1

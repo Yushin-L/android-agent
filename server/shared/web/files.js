@@ -181,6 +181,11 @@
   if(isFolder&&chat&&path)action('대화에 폴더 경로 넣기',()=>{if(chat===conversation)insertPath(relative+' ');});
   if(!isFolder){
    const version=async()=>(await api('file_versions',fields)).versions[0];
+   if(chat&&window.canAttachToBrowser?.(chat))action('브라우저에 파일 첨부',async()=>{
+    const file=await version();
+    if(!stillHere()||chat!==conversation)return;
+    await window.attachToBrowser(chat,file.id,1);
+   });
    if(chat)action('대화에 파일 첨부',async()=>{
     const file=await version();if(!stillHere()||chat!==conversation)return;
     attachVersion(chat,file);if(small.matches)close();$('prompt').focus();
@@ -279,6 +284,9 @@
    else if(!selectRow(next.dataset.path,e))markOnly(next.dataset.path);
    paintSelection();next.focus();
   }
+ };
+ window.refreshBrowserFiles=owner=>{
+  if(owner===workspace&&!$('filePanel').hidden&&!$('fileList').hidden)refreshTree(true);
  };
  async function refreshTree(background=false,alreadyDrawn=false){
   if(background&&(refreshing||moveDrag))return;

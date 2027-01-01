@@ -49,7 +49,7 @@ async function main() {
       for await (const block of req) { size+=block.length; check(size<=262144,'요청 크기 초과',413); chunks.push(block); }
       const r=JSON.parse(Buffer.concat(chunks));
       check(!r.internalPopup && (r.op==='prune'||r.op==='finish'||/^[a-f0-9-]{36}$/.test(r.chat)),'대화 오류',400);
-      send(200,await room.run(r));
+      await require('./transfers.cjs').sendResult(res,await room.run(r));
     } catch (error) { send(error.status || 502,{error:error.status ? error.message : '브라우저 작업을 완료하지 못했습니다.'}); }
   });
   browser.on('disconnected',()=>process.exit(1));

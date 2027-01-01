@@ -175,6 +175,11 @@ def run(apk, base, catalog_path=None):
             == package.read("assets/freehand-runtime.sha256").decode().strip()
         )
         with zipfile.ZipFile(archive) as z:
+            # The Ubuntu fixture and the tested APK must exercise the same host revision.
+            for source in (SHARED / "freehand_host").rglob("*"):
+                if source.is_file() and "__pycache__" not in source.parts and source.suffix != ".pyc":
+                    name = "host/" + str(source.relative_to(SHARED / "freehand_host"))
+                    assert z.read(name) == source.read_bytes(), name
             z.extractall(runtime)
         assert not any("codex" in name.lower() for name in package.namelist())
         for entry in package.namelist():

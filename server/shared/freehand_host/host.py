@@ -182,7 +182,8 @@ class Conversation:
                     images = [i for _, parts in pending for i in parts]
                     agent.parts.clear()
         except Cancelled:
-            agent.interrupted()
+            # submit() already saved the interrupted turn under its session lock.
+            # A cancellation before submit must not overwrite an existing transcript.
             status = "interrupted"
         except Exception as exc:
             print("FreeHand turn failed:", type(exc).__name__, file=sys.stderr, flush=True)
@@ -328,7 +329,7 @@ class Host:
         elif method in ("turn/interrupt", "turn/steer"):
             result = self.session(p["threadId"]).control(method, p)
         elif method == "initialize":
-            result = {"userAgent": "FreeHand/0.1.5"}
+            result = {"userAgent": f"FreeHand/{catalog.VERSION}"}
         elif method == "initialized":
             return
         elif method == "model/list":

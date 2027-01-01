@@ -5,8 +5,10 @@ import os
 
 if __package__:
     from .upstream import auth
+    from .upstream.agent import VERSION
 else:
     from upstream import auth
+    from upstream.agent import VERSION
 from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
@@ -100,7 +102,7 @@ class NoRedirect(HTTPRedirectHandler):
 def fetch(host):
     for refresh in (False, True):
         token, kind = credentials(host, refresh)
-        headers = {"Accept": "application/json", "User-Agent": "freehand/0.1.5"}
+        headers = {"Accept": "application/json", "User-Agent": f"freehand/{VERSION}"}
         if token:
             headers["Authorization"] = "Bearer " + token
         url = host.fixture + "/models" if host.fixture else CATALOG_URL

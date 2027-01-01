@@ -23,6 +23,8 @@ Android 휴대폰을 에이전트의 실제 작업 환경으로 쓰는 개인용
 
 ## 주요 작업
 
+[M20 · FreeHand v0.2.2 업데이트와 실행 안정성](https://github.com/Yushin-L/android-agent/milestone/21) · [공용 실행기](server/shared/freehand_host/README.md) · [후보 검증 #168](https://github.com/Yushin-L/android-agent/issues/168) · [운영 전환과 실기기 확인 #169](https://github.com/Yushin-L/android-agent/issues/169)
+
 [M19 · 공유 브라우저와 작업 공간 간 양방향 파일 처리](https://github.com/Yushin-L/android-agent/milestone/20) · [다운로드 선택과 외부 사이트 첨부](server/browser/README.md#작업-공간과-파일-주고받기) · [동기화와 문서 캐시](server/shared/README.md#파일-변경-감지와-문서-캐시)
 
 [M18 · Android 격리 실행 환경 및 범용 셸 구축](https://github.com/Yushin-L/android-agent/milestone/19) · [단말 검증 #149](https://github.com/Yushin-L/android-agent/issues/149)

@@ -139,6 +139,28 @@ class Catalog(unittest.TestCase):
         self.assertEqual(body["input"][0]["namespace"], body["tools"][1]["name"])
         self.assertNotIn("namespace", agent.items[0])
 
+    def test_astra_prefix_preserves_plan_namespace_and_transcript(self):
+        with patch.object(sys, "path", [str(Path(catalog.__file__).parent), *sys.path]):
+            from engine import HostResponses
+
+        call = dict(type="function_call", name="bash", call_id="1", arguments="{}")
+        agent = SimpleNamespace(cfg=dict(model="gpt-6.3-astra", api_base=catalog.API),
+                                items=[call.copy()], tools=[dict(type="function", name="bash")],
+                                prompt="fixed policy", meta=dict(session_id="stable"))
+        provider = HostResponses()
+        for plan in (True, False):
+            body = provider.body(agent, plan)
+            self.assertEqual(body["instructions"], "")
+            self.assertEqual(body["input"][0], provider.note(agent.prompt))
+            self.assertEqual(body["prompt_cache_key"], "stable")
+            self.assertEqual(body["input"][1].get("namespace"), "freehand" if plan else None)
+            self.assertEqual(agent.items, [call])
+        agent._compacting = True
+        self.assertEqual(provider.body(agent, True)["instructions"], agent.prompt)
+        agent._compacting = False
+        agent.cfg["api_base"] = "http://127.0.0.1:8080/v1"
+        self.assertEqual(provider.body(agent, True)["instructions"], agent.prompt)
+
     def test_fresh_account_headers_and_metadata_only(self):
         def request(req, timeout):
             self.assertEqual(req.full_url, "https://api.openai.com/v1/models")

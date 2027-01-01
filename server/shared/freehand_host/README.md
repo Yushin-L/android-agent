@@ -1,6 +1,12 @@
 # FreeHand host
 
-Ubuntu and Android use the same [FreeHand 0.1.5 agent loop](https://github.com/microsoft/FreeHand/tree/50ffa8842478ff61982d1b2b543fe8486412566c/src/freehand). The MIT license and third-party notices ship with the runtime. Local changes include the Android Agent registration name, user cancellation, fixed service origins and redirect handling. FreeHand is the default runtime on both hosts. See the [M11 adoption record](https://github.com/Yushin-L/android-agent/milestone/12) and [account checks](https://github.com/Yushin-L/android-agent/issues/162).
+Ubuntu and Android use the same [FreeHand 0.2.2 agent loop](https://github.com/microsoft/FreeHand/tree/3650ace04a9d71e786bea5e60e77171f7be65fb5/src/freehand). The MIT license and third-party notices ship with the runtime. Local changes include the Android Agent registration name, user cancellation, fixed service origins and redirect handling. FreeHand is the default runtime on both hosts. See the [M11 adoption record](https://github.com/Yushin-L/android-agent/milestone/12) and [account checks](https://github.com/Yushin-L/android-agent/issues/162).
+
+## Runtime updates
+
+[M20](https://github.com/Yushin-L/android-agent/milestone/21) pins the [v0.2.2 preview](https://github.com/microsoft/FreeHand/releases/tag/v0.2.2). Sync the Python modules from `src/freehand/runtime/`, `src/freehand/prompt.md` and the root license and notices into `upstream/`. Compare against the previous tag first. Preserve Android Agent login and callback checks in `auth.py`, image redaction in `calltrace.py`, and tool-output image handling and account headers in `providers.py`. Update the Android provenance and notice, rebuild the APK payload and verify the same code runs on both hosts.
+
+Within one Responses stream, repeated final items at the same explicit output index are applied once. The session records tools before execution and each result before the next call. A missing result after an interruption still requires checking the external effect before retrying. For direct GPT-6.3 Astra requests the fixed prompt goes first to support prefix caching. Actual cache hits depend on the service.
 
 ## Accounts and models
 
@@ -35,7 +41,7 @@ Run the server tests on Linux with bubblewrap and unprivileged user namespaces a
 
 ```sh
 (cd server/shared && python3 -m unittest test_freehand test_freehand_catalog test_freehand_commands test_runtime)
-tag=android-agent/shared:fh-107-$(git rev-parse --short HEAD)
+tag=android-agent/shared:m20-$(git rev-parse --short HEAD)
 docker build -t "$tag" -f server/shared/Dockerfile server/shared
 FREEHAND_TEST_IMAGE="$tag" python3 app/tests/freehand_bionic.py app/artifacts/android-agent-m11-freehand-arm64.apk
 ```

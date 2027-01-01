@@ -24,15 +24,32 @@ public class StepTest {
         Step.Lease lease = new Step.Lease();
         reject(()->lease.consume(0,0,true));
         int first = lease.observed(10);
-        lease.consume(first,11,true);
+        if (lease.consume(first,11,true)!=Step.FrameResult.OK) throw new AssertionError();
         reject(()->lease.consume(first,12,true));
         int next = lease.observed(20);
-        reject(()->lease.consume(next,60020,true));
+        if (lease.consume(next,60020,true)!=Step.FrameResult.FRAME_EXPIRED) throw new AssertionError();
+        reject(()->lease.consume(next,60021,true));
         int changed = lease.observed(70);
-        reject(()->lease.consume(changed,71,false));
+        if (lease.consume(changed,71,false)!=Step.FrameResult.FRAME_CHANGED) throw new AssertionError();
         reject(()->lease.consume(changed,72,true));
-        lease.observed(80);
+        int fresh = lease.observed(80);
+        if (lease.consume(fresh,81,true)!=Step.FrameResult.OK) throw new AssertionError();
+        lease.observed(82);
         reject(()->lease.consume(changed,81,true));
-        System.out.println("PASS Chrome step schemas, bounds, stale/replayed/changed frames");
+        for (Step.FrameResult status : Step.FrameResult.values()) {
+            if (Step.FrameResult.decode(status.name(),true)!=status) throw new AssertionError();
+            if (status!=Step.FrameResult.OK) reject(()->Step.FrameResult.decode(status.name(),false));
+        }
+        for (String status : new String[]{"STALE_FRAME","INPUT_UNCONFIRMED","OWNER","CHANNEL","secret"})
+            reject(()->Step.FrameResult.decode(status,true));
+
+        Step.Settle settle = new Step.Settle(100);
+        if (settle.done(390,true) || settle.done(400,false) || settle.done(699,true)
+                || !settle.done(700,true)) throw new AssertionError("settling");
+        if (settle.done(1299,false) || !settle.done(1300,false)) throw new AssertionError("settling deadline");
+        String steps = "TLS · DISPLAY_START · CHROME_FRAME · FRAME_CHANGED · STOP · DISPLAY_START";
+        if (!Evidence.timeline(steps).equals("TLS\n\nDISPLAY_START · CHROME_FRAME · FRAME_CHANGED · STOP\n\nDISPLAY_START"))
+            throw new AssertionError("session timeline");
+        System.out.println("PASS Chrome step bounds, one-use frames, changed/expired refresh, settling and session timeline");
     }
 }

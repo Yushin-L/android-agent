@@ -48,6 +48,29 @@ final class Step {
         }
     }
 
+    enum FrameResult {
+        OK, FRAME_CHANGED, FRAME_EXPIRED;
+
+        static FrameResult decode(String status,boolean input) throws IOException {
+            if ("OK".equals(status)) return OK;
+            if (input && "FRAME_CHANGED".equals(status)) return FRAME_CHANGED;
+            if (input && "FRAME_EXPIRED".equals(status)) return FRAME_EXPIRED;
+            throw new IOException(DisplayProtocol.failure(status));
+        }
+    }
+
+    // Let page loading and transitions settle before presenting a still image.
+    // This never delays a requested input in the hope of finding a match.
+    static final class Settle {
+        private long since;
+        private final long limit;
+        Settle(long now) { since = now; limit = now + 1200; }
+        boolean done(long now,boolean same) {
+            if (!same) since = now;
+            return now>=limit || now-since>=300;
+        }
+    }
+
     static final class Lease {
         private int version;
         private boolean consumed = true;
@@ -57,12 +80,12 @@ final class Step {
             expires = now + 60000;
             return ++version;
         }
-        void consume(int frame, long now, boolean unchanged) throws IOException {
-            if (consumed || frame != version || now >= expires || !unchanged) {
-                consumed = true;
-                throw new IOException("STALE_FRAME");
-            }
+        FrameResult consume(int frame, long now, boolean unchanged) throws IOException {
+            boolean valid = !consumed && frame==version;
             consumed = true;
+            if (!valid) throw new IOException("STALE_FRAME");
+            if (now>=expires) return FrameResult.FRAME_EXPIRED;
+            return unchanged ? FrameResult.OK : FrameResult.FRAME_CHANGED;
         }
     }
 }

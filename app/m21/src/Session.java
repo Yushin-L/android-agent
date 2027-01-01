@@ -29,9 +29,9 @@ final class Session implements AutoCloseable {
         final int number;
         final byte[] jpeg;
         final Bitmap preview;
-        Frame(DataInputStream in) throws IOException {
-            String status = in.readUTF();
-            if (!"OK".equals(status)) throw new IOException(DisplayProtocol.failure(status));
+        final Step.FrameResult result;
+        Frame(DataInputStream in,boolean input) throws IOException {
+            result = Step.FrameResult.decode(in.readUTF(),input);
             number = in.readInt();
             int size = in.readInt();
             if (size < 1 || size > 1500000) throw new IOException("FRAME");
@@ -99,7 +99,7 @@ final class Session implements AutoCloseable {
         output.writeUTF(name);
         output.writeUTF(args.toString());
         output.flush();
-        Frame result = new Frame(input);
+        Frame result = new Frame(input,step.frame!=0);
         if (closed) throw new IOException("STOPPED");
         gate.check().requireActive();
         return current = result;

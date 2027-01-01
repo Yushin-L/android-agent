@@ -34,7 +34,7 @@ java -cp "build/tests:build/classes:$cp" io.github.muntashirakon.adb.TlsTest bui
 jar cf build/compiled.jar -C build/classes .
 java -Xmx1500m -cp /toolchain/r8.jar com.android.tools.r8.D8 --lib "$android" --min-api 31 \
     --output build/dex build/compiled.jar build/deps/*.jar ../downloads/markdown/*.jar ../downloads/script/*.jar
-for code in 8 9; do
+for code in 10 11; do
     sed -e "s/versionCode=\"1\"/versionCode=\"$code\"/" -e "s/0.1-m21/0.$code-m21/" AndroidManifest.xml > build/AndroidManifest.xml
     aapt package -f -M build/AndroidManifest.xml -S build/res -A build/assets -I /toolchain/android-11/android.jar -F build/plain.apk
     (cd build && zip -q -r plain.apk lib && cd dex && zip -q ../plain.apk classes*.dex)

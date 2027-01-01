@@ -46,6 +46,7 @@ public final class Lab extends Application implements DeviceCapabilities.Foregro
     void begin(Session candidate) {
         stop("");
         active = candidate;
+        Evidence.add(this,Evidence.Event.DISPLAY_START);
         ui.post(new Runnable() {
             @Override public void run() {
                 if (active != candidate) return;
@@ -120,6 +121,12 @@ public final class Lab extends Application implements DeviceCapabilities.Foregro
                         .put(NativeContract.operation("stop","End this display")));
     }
 
+    private void record(Session target,Evidence.Event success,Step.FrameResult result) {
+        ui.post(() -> {
+            if (active==target) Evidence.received(this,success,result);
+        });
+    }
+
     @Override public JSONObject execute(DeviceCapabilities.Call call,String name,JSONObject args) throws Exception {
         Step step = new Step(name,args);
         Session target = active;
@@ -141,14 +148,17 @@ public final class Lab extends Application implements DeviceCapabilities.Foregro
                 String jpeg = Base64.encodeToString(frame.jpeg,Base64.NO_WRAP);
                 target.gate.check().requireActive();
                 call.attachApprovedJpeg(jpeg);
-                Evidence.add(this,Evidence.Event.MODEL_FRAME);
-                Evidence.frame(this);
+                record(target,Evidence.Event.MODEL_FRAME,frame.result);
                 shared = frame.number;
                 return new JSONObject().put("status","read").put("frame",shared);
             }
-            target.send(name,args);
-            Evidence.add(this,Evidence.Event.MODEL_INPUT);
-            Evidence.frame(this);
+            Session.Frame after = target.send(name,args);
+            record(target,Evidence.Event.MODEL_INPUT,after.result);
+            if (after.result!=Step.FrameResult.OK) {
+                // The old approval is spent. No attachment or new frame number until approved observe.
+                return new JSONObject().put("status","input_not_sent").put("reason",after.result.name())
+                        .put("verification","Do not replay. Request a new approved observe before deciding what to do.");
+            }
             return new JSONObject().put("status","input_sent").put("verification","Call observe for the result. Do not retry.");
         } catch (Exception failure) {
             ui.post(() -> { if (active==target && delegated && !stopIfBlocked(target)) stop("작업이 거절되었거나 결과를 확인하지 못해 종료했어요."); });

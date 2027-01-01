@@ -103,26 +103,27 @@ public final class ChromeDisplay {
                     if ("stop".equals(name)) return;
                     stage = "OWNER";
                     if (!owned()) throw new IOException();
+                    Step.FrameResult result = Step.FrameResult.OK;
                     if (step.frame != 0) {
                         stage = "STALE_FRAME";
                         synchronized (this) {
-                            lease.consume(step.frame, SystemClock.elapsedRealtime(), latest.sameAs(previous));
+                            result = lease.consume(step.frame,SystemClock.elapsedRealtime(),latest.sameAs(previous));
                         }
-                        stage = "INPUT_UNCONFIRMED";
-                        act(step);
-                        SystemClock.sleep(600);
+                        if (result==Step.FrameResult.OK) {
+                            stage = "INPUT_UNCONFIRMED";
+                            act(step);
+                            SystemClock.sleep(600);
+                        }
                     }
+                    // Only known pre-input refusals can return a fresh frame. Never replay a step.
                     stage = "FRAME";
-                    Bitmap image;
-                    synchronized (this) {
-                        image = latest.copy(Bitmap.Config.ARGB_8888,false);
-                    }
+                    Bitmap image = snapshot();
                     if (!owned() || blank(image)) throw new IOException();
                     previous = image;
                     ByteArrayOutputStream data = new ByteArrayOutputStream();
                     if (!image.compress(Bitmap.CompressFormat.JPEG, 85, data)) throw new IOException();
                     requireActive();
-                    out.writeUTF("OK");
+                    out.writeUTF(result.name());
                     out.writeInt(lease.observed(SystemClock.elapsedRealtime()));
                     out.writeInt(data.size());
                     data.writeTo(out);
@@ -190,6 +191,23 @@ public final class ChromeDisplay {
         }
         if (!foreground) throw new IOException("FOREGROUND");
         return found;
+    }
+
+    private Bitmap snapshot() throws Exception {
+        Bitmap sample;
+        synchronized (this) {
+            sample = latest.copy(Bitmap.Config.ARGB_8888,false);
+        }
+        Step.Settle settle = new Step.Settle(SystemClock.elapsedRealtime());
+        while (true) {
+            SystemClock.sleep(100);
+            requireActive();
+            synchronized (this) {
+                boolean same = latest.sameAs(sample);
+                if (!same) sample = latest.copy(Bitmap.Config.ARGB_8888,false);
+                if (settle.done(SystemClock.elapsedRealtime(),same)) return sample;
+            }
+        }
     }
 
     private synchronized boolean ready() { return latest!=null && !blank(latest); }

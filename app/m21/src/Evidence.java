@@ -6,7 +6,7 @@ import android.os.Build;
 
 /** Only fixed labels. Never persist exceptions, network identifiers, ports, prompts or screenshots here. */
 final class Evidence {
-    enum Event { PAIR, TLS, CHROME_FRAME, MANUAL_INPUT, MODEL_FRAME, MODEL_INPUT,
+    enum Event { PAIR, TLS, DISPLAY_START, CHROME_FRAME, MANUAL_INPUT, MODEL_FRAME, MODEL_INPUT,
         WIFI_FRAME, CELL_FRAME, UPDATE, BOOT, AUTO_TLS, AUTO_STOP, REVOKED, CHANNEL,
         DISPLAY, CHROME_CONFLICT, LAUNCH, OWNER, FRAME, INPUT_UNCONFIRMED, STALE_FRAME, STOP }
 
@@ -28,7 +28,9 @@ final class Evidence {
         p.edit().putString("steps",summary.append(label).toString()).apply();
     }
 
-    static void frame(Context context) {
+    static void received(Context context,Event success,Step.FrameResult result) {
+        if (result!=Step.FrameResult.OK) append(context,result.name());
+        else if (success!=null) add(context,success);
         android.net.ConnectivityManager cm = context.getSystemService(android.net.ConnectivityManager.class);
         android.net.NetworkCapabilities n = cm.getNetworkCapabilities(cm.getActiveNetwork());
         if (n==null) return;
@@ -36,11 +38,15 @@ final class Evidence {
         else if (n.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR)) add(context,Event.CELL_FRAME);
     }
 
+    static String timeline(String steps) {
+        return steps.replace(" · DISPLAY_START","\n\nDISPLAY_START");
+    }
+
     static String summary(Context context) {
         String version = "";
         try { version = context.getPackageManager().getPackageInfo(context.getPackageName(),0).versionName; }
         catch (Exception ignored) {}
         return version+"  /  Android "+Build.VERSION.RELEASE+"\n"
-                +context.getSharedPreferences("evidence",0).getString("steps","아직 기록이 없어요.");
+                +timeline(context.getSharedPreferences("evidence",0).getString("steps","아직 기록이 없어요."));
     }
 }

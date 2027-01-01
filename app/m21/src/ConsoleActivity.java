@@ -21,7 +21,7 @@ public final class ConsoleActivity extends Activity {
     private boolean pending, inChat, ended, resumed;
     private LinearLayout actions;
     private Button exit;
-    private Session.Frame shown;
+    private Session.Frame shown, pressed;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -46,7 +46,11 @@ public final class ConsoleActivity extends Activity {
         image.setScaleType(ImageView.ScaleType.FIT_CENTER);
         image.setFilterTouchesWhenObscured(true);
         image.setOnTouchListener((v,event) -> {
-            if (event.getAction()==MotionEvent.ACTION_UP && shown!=null && !pending) {
+            int action = event.getActionMasked();
+            if (action==MotionEvent.ACTION_DOWN) pressed = pending ? null : shown;
+            if (action==MotionEvent.ACTION_CANCEL || action==MotionEvent.ACTION_POINTER_DOWN) pressed = null;
+            if (action==MotionEvent.ACTION_UP && shown!=null && pressed==shown && !pending) {
+                pressed = null;
                 float[] point = {event.getX(),event.getY()};
                 Matrix inverse = new Matrix();
                 if (image.getImageMatrix().invert(inverse)) {
@@ -94,10 +98,7 @@ public final class ConsoleActivity extends Activity {
         try {
             target = new Session(getApplicationContext());
             lab.begin(target);
-            run(() -> {
-                target.start(port,this::launchChrome);
-                Evidence.add(this,Evidence.Event.CHROME_FRAME);
-            });
+            run(Evidence.Event.CHROME_FRAME,()->target.start(port,this::launchChrome));
         } catch (Exception failure) { failed(DisplayProtocol.failure(failure.getMessage())); }
     }
 
@@ -161,7 +162,7 @@ public final class ConsoleActivity extends Activity {
     private void endScreen(String detail) {
         ended = true;
         ui.removeCallbacks(watch);
-        shown = null;
+        pressed = shown = null;
         image.setImageDrawable(null);
         actions.setVisibility(View.GONE);
         handoff.setVisibility(View.GONE);
@@ -188,19 +189,17 @@ public final class ConsoleActivity extends Activity {
             if ("scroll".equals(name)) params.put("direction",text);
             if ("input".equals(name)) params.put("text",text);
             new Step(name,params);
-            run(() -> {
-                target.send(name,params);
-                if (!"observe".equals(name)) Evidence.add(this,Evidence.Event.MANUAL_INPUT);
-            });
+            run("observe".equals(name) ? null : Evidence.Event.MANUAL_INPUT,()->target.send(name,params));
         } catch (Exception invalid) { status.setText("지원하지 않는 입력이에요. 영문과 숫자로 시험하세요."); }
     }
 
     private interface Action { void run() throws Exception; }
-    private void run(Action task) {
+    private void run(Evidence.Event success,Action task) {
+        pressed = null;
         pending = true;
         handoff.setEnabled(false);
         new Thread(() -> {
-            try { task.run(); ui.post(this::showFrame); }
+            try { task.run(); ui.post(()->showFrame(success)); }
             catch (Exception failure) {
                 String reason = target.reason(failure);
                 ui.post(()-> {
@@ -210,15 +209,20 @@ public final class ConsoleActivity extends Activity {
         },"M21 manual").start();
     }
 
-    private void showFrame() {
+    private void showFrame(Evidence.Event success) {
         pending = false;
         if (ended || target==null || lab.active()!=target || target.current==null) return;
         ScreenGate.State state = target.gate.check();
         if (state!=ScreenGate.State.ACTIVE) { failed(state.name()); return; }
-        Evidence.frame(this);
         shown = target.current;
+        Evidence.received(this,success,shown.result);
         image.setImageBitmap(shown.preview);
-        status.setText("Chrome  ·  화면 "+shown.number+"  ·  눌러서 직접 조작\n정지 이미지예요. 바뀌면 새로고침하세요.");
+        String hint = "정지 이미지예요. 눌러서 직접 조작하세요.";
+        if (shown.result==Step.FrameResult.FRAME_CHANGED)
+            hint = "화면이 바뀌어 입력하지 않았어요. 새 화면을 확인하세요.";
+        else if (shown.result==Step.FrameResult.FRAME_EXPIRED)
+            hint = "60초가 지나 입력하지 않았어요. 새 화면을 확인하세요.";
+        status.setText("Chrome 가상 화면  ·  "+shown.number+"\n"+hint);
         handoff.setEnabled(true);
     }
 
@@ -236,7 +240,7 @@ public final class ConsoleActivity extends Activity {
         if (inChat) {
             inChat = false;
             lab.manual();
-            if (lab.active()==target && target!=null) run(()->target.send("observe",new JSONObject()));
+            if (lab.active()==target && target!=null) run(null,()->target.send("observe",new JSONObject()));
         }
         watch.run();
     }

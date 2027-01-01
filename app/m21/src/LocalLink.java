@@ -22,6 +22,21 @@ public final class LocalLink implements Closeable {
         if (owner != null) owner.stage = stage;
     }
 
+    public enum Startup { ENTRY, CONNECT, OPEN, WORKER, CONTEXT, IDENTITY, BRIDGE }
+    private volatile Startup startup = Startup.ENTRY;
+    public Startup startup() { return startup; }
+
+    // Never forward arbitrary process output or accept instructions on this path.
+    static Startup marker(byte[] payload) {
+        if (payload==null || payload.length>24) return Startup.WORKER;
+        switch (new String(payload,java.nio.charset.StandardCharsets.US_ASCII)) {
+            case "M21:CONTEXT\n": return Startup.CONTEXT;
+            case "M21:IDENTITY\n": return Startup.IDENTITY;
+            case "M21:BRIDGE\n": return Startup.BRIDGE;
+            default: return Startup.WORKER;
+        }
+    }
+
     private Socket active;
     private boolean closed;
     private String peer;
@@ -84,7 +99,9 @@ public final class LocalLink implements Closeable {
     }
 
     public void launch(int port, PrivateKey key, Certificate certificate, String apk, String ticket) throws Exception {
-        exchange(port, key, certificate, entry(apk, ticket));
+        String destination = entry(apk,ticket);
+        startup = Startup.CONNECT;
+        exchange(port,key,certificate,destination);
     }
 
     private void exchange(int port, PrivateKey key, Certificate certificate, String destination) throws Exception {
@@ -112,17 +129,20 @@ public final class LocalLink implements Closeable {
                 peer = java.util.Base64.getEncoder().encodeToString(java.security.MessageDigest
                         .getInstance("SHA-256").digest(tls.getSession().getPeerCertificates()[0].getPublicKey().getEncoded()));
                 if (destination == null) return;
+                startup = Startup.OPEN;
                 tls.getOutputStream().write(AdbProtocol.generateOpen(1, destination));
                 AdbProtocol.Message accepted = AdbProtocol.Message.parse(
                         tls.getInputStream(), AdbProtocol.A_VERSION_SKIP_CHECKSUM, 4096);
                 if (accepted.command != AdbProtocol.A_OKAY || accepted.arg1 != 1 || accepted.arg0 == 0)
                     throw new IOException("Helper unavailable");
+                startup = Startup.WORKER;
                 // No stdin. The only data channel is a one-use Binder socket pair.
                 tls.setSoTimeout(0);
                 while (true) {
                     AdbProtocol.Message next = AdbProtocol.Message.parse(
                             tls.getInputStream(), AdbProtocol.A_VERSION_SKIP_CHECKSUM, 65536);
                     if (next.command != AdbProtocol.A_WRTE || next.arg0 != accepted.arg0 || next.arg1 != 1) return;
+                    if (startup==Startup.WORKER) startup = marker(next.payload);
                     tls.getOutputStream().write(AdbProtocol.generateReady(1, accepted.arg0));
                 }
             }

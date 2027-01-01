@@ -18,7 +18,9 @@ public final class ConsoleActivity extends Activity {
     private ImageView image;
     private TextView status;
     private Button handoff;
-    private boolean pending, inChat;
+    private boolean pending, inChat, ended, resumed;
+    private LinearLayout actions;
+    private Button exit;
     private Session.Frame shown;
 
     @Override public void onCreate(Bundle state) {
@@ -56,7 +58,7 @@ public final class ConsoleActivity extends Activity {
             return true;
         });
         root.addView(image,new LinearLayout.LayoutParams(-1,0,1));
-        LinearLayout row = new LinearLayout(this);
+        LinearLayout row = actions = new LinearLayout(this);
         root.addView(row);
         button(row,"새로고침",v->act("observe",0,0,""));
         button(row,"위로",v->act("scroll",0,0,"up"));
@@ -84,16 +86,81 @@ public final class ConsoleActivity extends Activity {
                     }).setNegativeButton("취소",null).show();
         });
         handoff.setEnabled(false);
-        button(bottom,"화면 종료",v->{ lab.stop("가상 화면을 종료했어요."); finish(); });
+        exit = button(bottom,"화면 종료",v->{
+            if (!ended && target!=null && lab.active()==target) lab.stop("가상 화면을 종료했어요.");
+            finish();
+        });
         setContentView(root);
         try {
             target = new Session();
             lab.begin(target);
             run(() -> {
-                target.start(getApplicationContext(),port);
+                target.start(getApplicationContext(),port,this::launchChrome);
                 Evidence.add(this,Evidence.Event.CHROME_FRAME);
             });
-        } catch (Exception failure) { lab.stop("전용 채널을 만들지 못했어요."); finish(); }
+        } catch (Exception failure) { failed("CHANNEL"); }
+    }
+
+    private void launchChrome(int id) throws Exception {
+        // Starting an Activity requires the registered, visible app process. Never use the
+        // unregistered display worker as an Activity caller or fall back to display zero.
+        java.util.concurrent.FutureTask<String> open = new java.util.concurrent.FutureTask<>(()-> {
+            if (!resumed || isFinishing() || isDestroyed() || ended || lab.active()!=target) return "APP_PAUSED";
+            if (id<=Display.DEFAULT_DISPLAY || Recovery.debugging(this)==0) return "DISPLAY_GONE";
+            Display display = getSystemService(android.hardware.display.DisplayManager.class).getDisplay(id);
+            if (display==null || !display.isValid() || !"M21 Chrome".equals(display.getName())) return "DISPLAY_GONE";
+            Intent intent = new Intent(Intent.ACTION_VIEW,android.net.Uri.parse("https://example.org/"))
+                    .setPackage("com.android.chrome")
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_MULTIPLE_TASK);
+            try {
+                if (!getSystemService(ActivityManager.class).isActivityStartAllowedOnDisplay(this,id,intent))
+                    return "LAUNCH_DENIED";
+                status.setText("전용 화면을 만들었어요. Chrome의 첫 화면을 기다리는 중이에요.");
+                startActivity(intent,ActivityOptions.makeBasic().setLaunchDisplayId(id).toBundle());
+                return null;
+            } catch (ActivityNotFoundException absent) { return "CHROME_MISSING"; }
+            catch (SecurityException denied) { return "LAUNCH_DENIED"; }
+            catch (RuntimeException failed) { return "LAUNCH"; }
+        });
+        ui.post(open);
+        String error;
+        try { error = open.get(4,java.util.concurrent.TimeUnit.SECONDS); }
+        catch (Exception stopped) { open.cancel(false); throw new java.io.IOException("START_TIMEOUT"); }
+        if (error!=null) throw new java.io.IOException(error);
+    }
+
+    private String message(String code) {
+        if (code.startsWith("LINK_")) return "무선 디버깅의 현재 연결 포트로 3단계 TLS 연결을 확인하세요.";
+        if (code.startsWith("START_")) return "전용 화면을 여는 중에 연결이 중단됐어요. 위 오류 이름만 알려 주세요.";
+        switch (code) {
+            case "CHROME_CONFLICT": return "다른 화면에서 Chrome이 보입니다. 분할 화면을 끝내고 Chrome을 닫아 주세요.";
+            case "FOREGROUND": case "APP_PAUSED": return "시험 앱이 앞에 보이지 않아 중지했어요.";
+            case "CHROME_MISSING": return "설치된 Chrome을 찾을 수 없어요.";
+            case "LAUNCH_DENIED": return "Android가 전용 화면에서 Chrome 실행을 허용하지 않았어요.";
+            case "NO_WINDOW": return "전용 화면에서 Chrome 창을 확인하지 못했어요.";
+            case "NO_FRAME": case "FRAME": return "Chrome 화면을 읽을 수 없었어요.";
+            case "STALE_FRAME": return "화면이 바뀌었거나 시간이 지나 입력하지 않았어요.";
+            default: return "안전을 위해 중지했어요. 결과를 확인하기 전에는 입력을 반복하지 마세요.";
+        }
+    }
+
+    private void failed(String code) {
+        if (ended || isFinishing() || isDestroyed()) return;
+        Evidence.displayFailure(this,code);
+        String detail = "시험 중단 · " + code + "\n" + message(code);
+        if (target!=null && lab.active()==target) lab.stop(detail);
+        endScreen(detail);
+    }
+
+    private void endScreen(String detail) {
+        ended = true;
+        ui.removeCallbacks(watch);
+        shown = null;
+        image.setImageDrawable(null);
+        actions.setVisibility(View.GONE);
+        handoff.setVisibility(View.GONE);
+        exit.setText("설정으로 돌아가기");
+        status.setText(detail);
     }
 
     private Button button(LinearLayout row,String label,View.OnClickListener action) {
@@ -129,13 +196,9 @@ public final class ConsoleActivity extends Activity {
         new Thread(() -> {
             try { task.run(); ui.post(this::showFrame); }
             catch (Exception failure) {
-                String code = String.valueOf(failure.getMessage());
-                String reason = code.matches("OWNER|DISPLAY|LAUNCH|CHROME_CONFLICT|STALE_FRAME|FRAME|INPUT_UNCONFIRMED")
-                        ? code : "CHANNEL";
-                Evidence.add(this,Evidence.Event.valueOf(reason));
+                String reason = target.reason(failure);
                 ui.post(()-> {
-                    if (lab.active()==target) lab.stop("시험 중단 · "+reason+" · 실제 결과 확인 전에는 반복하지 마세요.");
-                    finish();
+                    if (lab.active()==target) failed(reason);
                 });
             }
         },"M21 manual").start();
@@ -143,7 +206,7 @@ public final class ConsoleActivity extends Activity {
 
     private void showFrame() {
         pending = false;
-        if (target==null || lab.active()!=target || target.current==null) { finish(); return; }
+        if (ended || target==null || lab.active()!=target || target.current==null) return;
         Evidence.frame(this);
         shown = target.current;
         image.setImageBitmap(shown.preview);
@@ -153,12 +216,15 @@ public final class ConsoleActivity extends Activity {
 
     private final Runnable watch = new Runnable() {
         @Override public void run() {
-            if (target==null || lab.active()!=target) finish();
+            if (ended) return;
+            if (target==null || lab.active()!=target)
+                endScreen(lab.last.isEmpty() ? "가상 화면이 종료됐어요." : lab.last);
             else ui.postDelayed(this,500);
         }
     };
     @Override protected void onResume() {
         super.onResume();
+        resumed = true;
         if (inChat) {
             inChat = false;
             lab.manual();
@@ -167,8 +233,12 @@ public final class ConsoleActivity extends Activity {
         watch.run();
     }
     @Override protected void onPause() {
+        resumed = false;
         ui.removeCallbacks(watch);
-        if (!inChat && target!=null && lab.active()==target) lab.stop("화면을 떠나서 중지했어요.");
+        if (!inChat && target!=null && lab.active()==target) {
+            if (isFinishing()) lab.stop("화면을 닫았어요.");
+            else failed("APP_PAUSED");
+        }
         super.onPause();
     }
 }

@@ -11,6 +11,11 @@ import java.util.concurrent.TimeUnit;
 
 public final class LinkTest {
     public static void main(String[] args) throws Exception {
+        for (String untrusted : new String[]{"", "M21:BRIDGE extra", "M21:IDENTITY\nmore",
+                "private data 192.0.2.1:12345", "M21:OK\n"}) {
+            if (LocalLink.marker(untrusted.getBytes("US-ASCII"))!=LocalLink.Startup.WORKER)
+                throw new AssertionError();
+        }
         String apk = "/data/app/~~Ab09==/dev.androidagent.lab-Ab+-09==/base.apk";
         String token = "12345678123456781234567812345678";
         if (!LocalLink.entry(apk,token).endsWith("ChromeDisplay "+token)) throw new AssertionError();

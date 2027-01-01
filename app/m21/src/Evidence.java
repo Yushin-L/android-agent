@@ -13,6 +13,12 @@ final class Evidence {
     static void add(Context context,Event event) { append(context,event.name()); }
     static void add(Context context,LinkFailure failure) { append(context,failure.code()); }
 
+    static void displayFailure(Context context,String code) {
+        if (code.matches("START_(ENTRY|CONNECT|OPEN|WORKER|CONTEXT|IDENTITY|BRIDGE)|LINK_[A-Z]+_[A-Z]+"))
+            append(context,code);
+        else append(context,DisplayProtocol.failure(code));
+    }
+
     private static synchronized void append(Context context,String label) {
         SharedPreferences p = context.getSharedPreferences("evidence",0);
         String[] events = p.getString("steps","").split(" · ");

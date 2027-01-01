@@ -66,6 +66,10 @@ public final class TlsTest {
                             tls.getOutputStream().write(AdbProtocol.generateReady(2,1));
                             tls.getOutputStream().write(AdbProtocol.generateWrite(2,1,new byte[]{42},0,1));
                             expect(tls,AdbProtocol.A_OKAY);
+                            byte[] marker = "M21:BRIDGE\n".getBytes("US-ASCII");
+                            tls.getOutputStream().write(AdbProtocol.generateWrite(2,1,marker,0,marker.length));
+                            expect(tls,AdbProtocol.A_OKAY);
+                            if (link.startup()!=LocalLink.Startup.BRIDGE) throw new AssertionError();
                             tls.getOutputStream().write(AdbProtocol.generateClose(2,1));
                         }
                         if (tls.getInputStream().read() != -1 || result.get(4, TimeUnit.SECONDS) != valid)

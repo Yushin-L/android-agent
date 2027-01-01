@@ -8,7 +8,6 @@ import java.io.IOException;
 
 /** No network listener. Transfer one end of a socket pair once to our foreground launch. */
 public final class Bridge extends ContentProvider {
-    static final Uri URI = Uri.parse("content://dev.androidagent.lab.bridge");
     private static String ticket;
     private static ParcelFileDescriptor pending;
     private static long until;

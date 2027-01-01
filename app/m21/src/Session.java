@@ -18,6 +18,10 @@ final class Session implements AutoCloseable {
     private final DataOutputStream output;
     private volatile boolean closed, transportEnded;
     private Context context;
+    private volatile boolean starting = true;
+    private volatile String failure;
+    private final java.util.concurrent.CountDownLatch transportDone = new java.util.concurrent.CountDownLatch(1);
+    private final long startLimit = android.os.SystemClock.elapsedRealtime()+28000;
     volatile Frame current;
 
     static final class Frame {
@@ -26,7 +30,7 @@ final class Session implements AutoCloseable {
         final Bitmap preview;
         Frame(DataInputStream in) throws IOException {
             String status = in.readUTF();
-            if (!"OK".equals(status)) throw new IOException(status);
+            if (!"OK".equals(status)) throw new IOException(DisplayProtocol.failure(status));
             number = in.readInt();
             int size = in.readInt();
             if (size < 1 || size > 1500000) throw new IOException("FRAME");
@@ -48,18 +52,36 @@ final class Session implements AutoCloseable {
         } catch (Exception failure) { close(); throw failure; }
     }
 
-    void start(Context app, int port) throws Exception {
+    void start(Context app, int port, DisplayProtocol.Launch launch) throws Exception {
         context = app;
         new Thread(() -> {
             try {
                 DeviceKey key = new DeviceKey();
                 link.launch(port,key.key(),key.certificate(),app.getApplicationInfo().sourceDir,ticket);
             } catch (Exception | LinkageError failed) {
-                // A lost transport cannot authorize a new session. The channel determines liveness.
-            } finally { transportEnded = true; Bridge.disarm(ticket); }
+                if (link.startup()==LocalLink.Startup.CONNECT)
+                    failure = new LinkFailure(false,link.stage(),failed).code();
+            } finally {
+                transportEnded = true;
+                transportDone.countDown();
+                Bridge.disarm(ticket);
+            }
         }, "M21 launch").start();
         output.writeUTF("start");
+        output.flush();
+        DisplayProtocol.receive(input,output,launch);
         send("observe",new JSONObject());
+        starting = false;
+    }
+
+    String reason(Exception error) {
+        String code = DisplayProtocol.failure(error.getMessage());
+        if (!"CHANNEL".equals(code) || !starting) return code;
+        if (error instanceof java.io.InterruptedIOException) return "START_TIMEOUT";
+        try { transportDone.await(350,java.util.concurrent.TimeUnit.MILLISECONDS); }
+        catch (InterruptedException ignored) { Thread.currentThread().interrupt(); }
+        if (failure!=null) return failure;
+        return "START_"+link.startup().name();
     }
 
     synchronized Frame send(String name, JSONObject args) throws Exception {
@@ -76,8 +98,11 @@ final class Session implements AutoCloseable {
     }
 
     boolean alive() {
-        if (closed || (transportEnded && (context==null || Recovery.wifi(context)
-                || Recovery.debugging(context)!=1))) return false;
+        if (closed) return false;
+        // Let the worker read any final diagnostic before the foreground watchdog closes the fd.
+        if (starting) return android.os.SystemClock.elapsedRealtime()<startLimit;
+        if (transportEnded && (context==null || Recovery.wifi(context)
+                || Recovery.debugging(context)!=1)) return false;
         try {
             StructPollfd poll = new StructPollfd();
             poll.fd = channel.getFileDescriptor();

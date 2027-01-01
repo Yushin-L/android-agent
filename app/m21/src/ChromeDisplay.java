@@ -7,7 +7,6 @@ import android.graphics.*;
 import android.hardware.display.*;
 import android.hardware.input.InputManager;
 import android.media.*;
-import android.net.Uri;
 import android.os.*;
 import android.view.*;
 import java.io.*;
@@ -22,7 +21,7 @@ public final class ChromeDisplay {
             OWN_FOCUS = 1 << 14, NO_FOCUS_STEAL = 1 << 16;
     private final Step.Lease lease = new Step.Lease();
     private final Context context;
-    private final int chromeUid;
+    private int chromeUid;
     private VirtualDisplay display;
     private ImageReader reader;
     private int id;
@@ -31,27 +30,29 @@ public final class ChromeDisplay {
     private ParcelFileDescriptor client;
     private String stage = "DISPLAY";
 
-    private ChromeDisplay(Context ctx) throws Exception {
+    private ChromeDisplay(Context ctx) {
         context = ctx;
-        chromeUid = ctx.getPackageManager().getApplicationInfo(CHROME, 0).uid;
     }
 
     public static void main(String[] args) {
         if (android.os.Process.myUid() != 2000 || Build.VERSION.SDK_INT < 36 || args.length != 1) return;
+        String startup = "CONTEXT";
         try {
             Looper.prepareMainLooper();
             Class<?> type = Class.forName("android.app.ActivityThread");
             Object thread = type.getMethod("systemMain").invoke(null);
             Context system = (Context) type.getMethod("getSystemContext").invoke(thread);
             Context ctx = system.createPackageContext("com.android.shell", 0);
+            startup = "IDENTITY";
             PackageManager pm = ctx.getPackageManager();
-            if (!pm.getApplicationInfo(LAB, 0).sourceDir.equals(System.getenv("CLASSPATH"))) return;
+            if (!pm.getApplicationInfo(LAB, 0).sourceDir.equals(System.getenv("CLASSPATH"))) throw new SecurityException();
             byte[] pin = new byte[32];
             for (int i = 0; i < pin.length; i++)
                 pin[i] = (byte)Integer.parseInt(Signer.SHA256.substring(i*2, i*2+2), 16);
-            if (!pm.hasSigningCertificate(LAB, pin, PackageManager.CERT_INPUT_SHA256)) return;
-            Bundle response = ctx.getContentResolver().call(Bridge.URI,"connect",args[0],null);
-            ParcelFileDescriptor fd = response.getParcelable("channel");
+            if (!pm.hasSigningCertificate(LAB, pin, PackageManager.CERT_INPUT_SHA256)) throw new SecurityException();
+            startup = "BRIDGE";
+            ParcelFileDescriptor fd = DisplayChannel.connect(args[0]);
+            startup = "WORKER";
             ChromeDisplay worker = new ChromeDisplay(ctx);
             new Thread(() -> {
                 try { worker.serve(fd); }
@@ -63,7 +64,13 @@ public final class ChromeDisplay {
                 }
             }).start();
             Looper.loop();
-        } catch (Exception | LinkageError refused) { System.exit(1); }
+        } catch (Exception | LinkageError refused) {
+            // Only a bounded, fixed marker, never arguments, identifiers or exception text.
+            try (FileOutputStream stdout = new FileOutputStream(FileDescriptor.out)) {
+                stdout.write(("M21:" + startup + "\n").getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+            } catch (IOException ignored) {}
+            System.exit(1);
+        }
     }
 
     private void serve(ParcelFileDescriptor fd) throws Exception {
@@ -77,7 +84,9 @@ public final class ChromeDisplay {
              DataOutputStream out = new DataOutputStream(new FileOutputStream(fd.getFileDescriptor()))) {
             try {
                 if (!"start".equals(in.readUTF())) return;
-                start();
+                stage = "CHROME_MISSING";
+                chromeUid = context.getPackageManager().getApplicationInfo(CHROME,0).uid;
+                start(in,out);
                 final long limit = SystemClock.elapsedRealtime() + 600000;
                 while (true) {
                     deadline = Math.min(limit,SystemClock.elapsedRealtime()+95000);
@@ -111,7 +120,8 @@ public final class ChromeDisplay {
                     out.flush();
                 }
             } catch (Exception refused) {
-                out.writeUTF(stage);
+                String failure = DisplayProtocol.failure(refused.getMessage());
+                out.writeUTF("CHANNEL".equals(failure) ? stage : failure);
                 out.flush();
             }
         }
@@ -122,8 +132,10 @@ public final class ChromeDisplay {
                 && !context.getSystemService(KeyguardManager.class).isDeviceLocked();
     }
 
-    private void start() throws Exception {
+    private void start(DataInputStream in, DataOutputStream out) throws Exception {
+        stage = "LOCKED";
         if (!unlocked()) throw new IOException();
+        stage = "DISPLAY";
         reader = ImageReader.newInstance(Step.W,Step.H,PixelFormat.RGBA_8888,3);
         reader.setOnImageAvailableListener(this::read,new Handler(Looper.getMainLooper()));
         display = context.getSystemService(DisplayManager.class).createVirtualDisplay(
@@ -132,22 +144,25 @@ public final class ChromeDisplay {
                         | DESTROY_CONTENT | TRUSTED | OWN_FOCUS | NO_FOCUS_STEAL);
         id = display.getDisplay().getDisplayId();
         if (id <= Display.DEFAULT_DISPLAY) throw new IOException();
-        stage = "CHROME_CONFLICT";
-        if (owned()) throw new IOException();
+        stage = "TASKS";
+        if (owned()) throw new IOException("CHROME_CONFLICT");
         stage = "LAUNCH";
-        ActivityOptions options = ActivityOptions.makeBasic().setLaunchDisplayId(id);
-        Intent open = new Intent(Intent.ACTION_VIEW, Uri.parse("https://example.org/")).setPackage(CHROME)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_MULTIPLE_TASK);
-        context.startActivity(open, options.toBundle());
+        DisplayProtocol.announce(out,id);
+        if (!"LAUNCHED".equals(in.readUTF())) throw new IOException();
         for (int i=0; i<40; ++i) {
             SystemClock.sleep(200);
-            if (owned() && ready()) return;
+            stage = "TASKS";
+            if (owned()) {
+                if (ready()) return;
+                stage = "NO_FRAME";
+            } else stage = "NO_WINDOW";
         }
         throw new IOException();
     }
 
     private boolean owned() throws Exception {
-        if (!unlocked() || id <= 0 || !display.getDisplay().isValid()) throw new IOException();
+        if (!unlocked()) throw new IOException("LOCKED");
+        if (id <= 0 || !display.getDisplay().isValid()) throw new IOException("DISPLAY_GONE");
         android.system.StructPollfd connection = new android.system.StructPollfd();
         connection.fd = client.getFileDescriptor();
         connection.events = (short)(android.system.OsConstants.POLLHUP | android.system.OsConstants.POLLERR);
@@ -160,11 +175,11 @@ public final class ChromeDisplay {
             String pkg = task.topActivity == null ? "" : task.topActivity.getPackageName();
             if (screen == Display.DEFAULT_DISPLAY && LAB.equals(pkg)) foreground = true;
             if (screen == id) {
-                if (!CHROME.equals(pkg) || found) throw new IOException();
+                if (!CHROME.equals(pkg) || found) throw new IOException("OWNER");
                 found = true;
-            } else if (CHROME.equals(pkg)) throw new IOException();
+            } else if (CHROME.equals(pkg)) throw new IOException("CHROME_CONFLICT");
         }
-        if (!foreground) throw new IOException();
+        if (!foreground) throw new IOException("FOREGROUND");
         return found;
     }
 

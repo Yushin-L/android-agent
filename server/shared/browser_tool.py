@@ -6,11 +6,14 @@ from http.client import HTTPConnection, HTTPException
 from contextlib import closing
 from urllib.parse import urlsplit
 
-ACTIONS=['tabs','frame','navigate','new','select','closeTab','move','click','drag','scroll','text','key','download','read_page','find']
+ACTIONS=['tabs','frame','navigate','new','select','closeTab','move','click','drag','scroll','text','key','downloads','download','upload','openFile','read_page','find']
 STEP_FIELDS={
     'op':{'enum':ACTIONS},'url':{'type':'string'},'target':{'type':'string','description':'Tab ID for select or closeTab'},
+    'downloadId':{'type':'string'},'id':{'type':'string','description':'Workspace file version UUID'},
+    'path':{'type':'string','description':'Current workspace relative path'},
+    'field':{'type':'integer','minimum':1,'maximum':100,'description':'File input number starting at 1'},
     'text':{'type':'string'},'key':{'type':'string'},
-    'expectedOrigin':{'type':'string','description':'For text, check the active tab HTTPS origin before typing.'},
+    'expectedOrigin':{'type':'string','description':'For text, check the active tab HTTPS origin before typing. Required for upload.'},
     **{k:{'type':'integer'} for k in ('x','y','toX','toY','dy')},
     'clip':{'type':'object','required':['x','y','width','height'],'additionalProperties':False,
             'properties':{k:{'type':'integer'} for k in ('x','y','width','height')}},
@@ -25,12 +28,14 @@ STEP={'type':'object','required':['op'],'additionalProperties':False,'properties
 TOOL={'name':'browser','description':(
     'Control the tabs shared in this conversation. read_page returns accessibility text without an image; '
     'use find with a query and/or role to get element refs, then click with ref. Use frame for screenshots, '
-    'selected regions and viewport pixel coordinates (optional clip). Use text for Unicode; download saves the last completed download. '
+    'selected regions and viewport pixel coordinates (optional clip). Use text for Unicode; use downloads to list IDs and states and download with downloadId to save a ready item. '
+    'openFile opens a workspace path or version id. upload (path or id, expectedOrigin, optional field) proposes '
+    'an attachment to the owner. Never claim it was attached or submitted. Wait for manual approval. '
     'batch runs 1–8 steps in order in one call. Example: find(role=textbox,query=Search), click(ref=$match), '
     'text, key(Enter), find(query=Results,wait_ms=3000). An error stops the batch; inspect completed steps before any retry.'),
     'inputSchema':{**STEP,'properties':{**STEP_FIELDS,'op':{'enum':ACTIONS+['batch']},
         'actions':{'type':'array','minItems':1,'maxItems':8,'items':STEP}}}}
-FIELDS_BY_OP={'navigate':{'url'},'select':{'target'},'closeTab':{'target'},'frame':{'clip'},
+FIELDS_BY_OP={'download':{'downloadId'},'openFile':{'path','id'},'upload':{'path','id','expectedOrigin','field'},'navigate':{'url'},'select':{'target'},'closeTab':{'target'},'frame':{'clip'},
     'move':{'x','y'},'click':{'x','y','ref'},'drag':{'x','y','toX','toY'},'scroll':{'x','y','dy'},
     'text':{'text'},'key':{'key'},'find':{'query','role','limit','wait_ms'},'read_page':{'max_chars'}}
 
@@ -52,6 +57,9 @@ def validate(step):
         if spec.get('type')=='integer' and (type(value) is not int or
                 ('minimum' in spec and not spec['minimum']<=value<=spec['maximum'])):
             raise ValueError('숫자 인자 오류')
+    if op in ('openFile','upload') and (bool(step.get('path'))==bool(step.get('id')) or
+            (op=='upload' and not step.get('expectedOrigin'))):
+        raise ValueError('파일 경로 또는 버전 ID와 첨부 대상 사이트를 확인하세요.')
     if op=='find' and (not (step.get('query','').strip() or step.get('role')) or len(step.get('query',''))>256):
         raise ValueError('검색할 텍스트나 역할을 지정하세요.')
     if op=='click' and ('ref' in step and set(step)!={'op','ref'} or 'ref' not in step and set(step)!={'op','x','y'}):
@@ -59,7 +67,7 @@ def validate(step):
 
 
 def invoke(turn,runner,fields):
-    with closing(HTTPConnection('127.0.0.1',8781,timeout=14)) as conn:
+    with closing(HTTPConnection('127.0.0.1',8781,timeout=180 if fields['op']=='download' else 14)) as conn:
         conn.request('POST','/internal/browser',json.dumps(dict(fields,turn=turn,runner=runner)),{'Content-Type':'application/json'})
         resp=conn.getresponse()
         result=json.load(resp)
@@ -94,7 +102,7 @@ def run_tool(turn,runner,scope,args):
             if not scope or (not batch and op in ('frame','read_page','find')):
                 claim=invoke(turn,runner,{'op':'claim'})
                 scope.update({k:claim[k] for k in ('lease','tab')})
-            if 'expectedOrigin' in fields:
+            if 'expectedOrigin' in fields and op=='text':
                 expected=fields['expectedOrigin']
                 state=invoke(turn,runner,dict(op='tabs',**scope))
                 url=next((t.get('url','') for t in state.get('tabs',[]) if t.get('id')==scope['tab']),'')
@@ -116,7 +124,7 @@ def run_tool(turn,runner,scope,args):
             if op=='find':
                 matches=data['matches']
                 match=matches[0]['ref'] if len(matches)==1 and not data['truncated'] else None
-            if op in ('select','new','closeTab','navigate'):
+            if op in ('select','new','closeTab','navigate','openFile'):
                 match=None
             image=data.pop('image',None)
             if image:

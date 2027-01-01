@@ -35,7 +35,7 @@ async function installDocument(page, tab, read) {
       let extra = {};
       if (pathname === '/media' && main && req.resourceType()==='media' && !req.isNavigationRequest() &&
           new URL(page.url()).origin===origin && /\.(mp4|m4v|webm)$/i.test(name)) {
-        const response = await read(chat, id, {media:'1'}, req.headers().range);
+        const response = await read(chat, id, {media:'1'}, req.headers().range || 'bytes=0-');
         const mediaHeaders = {...headers};
         for (const key of ['content-type','content-range','accept-ranges']) {
           if (response.headers.has(key)) mediaHeaders[key]=response.headers.get(key);

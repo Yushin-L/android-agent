@@ -138,7 +138,8 @@ def objects(root):
     return directory
 
 
-def ingest(root,stream,size):
+@contextmanager
+def stage_blob(root,stream,size,working=None):
     require(size>=0,"파일 크기가 필요합니다.",411)
     require(size<=shutil.disk_usage(root).free,"저장 공간이 부족합니다.",507)
     h=hashlib.sha256()
@@ -150,11 +151,21 @@ def ingest(root,stream,size):
             require(block,"파일 전송 중단")
             h.update(block)
             out.write(block)
+            if working is not None:
+                working.write(block)
             left-=len(block)
         out.flush()
-        key=h.hexdigest()
-        try:os.link(out.name,dest/key)
-        except FileExistsError:pass
+        yield out.name,h.hexdigest()
+
+
+def commit_blob(root,staged,key):
+    try:os.link(staged,objects(root)/key)
+    except FileExistsError:pass
+
+
+def ingest(root,stream,size):
+    with stage_blob(root,stream,size) as (staged,key):
+        commit_blob(root,staged,key)
         return key
 
 
@@ -180,16 +191,54 @@ def snapshot(root,db,space,path,fd,name,deleted_version=None):
         return record(db,space,path,key,before.st_size,"ubuntu",force=bool(last and last[0]==deleted_version))
 
 
+def current_file(root,db,space,path):
+    import file_sync
+    row=file_sync.current(root,db,space,path)
+    require(row["kind"]=="file","일반 파일을 찾을 수 없습니다.",404)
+    return revision(db,{"space":space,"id":row["token"]})
+
+
+def publish_download(root,db,space,path,staged,key,size):
+    """Atomically publish without replacing a workspace file or linking it to the archive."""
+    import file_sync
+    *parents,name=parts(path)
+    with folder_fd(root,space,parents,True) as fd:
+        with staged.open("rb") as source:
+            before=os.fstat(source.fileno())
+            try:
+                os.link(staged,name,dst_dir_fd=fd)
+            except FileExistsError:
+                version=current_file(root,db,space,path)
+                require(version["hash"]==key,"같은 이름의 파일이 수정되어 저장할 수 없습니다.",409)
+                return version
+            staged.unlink()
+            info=os.fstat(source.fileno())
+            require(info.st_size==size and info.st_nlink==1 and info.st_mtime_ns==before.st_mtime_ns and
+                    info==os.stat(name,dir_fd=fd,follow_symlinks=False),"파일이 바뀌었습니다.",409)
+            version=record(db,space,path,key,size,"ubuntu",force=True)
+            db.execute("DELETE FROM sync_retired WHERE file IN (SELECT id FROM file_versions WHERE space=? AND path=?)",(space,path))
+            db.execute("INSERT OR REPLACE INTO sync_nodes VALUES(?,?,'file',?,?,?)",
+                       (space,path,version["id"],file_sync.file_signature(info),key))
+            return version
+
+
 def versions(root,db,data):
     space=check_space(db,data)
     path=data.get("path")
-    *parents,name=parts(path)
+    parts(path)
     if data.get("id"):
         row=revision(db,data)
         require(row["path"]==path,"파일 버전 경로 오류")
     else:
-        with folder_fd(root,space,parents) as fd:
-            snapshot(root,db,space,path,fd,name)
+        current=current_file(root,db,space,path)
+        # A phone can archive an attachment without changing the working copy.
+        # Keep the path lookup's first version tied to the actual working bytes.
+        latest=db.execute("SELECT id FROM file_versions WHERE space=? AND path=? ORDER BY version DESC LIMIT 1",
+                          (space,path)).fetchone()
+        if latest[0]!=current["id"]:
+            active=record(db,space,path,current["hash"],current["size"],"ubuntu")
+            db.execute("UPDATE sync_nodes SET token=? WHERE space=? AND path=?",(active["id"],space,path))
+            db.execute("INSERT OR REPLACE INTO sync_changes VALUES(?,?,NULL)",(space,path))
     return {"versions":[dict(row) for row in db.execute(
         "SELECT id,path,version,source,size FROM file_versions WHERE space=? AND path=? ORDER BY version DESC",(space,path))]}
 

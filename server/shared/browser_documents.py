@@ -1,6 +1,5 @@
 """Read-only document endpoint for the Chrome controller on its private service port."""
 import hmac
-import json
 import os
 import re
 import stat
@@ -10,7 +9,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import browser_access
 import library
-from preview import preview
+from preview import preview_bytes
 from store import Error, ident, require
 
 MEMORY_RESOURCE_LIMIT = 50 * 1024 * 1024
@@ -23,7 +22,7 @@ ASSETS = {**IMAGES, ".css": "text/css", ".js": "text/javascript", ".woff": "font
 VIDEO_TYPES = {".mp4": "video/mp4", ".m4v": "video/mp4", ".webm": "video/webm"}
 
 
-def send_video(handler, blob, name):
+def send_video(handler, blob, name, window=None):
     mime = VIDEO_TYPES.get(Path(name).suffix.lower())
     require(mime, "지원하지 않는 동영상 형식입니다.", 415)
     with blob.open("rb") as stream:
@@ -37,6 +36,10 @@ def send_video(handler, blob, name):
                 start = int(first) if first else max(0, size - int(last))
                 if first and last:
                     end = min(end, int(last))
+                # Playwright buffers fulfilled ranges. Limit only the private
+                # Chrome bridge, leaving direct browser playback unchanged.
+                if window and first:
+                    end=min(end,start+window-1)
                 status = 206 if start <= end else 416
             else:
                 status = 416
@@ -115,8 +118,7 @@ def read_document(path, query, space, version):
     if ext in HTML or ext in IMAGES:
         require(blob.stat().st_size <= MEMORY_RESOURCE_LIMIT, "미리보기 크기를 초과했습니다. 다운로드해서 열어 주세요.", 413)
         return IMAGES.get(ext, "text/html; charset=utf-8"), blob.read_bytes()
-    result = preview(blob, version["path"], int(query.get("page", 1)))
-    return "application/json", json.dumps(result, ensure_ascii=False).encode()
+    return "application/json", preview_bytes(blob, version["path"], int(query.get("page", 1)))
 
 
 class DocumentHandler(BaseHTTPRequestHandler):
@@ -134,8 +136,21 @@ class DocumentHandler(BaseHTTPRequestHandler):
             query = {k: v[0] for k, v in parse_qs(parts.query).items()}
             path = self.server.db_path
             space, version = document_version(path, query)
+            if query.get("attachment") == "1":
+                import shutil
+                with (library.objects(path.parent)/version["hash"]).open("rb") as source:
+                    self.send_response(200)
+                    self.send_header("Content-Type","application/octet-stream")
+                    self.send_header("Cache-Control","no-store")
+                    self.send_header("Content-Length",str(version["size"]))
+                    self.end_headers()
+                    try:
+                        shutil.copyfileobj(source,self.wfile,128*1024)
+                    except (BrokenPipeError, ConnectionResetError):
+                        pass
+                    return
             if query.get("media") == "1":
-                return send_video(self, library.objects(path.parent) / version["hash"], version["path"])
+                return send_video(self, library.objects(path.parent) / version["hash"], version["path"], window=2*1024*1024)
             mime, data = read_document(path, query, space, version)
             status = 200
         except Error as error:

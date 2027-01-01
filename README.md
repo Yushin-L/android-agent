@@ -1,5 +1,7 @@
 # Android Agent
 
+[M19 · 공유 브라우저와 작업 공간 간 양방향 파일 처리](https://github.com/Yushin-L/android-agent/milestone/20) · [다운로드 선택과 외부 사이트 첨부](server/browser/README.md#작업-공간과-파일-주고받기) · [동기화와 문서 캐시](server/shared/README.md#파일-변경-감지와-문서-캐시)
+
 [M18 · Android 격리 실행 환경 및 범용 셸 구축](https://github.com/Yushin-L/android-agent/milestone/19) · [단말 검증 #149](https://github.com/Yushin-L/android-agent/issues/149)
 
 [M17 · 예약 작업 실행 권한 및 자동화 고도화](https://github.com/Yushin-L/android-agent/milestone/18) · [권한 설정과 실행 규칙](server/shared/README.md) · [M15 · 작업 공간별 FreeHand 예약 작업](https://github.com/Yushin-L/android-agent/milestone/16)

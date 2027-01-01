@@ -141,7 +141,7 @@
   s.mode=r.mode;
   const switched=s.tab!==r.tab;
   Object.assign(s,{tab:r.tab,lease:r.lease,width:r.width,height:r.height});
-  if(switched){clearManualCopy();frame.hidden=true;s.frameId=0;}
+  if(switched){$('browserDownloads').close();clearManualCopy();frame.hidden=true;s.frameId=0;}
   const active=r.tabs.find(t=>t.id===r.tab);
   if(report)$('reportBar').hidden=active?.fileId!==report.file.id&&s.chat===selected;
   const videoId=r.mode!=='agent'&&active?.fileId&&window.isWorkspaceVideo(active.filePath||active.title)?active.fileId:undefined;
@@ -166,7 +166,29 @@
   if(!pointer.hidden){layoutFor(pointer.id).left=r.pointer.x/s.width*100+'%';layoutFor(pointer.id).top=r.pointer.y/s.height*100+'%';}
   if(r.canBack!==undefined){$('browserBack').disabled=!r.canBack;$('browserForward').disabled=!r.canForward;}
   if(!drag)region(s,r.region);
-  $('browserDownload').hidden=!r.download;
+  $('browserDownload').hidden=!r.downloadCount;
+  $('browserDownload').title='다운로드 목록 · '+(r.downloadCount||0)+'개';
+  const proposal=r.uploadReview;
+  $('attachmentReview').hidden=!proposal;
+  if(proposal && s.review!==proposal.requestId){
+   $('attachmentOrigin').textContent=proposal.origin;
+   $('attachmentName').textContent=proposal.path+' · v'+proposal.version+' · '+proposal.size.toLocaleString()+'바이트';
+   const picker=$('attachmentField');
+   $('attachmentFields').hidden=proposal.fields<=1;
+   picker.replaceChildren(...Array.from({length:Math.min(proposal.fields,100)},(_,i)=>new Option(String(i+1),String(i+1))));
+   picker.value=String(proposal.field);
+   picker.onchange=()=>{
+    if(s===session && s.review===proposal.requestId){
+     $('approveAttachment').disabled=true;
+     run('upload',{id:proposal.id,field:Number(picker.value)});
+    }
+   };
+   $('approveAttachment').disabled=false;
+   const decide=op=>{if(s===session && s.review===proposal.requestId)run(op,{requestId:proposal.requestId});};
+   $('approveAttachment').onclick=()=>decide('approveUpload');
+   $('declineAttachment').onclick=()=>decide('declineUpload');
+  }
+  s.review=proposal?.requestId;
  }
  function fail(s,e){
   if(s!==session)return;
@@ -228,7 +250,13 @@
    if(batch && s.pendingInputs===batch)s.pendingInputs=null;
    if(s!==session||s.paused||s.displaced)return;
    // Explicit tab targets survive a queued viewport resize. Coordinate inputs stay bound to their observed tab and lease.
-   if(!['open','resume','resize','openFile','select','closeTab','new'].includes(op)&&(tab!==s.tab||lease!==s.lease))return;
+   const fileOperation=['upload','download','approveUpload','declineUpload'].includes(op);
+   if(fileOperation){
+    // File and review IDs survive layout changes. Never retarget another tab.
+    if(tab!==s.tab || (fields.requestId && fields.requestId!==s.review)){
+     status('탭이나 첨부 요청이 바뀌었습니다. 다시 확인하세요.');return;
+    }
+   }else if(!['open','resume','resize','openFile','select','closeTab','new'].includes(op)&&(tab!==s.tab||lease!==s.lease))return;
    if(['select','closeTab'].includes(op)&&!s.tabs?.some(t=>t.id===fields.target))return;
    try{
     if(op==='hover'){
@@ -243,7 +271,8 @@
     if(s.changing)$('browserLoading').hidden=false;
     const r=batch && batch.events.length>1?await call(s,'inputs',{events:batch.events}):await call(s,op,fields);
     if(s!==session){if(['open','resume'].includes(op))call({...s,lease:r.lease},'release',{}, {keepalive:true}).catch(()=>{});return;}
-    s.changing=false;render(s,r);status(r.path?'저장됨 · '+r.path:'');watch(s);
+    s.changing=false;render(s,r);status(r.path?'저장됨 · '+r.path:r.attached?'첨부됨 · '+r.attached:'');watch(s);
+    if(r.path)window.refreshBrowserFiles?.(s.space);
     if(r.retiredFile){
      const notice=$('browserRetired');notice.hidden=false;clearTimeout(retiredTimer);
      retiredTimer=setTimeout(()=>{notice.hidden=true;},3500);
@@ -252,7 +281,11 @@
      if(!r.text)status('먼저 복사할 텍스트를 선택하세요.');
      return r.text;
     }
-   }catch(e){if(op!=='hover'){s.changing=false;fail(s,e);}}
+   }catch(e){if(op!=='hover'){
+    s.changing=false;
+    if(['download','upload','approveUpload','declineUpload'].includes(op))status(e.message);
+    else fail(s,e);
+   }}
   };
   const result=s.queue.then(task,task);if(batch)batch.result=result;
   s.queue=result.then(()=>{});return result;
@@ -267,6 +300,8 @@
   $('app').classList.remove('browserOpen');window.updateFilePanelLayout?.();focusBoundary();frame.removeAttribute('src');frame.hidden=true;
   clearManualCopy();layoutFor(frame.id).cursor='';
   keyboard.value='';$('browserURL').value='';$('browserPointer').hidden=true;status('');
+  $('browserDownloads').close();
+  $('attachmentReview').hidden=true;
   if(!remember)sessionStorage.removeItem('shared.openBrowser');
   $('browserRetired').hidden=true;clearTimeout(retiredTimer);
   if(s?.lease){
@@ -371,7 +406,42 @@
  });resize.observe(screen);
  $('browserTabPicker').onchange=e=>run('select',{target:e.target.value});
  $('browserNew').onclick=()=>run('new').then(()=>{$('browserURL').focus();$('browserURL').select();});
- for(const [id,op] of [['browserBack','back'],['browserForward','forward'],['browserReload','reload'],['browserDownload','download']])$(id).onclick=()=>run(op);
+ for(const [id,op] of [['browserBack','back'],['browserForward','forward'],['browserReload','reload']])$(id).onclick=()=>run(op);
+ window.canAttachToBrowser=chat=>session && session.chat===chat && !session.displaced &&
+  session.tabs?.some(t=>t.id===session.tab && !t.fileId && t.url.startsWith('https://'));
+ window.attachToBrowser=async(chat,id,field)=>{
+  if(!window.canAttachToBrowser(chat))throw Error('대상 브라우저 탭을 먼저 여세요.');
+  if(narrow.matches&&!$('filePanel').hidden)$('toggleFiles').click();
+  await run('upload',{id,field});
+ };
+ $('browserDownload').onclick=async()=>{
+  const s=session,tab=s.tab,dialog=$('browserDownloads'),rows=$('downloadRows');
+  let signature='';
+  rows.textContent='목록을 불러오는 중…';
+  dialog.showModal();
+  const active=()=>dialog.open && s===session && s.tab===tab;
+  async function refresh(){
+   if(!active())return;
+   try{
+    const {downloads}=await call(s,'downloads');
+    if(!active())return;
+    const key=JSON.stringify(downloads);
+    if(key!==signature){
+     signature=key;
+     rows.replaceChildren(...downloads.map((item,i)=>{
+      const button=document.createElement('button');
+      button.type='button';button.disabled=item.state!=='ready';
+      const label=item.state==='pending'?'받는 중':item.state==='failed'?'실패':item.size.toLocaleString()+'바이트 · 저장';
+      button.textContent=(i+1)+'. '+item.name+' · '+label;
+      button.onclick=()=>{if(active()){dialog.close();run('download',{downloadId:item.id});}};
+      return button;
+     }));
+    }
+    if(downloads.some(item=>item.state==='pending'))setTimeout(refresh,700);
+   }catch(e){if(active())rows.textContent=e.message;}
+  }
+  await refresh();
+ };
  $('browserNav').onsubmit=e=>{
   e.preventDefault();const value=$('browserURL').value.trim();if(!value)return;
   if(value===session?.address){$('browserURL').blur();return;}

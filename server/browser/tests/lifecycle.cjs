@@ -125,14 +125,19 @@ async function test(browser) {
     finish();await completed;
     let finishDownload;
     const downloading=new Promise(resolve=>{finishDownload=resolve;});
-    const download={failure:()=>downloading,suggestedFilename:()=>'sample.txt'};
+    const download={failure:()=>downloading,suggestedFilename:()=>'sample.txt',path:async()=>__filename,delete:async()=>{}};
     source.emit('download',download);
     await room.sweep(true);
     assert(room.pages.has(third));
+    const item=room.files.list(third)[0];
+    assert.equal(item.state,'pending');
+    await assert.rejects(room.files.open(third,item.id),e=>e.status===409);
     finishDownload(null);await downloading;
+    while(room.files.list(third)[0].state==='pending')await new Promise(ok=>setTimeout(ok,10));
+    assert.equal(room.files.list(third)[0].state,'ready');
     await room.sweep(true);
     assert(!room.pages.has(third));
-    assert.equal(room.downloads.get(third),download);
+    assert.equal(room.files.downloads.get(third)[0].download,download);
     console.log('PASS pending HTTP upload and download protected, completed download retained');
 
     await run('select',{target:third});

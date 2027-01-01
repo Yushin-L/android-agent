@@ -34,7 +34,7 @@ async function main(){
   server=http.createServer(async(req,res)=>{
    assert.equal(req.headers.authorization,'Bearer isolated-test');
    let raw='';for await(const b of req)raw+=b;
-   try{const input=JSON.parse(raw);if(input.op==='find')server.emit('finding',input);const value=await room.run(input);res.end(JSON.stringify(value));}
+   try{const input=JSON.parse(raw);if(input.op==='find')server.emit('finding',input);const value=await room.run(input);await require('../transfers.cjs').sendResult(res,value);}
    catch(e){res.writeHead(e.status||500);res.end(JSON.stringify({error:e.message}));}
   });
   server.listen(8791,'127.0.0.1');await once(server,'listening');
